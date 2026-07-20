@@ -1,0 +1,65 @@
+import type { EvaluationLevel, AuditStatus, SeverityLevel } from '@/types';
+
+// 评价等级颜色映射
+export const levelColors: Record<EvaluationLevel, { bg: string; text: string; border: string; dot: string }> = {
+  excellent: { bg: 'bg-emerald-50', text: 'text-emerald-700', border: 'border-emerald-200', dot: 'bg-emerald-500' },
+  good: { bg: 'bg-green-50', text: 'text-green-700', border: 'border-green-200', dot: 'bg-green-500' },
+  normal: { bg: 'bg-amber-50', text: 'text-amber-700', border: 'border-amber-200', dot: 'bg-amber-500' },
+  warning: { bg: 'bg-orange-50', text: 'text-orange-700', border: 'border-orange-200', dot: 'bg-orange-500' },
+  danger: { bg: 'bg-red-50', text: 'text-red-700', border: 'border-red-200', dot: 'bg-red-500' },
+  unknown: { bg: 'bg-slate-50', text: 'text-slate-600', border: 'border-slate-200', dot: 'bg-slate-400' },
+};
+
+// 评价等级中文名称
+export const levelLabels: Record<EvaluationLevel, string> = {
+  excellent: '优秀',
+  good: '良好',
+  normal: '一般',
+  warning: '警告',
+  danger: '危险',
+  unknown: '无法评价',
+};
+
+// 勾稽校验状态颜色
+export const auditStatusColors: Record<AuditStatus, { bg: string; text: string; border: string; icon: string }> = {
+  passed: { bg: 'bg-emerald-50', text: 'text-emerald-700', border: 'border-emerald-200', icon: '✓' },
+  warning: { bg: 'bg-amber-50', text: 'text-amber-700', border: 'border-amber-200', icon: '⚠' },
+  failed: { bg: 'bg-red-50', text: 'text-red-700', border: 'border-red-200', icon: '✗' },
+  skipped: { bg: 'bg-slate-50', text: 'text-slate-500', border: 'border-slate-200', icon: '—' },
+};
+
+// 严重程度颜色
+export const severityColors: Record<SeverityLevel, { bg: string; text: string; dot: string }> = {
+  severe: { bg: 'bg-red-50', text: 'text-red-700', dot: 'bg-red-500' },
+  medium: { bg: 'bg-amber-50', text: 'text-amber-700', dot: 'bg-amber-500' },
+  mild: { bg: 'bg-green-50', text: 'text-green-700', dot: 'bg-green-500' },
+  info: { bg: 'bg-blue-50', text: 'text-blue-700', dot: 'bg-blue-500' },
+};
+
+// 严重程度标签
+export const severityLabels: Record<SeverityLevel, string> = {
+  severe: '严重',
+  medium: '中等',
+  mild: '轻微',
+  info: '信息',
+};
+
+// 获取渐变颜色（用于图表）
+export function getChartGradient(color1: string, color2: string): (string | number)[][] {
+  return [
+    [0, color1],
+    [1, color2],
+  ];
+}
+
+// 主色板
+export const primaryChartColors = [
+  '#0ea5e9', // primary-500
+  '#06b6d4', // accent-500
+  '#10b981', // success
+  '#f59e0b', // warning
+  '#ef4444', // danger
+  '#8b5cf6', // violet
+  '#ec4899', // pink
+  '#f97316', // orange
+];

@@ -1,0 +1,203 @@
+import { FileText, Calendar, Download, Eye, ChevronRight, Clock, CheckCircle2, AlertCircle, Loader2, FileX } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import type { ReportItem } from '@/types';
+import clsx from 'clsx';
+
+interface ReportCardProps {
+  report: ReportItem;
+}
+
+function ReportCard({ report }: ReportCardProps) {
+  const navigate = useNavigate();
+
+  const statusConfig: Record<string, {
+    label: string;
+    icon: React.ElementType;
+    bg: string;
+    text: string;
+    border: string;
+    dot: string;
+    iconBg: string;
+    cardBorder: string;
+  }> = {
+    generated: {
+      label: '已生成',
+      icon: CheckCircle2,
+      bg: 'bg-emerald-50',
+      text: 'text-emerald-700',
+      border: 'border-emerald-200',
+      dot: 'bg-emerald-500',
+      iconBg: 'from-emerald-400 to-teal-500',
+      cardBorder: 'hover:border-emerald-200',
+    },
+    generating: {
+      label: '生成中',
+      icon: Loader2,
+      bg: 'bg-primary-50',
+      text: 'text-primary-700',
+      border: 'border-primary-200',
+      dot: 'bg-primary-500',
+      iconBg: 'from-primary-400 to-accent-500',
+      cardBorder: 'hover:border-primary-200',
+    },
+    draft: {
+      label: '草稿',
+      icon: FileText,
+      bg: 'bg-slate-50',
+      text: 'text-slate-600',
+      border: 'border-slate-200',
+      dot: 'bg-slate-400',
+      iconBg: 'from-slate-400 to-slate-500',
+      cardBorder: 'hover:border-slate-300',
+    },
+    failed: {
+      label: '生成失败',
+      icon: AlertCircle,
+      bg: 'bg-red-50',
+      text: 'text-red-700',
+      border: 'border-red-200',
+      dot: 'bg-red-500',
+      iconBg: 'from-red-400 to-rose-500',
+      cardBorder: 'hover:border-red-200',
+    },
+    completed: {
+      label: '已生成',
+      icon: CheckCircle2,
+      bg: 'bg-emerald-50',
+      text: 'text-emerald-700',
+      border: 'border-emerald-200',
+      dot: 'bg-emerald-500',
+      iconBg: 'from-emerald-400 to-teal-500',
+      cardBorder: 'hover:border-emerald-200',
+    },
+    error: {
+      label: '生成失败',
+      icon: AlertCircle,
+      bg: 'bg-red-50',
+      text: 'text-red-700',
+      border: 'border-red-200',
+      dot: 'bg-red-500',
+      iconBg: 'from-red-400 to-rose-500',
+      cardBorder: 'hover:border-red-200',
+    },
+  };
+
+  const status = statusConfig[report.report_status] || statusConfig.draft;
+  const StatusIcon = status.icon;
+
+  return (
+    <div
+      onClick={() => navigate(`/reports/${report.report_id}`)}
+      className={clsx(
+        'group relative bg-white rounded-card border border-slate-200 shadow-card overflow-hidden transition-all duration-300 cursor-pointer',
+        'hover:shadow-card-hover hover:-translate-y-0.5',
+        status.cardBorder
+      )}
+    >
+      {/* 顶部装饰条 */}
+      <div className={clsx('h-1 bg-gradient-to-r', status.iconBg)} />
+
+      <div className="p-5">
+        {/* Header */}
+        <div className="flex items-start gap-3 mb-4">
+          <div className={clsx(
+            'w-12 h-12 rounded-xl bg-gradient-to-br flex items-center justify-center flex-shrink-0 shadow-md transition-transform duration-300 group-hover:scale-110',
+            status.iconBg
+          )}>
+            <FileText className="w-6 h-6 text-white" />
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className="flex items-start justify-between gap-2">
+              <h3 className="font-semibold text-slate-900 truncate group-hover:text-primary-600 transition-colors">
+                {report.report_title}
+              </h3>
+              <ChevronRight className="w-5 h-5 text-slate-300 group-hover:text-primary-500 transition-colors flex-shrink-0 mt-0.5" />
+            </div>
+            <p className="text-sm text-slate-500 mt-0.5">{report.report_type_name}</p>
+          </div>
+        </div>
+
+        {/* Status Badge - 新设计 */}
+        <div className="mb-4">
+          <div className={clsx(
+            'inline-flex items-center gap-2 px-3 py-1.5 rounded-full border text-xs font-medium',
+            status.bg,
+            status.text,
+            status.border
+          )}>
+            <span className={clsx('relative flex h-2 w-2')}>
+              <span className={clsx(
+                'animate-ping absolute inline-flex h-full w-full rounded-full opacity-75',
+                status.dot
+              )} />
+              <span className={clsx('relative inline-flex rounded-full h-2 w-2', status.dot)} />
+            </span>
+            {report.report_status === 'generating' && <StatusIcon className="w-3.5 h-3.5 animate-spin" />}
+            {report.report_status !== 'generating' && <StatusIcon className="w-3.5 h-3.5" />}
+            {status.label}
+          </div>
+        </div>
+
+        {/* Summary */}
+        <p className="text-sm text-slate-600 line-clamp-2 mb-4 leading-relaxed">
+          {report.summary}
+        </p>
+
+        {/* Stats - 新设计 */}
+        <div className="grid grid-cols-3 gap-2 mb-4">
+          <div className="text-center py-3 bg-gradient-to-b from-slate-50 to-white rounded-lg border border-slate-100">
+            <p className="text-xl font-bold text-slate-800">{report.chapter_count}</p>
+            <p className="text-xs text-slate-500 mt-0.5">章节</p>
+          </div>
+          <div className="text-center py-3 bg-gradient-to-b from-slate-50 to-white rounded-lg border border-slate-100">
+            <p className="text-xl font-bold text-slate-800">{report.metric_count}</p>
+            <p className="text-xs text-slate-500 mt-0.5">指标</p>
+          </div>
+          <div className={clsx(
+            'text-center py-3 rounded-lg border',
+            report.conflict_count > 0
+              ? 'bg-gradient-to-b from-amber-50 to-white border-amber-100'
+              : 'bg-gradient-to-b from-slate-50 to-white border-slate-100'
+          )}>
+            <p className={clsx(
+              'text-xl font-bold',
+              report.conflict_count > 0 ? 'text-amber-600' : 'text-slate-800'
+            )}>
+              {report.conflict_count}
+            </p>
+            <p className="text-xs text-slate-500 mt-0.5">冲突</p>
+          </div>
+        </div>
+
+        {/* Footer */}
+        <div className="flex items-center justify-between pt-3 border-t border-slate-100">
+          <div className="flex items-center gap-1.5 text-xs text-slate-400">
+            <Calendar className="w-3.5 h-3.5" />
+            <span>{new Date(report.generated_at).toLocaleDateString()}</span>
+          </div>
+          <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                navigate(`/reports/${report.report_id}`);
+              }}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-primary-500 hover:bg-primary-50 transition-colors"
+              title="查看"
+            >
+              <Eye className="w-4 h-4" />
+            </button>
+            <button
+              onClick={(e) => e.stopPropagation()}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-primary-500 hover:bg-primary-50 transition-colors"
+              title="下载"
+            >
+              <Download className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default ReportCard;
