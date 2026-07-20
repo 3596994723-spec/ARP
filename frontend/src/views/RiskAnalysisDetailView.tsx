@@ -13,7 +13,6 @@ import {
   Printer,
   FileText,
   Lightbulb,
-  AlertTriangle,
 } from 'lucide-react';
 import clsx from 'clsx';
 
@@ -84,14 +83,14 @@ function RiskAnalysisDetailView() {
         <div className="flex flex-col lg:flex-row gap-6">
           {/* 左侧目录 */}
           <div className="w-full lg:w-64 flex-shrink-0">
-            <Card className="overflow-hidden sticky top-20">
-              <div className="px-5 md:px-6 py-3 md:py-4 border-b border-slate-100 bg-slate-50/50">
+            <Card className="overflow-hidden lg:sticky lg:top-20">
+              <div className="px-4 md:px-5 py-3 border-b border-slate-100 bg-slate-50/50">
                 <div className="text-sm font-semibold text-slate-700 flex items-center gap-2">
                   <FileText className="w-4 h-4 text-primary-500" />
                   报告目录
                 </div>
               </div>
-              <div className="max-h-[calc(100vh-12rem)] overflow-y-auto">
+              <div className="lg:max-h-[calc(100vh-10rem)] lg:overflow-y-auto">
                 <RiskCategoryTree
                   categories={detail.categories}
                   activeCategory={activeCategory}
@@ -106,13 +105,13 @@ function RiskAnalysisDetailView() {
           </div>
 
           {/* 右侧内容区 */}
-          <div className="flex-1 space-y-6">
+          <div className="flex-1 space-y-4 md:space-y-6 min-w-0">
             {/* 企业信息（简洁版） */}
             <EnterpriseInfoCard info={detail.enterprise_info} variant="compact" />
 
             {/* 当前分类面包屑 */}
             {currentCategory && (
-              <div className="flex items-center gap-2 text-sm">
+              <div className="flex items-center gap-2 text-sm flex-wrap">
                 <span className="px-2 py-1 bg-primary-100 text-primary-700 rounded-md font-medium text-xs">
                   {currentCategory.category_no}
                 </span>
@@ -132,17 +131,17 @@ function RiskAnalysisDetailView() {
             {/* 分类说明 */}
             {currentCategory && (
               <Card className="overflow-hidden">
-                <div className="bg-gradient-to-r from-blue-50 to-indigo-50 px-5 md:px-6 py-3 md:py-4 border-b border-blue-100">
+                <div className="bg-gradient-to-r from-blue-50 to-indigo-50 px-4 md:px-6 py-3 border-b border-blue-100">
                   <div className="flex items-center gap-2">
                     <Lightbulb className="w-4 h-4 text-blue-600" />
                     <span className="text-sm font-semibold text-blue-700">本类风险说明</span>
                   </div>
                 </div>
-                <div className="p-5 md:p-6">
+                <div className="p-4 md:p-6">
                   <p className="text-sm text-slate-600 leading-relaxed">
                     {currentCategory.description}
                   </p>
-                  <div className="mt-4 md:mt-5 grid grid-cols-3 gap-4 text-center">
+                  <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-3 md:gap-4 text-center">
                     <div className="p-3 md:p-4 bg-slate-50 rounded-lg">
                       <div className="text-lg md:text-xl font-bold text-slate-800">
                         {currentCategory.total_count}
@@ -175,18 +174,18 @@ function RiskAnalysisDetailView() {
             {/* 总结与建议（在综合评估分类下显示） */}
             {activeCategory === 'comprehensive' && (
               <Card className="overflow-hidden">
-                <div className="bg-gradient-to-r from-emerald-50 to-teal-50 px-5 md:px-6 py-3 md:py-4 border-b border-emerald-100">
+                <div className="bg-gradient-to-r from-emerald-50 to-teal-50 px-4 md:px-6 py-3 border-b border-emerald-100">
                   <div className="flex items-center gap-2">
                     <Lightbulb className="w-4 h-4 text-emerald-600" />
                     <span className="text-sm font-semibold text-emerald-700">总体结论与改进建议</span>
                   </div>
                 </div>
-                <div className="p-5 md:p-6">
+                <div className="p-4 md:p-6">
                   <div className="text-sm text-slate-600 leading-relaxed">
                     {detail.overall_conclusion}
                   </div>
 
-                  <div className="mt-5 md:mt-6">
+                  <div className="mt-4 md:mt-6">
                     <div className="text-sm font-medium text-slate-700 mb-3">改进建议</div>
                     <div className="space-y-2 md:space-y-3">
                       {detail.improvement_suggestions.map((suggestion, index) => (

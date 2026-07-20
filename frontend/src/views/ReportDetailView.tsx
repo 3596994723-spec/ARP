@@ -144,7 +144,7 @@ function ReportDetailView() {
   );
 
   return (
-    <div className="min-h-full flex flex-col">
+    <div className="h-full flex flex-col">
       {/* Header */}
       <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
         <div className="px-4 md:px-6 py-4">
