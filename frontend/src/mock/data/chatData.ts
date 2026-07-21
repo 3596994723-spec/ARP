@@ -9,6 +9,7 @@ export const mockConversations: Conversation[] = [
     last_message_time: '2025-01-15T11:00:00Z',
     message_count: 8,
     task_id: 123,
+    is_pinned: true,
     created_at: '2025-01-15T10:30:00Z',
   },
   {
@@ -18,6 +19,7 @@ export const mockConversations: Conversation[] = [
     last_message_time: '2025-01-14T16:00:00Z',
     message_count: 5,
     task_id: 123,
+    is_pinned: false,
     created_at: '2025-01-14T15:30:00Z',
   },
   {
@@ -27,6 +29,7 @@ export const mockConversations: Conversation[] = [
     last_message_time: '2025-01-13T14:20:00Z',
     message_count: 3,
     task_id: 123,
+    is_pinned: false,
     created_at: '2025-01-13T14:00:00Z',
   },
   {
@@ -36,6 +39,7 @@ export const mockConversations: Conversation[] = [
     last_message_time: '2025-01-12T10:15:00Z',
     message_count: 4,
     task_id: 123,
+    is_pinned: false,
     created_at: '2025-01-12T09:30:00Z',
   },
 ];

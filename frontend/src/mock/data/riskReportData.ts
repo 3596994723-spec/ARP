@@ -1,4 +1,4 @@
-import type { RiskReportOverview, RiskReportDetail, EnterpriseBasicInfo } from '@/types';
+import type { RiskReportOverview, RiskReportDetail, EnterpriseBasicInfo, RiskReportItem } from '@/types';
 
 // 企业基本信息
 export const mockEnterpriseInfo: EnterpriseBasicInfo = {
@@ -1239,3 +1239,82 @@ export const mockRiskReportDetail: RiskReportDetail = {
     '加强存货管理，推行精益生产，降低库存水平',
   ],
 };
+
+// 风险分析报告列表
+export const mockRiskReportList: RiskReportItem[] = [
+  {
+    report_id: 1,
+    report_title: '企业财务风险分析报告',
+    report_type: 'risk',
+    report_type_name: '风险分析报告',
+    enterprise_name: '华鑫科技有限公司',
+    report_period: '2024年度',
+    report_status: 'completed',
+    total_risk_count: 23,
+    high_risk_count: 2,
+    overall_level: 'medium',
+    category_count: 4,
+    summary: '企业整体财务风险等级为中等，偿债能力偏弱，应收账款周转效率下降，建议重点关注流动性管理和应收账款回收情况。',
+    generated_at: '2025-03-15 14:30:25',
+  },
+  {
+    report_id: 2,
+    report_title: '年度财务风险评估报告',
+    report_type: 'risk',
+    report_type_name: '风险分析报告',
+    enterprise_name: '恒瑞医药股份有限公司',
+    report_period: '2024年度',
+    report_status: 'completed',
+    total_risk_count: 18,
+    high_risk_count: 1,
+    overall_level: 'warning',
+    category_count: 4,
+    summary: '企业财务风险等级为需关注，整体经营状况良好，但存货周转率偏低，数据质量存在少量异常波动，需持续关注。',
+    generated_at: '2025-03-10 09:15:42',
+  },
+  {
+    report_id: 3,
+    report_title: '季度风险监测报告',
+    report_type: 'risk',
+    report_type_name: '风险分析报告',
+    enterprise_name: '蓝海新能源科技有限公司',
+    report_period: '2025年Q1',
+    report_status: 'completed',
+    total_risk_count: 31,
+    high_risk_count: 4,
+    overall_level: 'high',
+    category_count: 4,
+    summary: '企业财务风险等级为高风险，资产负债率偏高，经营现金流紧张，多项指标偏离行业基准，建议立即采取措施改善财务状况。',
+    generated_at: '2025-04-05 16:42:18',
+  },
+  {
+    report_id: 4,
+    report_title: '财务风险专项分析报告',
+    report_type: 'risk',
+    report_type_name: '风险分析报告',
+    enterprise_name: '盛达智能制造有限公司',
+    report_period: '2024年度',
+    report_status: 'completed',
+    total_risk_count: 15,
+    high_risk_count: 0,
+    overall_level: 'normal',
+    category_count: 4,
+    summary: '企业财务风险等级为正常，各项指标健康，勾稽关系准确，数据质量良好，整体财务状况稳健。',
+    generated_at: '2025-02-28 11:20:33',
+  },
+  {
+    report_id: 5,
+    report_title: '风险分析报告（生成中）',
+    report_type: 'risk',
+    report_type_name: '风险分析报告',
+    enterprise_name: '星辰文化传媒有限公司',
+    report_period: '2024年度',
+    report_status: 'generating',
+    total_risk_count: 0,
+    high_risk_count: 0,
+    overall_level: 'normal',
+    category_count: 4,
+    summary: '报告正在生成中，请稍候...',
+    generated_at: '2025-03-20 08:00:00',
+  },
+];

@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { useRiskReportStore } from '@/stores/useRiskReportStore';
 import type { RiskCategory, RiskSubCategory, RiskLevel } from '@/types';
 import { ChevronDown, ChevronRight, BarChart3, FileCheck, Sparkles, TrendingUp } from 'lucide-react';
@@ -37,40 +36,21 @@ function RiskCategoryTree({
   onSubCategoryChange,
   onItemChange,
 }: RiskCategoryTreeProps) {
-  const [expandedCategories, setExpandedCategories] = useState<Set<string>>(
-    new Set(categories.map((c) => c.category_code))
-  );
-  const [expandedSubCategories, setExpandedSubCategories] = useState<Set<string>>(
-    new Set(
-      categories.flatMap((c) =>
-        c.sub_categories.slice(0, 1).map((s) => `${c.category_code}_${s.sub_code}`)
-      )
-    )
-  );
+  // 手风琴模式：只展开当前 active 的分类和子分类
+  const isCategoryExpanded = (code: string) => code === activeCategory;
+  const isSubCategoryExpanded = (categoryCode: string, subCode: string) =>
+    categoryCode === activeCategory && subCode === activeSubCategory;
 
-  const toggleCategory = (code: string) => {
-    setExpandedCategories((prev) => {
-      const next = new Set(prev);
-      if (next.has(code)) {
-        next.delete(code);
-      } else {
-        next.add(code);
-      }
-      return next;
-    });
+  // 点击展开箭头等同于切换激活状态
+  const handleToggleCategory = (code: string) => {
+    onCategoryChange(code);
   };
 
-  const toggleSubCategory = (categoryCode: string, subCode: string) => {
-    const key = `${categoryCode}_${subCode}`;
-    setExpandedSubCategories((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) {
-        next.delete(key);
-      } else {
-        next.add(key);
-      }
-      return next;
-    });
+  const handleToggleSubCategory = (categoryCode: string, subCode: string) => {
+    if (activeCategory !== categoryCode) {
+      onCategoryChange(categoryCode);
+    }
+    onSubCategoryChange(subCode);
   };
 
   return (
@@ -78,7 +58,7 @@ function RiskCategoryTree({
       <div className="p-3 space-y-1">
         {categories.map((category) => {
           const Icon = categoryIcons[category.category_code] || BarChart3;
-          const isExpanded = expandedCategories.has(category.category_code);
+          const isExpanded = isCategoryExpanded(category.category_code);
           const isActive = activeCategory === category.category_code;
 
           return (
@@ -91,15 +71,12 @@ function RiskCategoryTree({
                     ? 'bg-primary-50 text-primary-700'
                     : 'text-slate-600 hover:bg-slate-50'
                 )}
-                onClick={() => {
-                  onCategoryChange(category.category_code);
-                  toggleCategory(category.category_code);
-                }}
+                onClick={() => handleToggleCategory(category.category_code)}
               >
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
-                    toggleCategory(category.category_code);
+                    handleToggleCategory(category.category_code);
                   }}
                   className="w-4 h-4 flex items-center justify-center text-slate-400"
                 >
@@ -122,8 +99,7 @@ function RiskCategoryTree({
               {isExpanded && (
                 <div className="ml-4 mt-1 space-y-0.5">
                   {category.sub_categories.map((sub: RiskSubCategory) => {
-                    const subKey = `${category.category_code}_${sub.sub_code}`;
-                    const isSubExpanded = expandedSubCategories.has(subKey);
+                    const isSubExpanded = isSubCategoryExpanded(category.category_code, sub.sub_code);
                     const isSubActive =
                       activeCategory === category.category_code &&
                       activeSubCategory === sub.sub_code;
@@ -138,18 +114,12 @@ function RiskCategoryTree({
                               ? 'bg-primary-50/50 text-primary-700 font-medium'
                               : 'text-slate-500 hover:bg-slate-50 hover:text-slate-700'
                           )}
-                          onClick={() => {
-                            if (activeCategory !== category.category_code) {
-                              onCategoryChange(category.category_code);
-                            }
-                            onSubCategoryChange(sub.sub_code);
-                            toggleSubCategory(category.category_code, sub.sub_code);
-                          }}
+                          onClick={() => handleToggleSubCategory(category.category_code, sub.sub_code)}
                         >
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
-                              toggleSubCategory(category.category_code, sub.sub_code);
+                              handleToggleSubCategory(category.category_code, sub.sub_code);
                             }}
                             className="w-3.5 h-3.5 flex items-center justify-center text-slate-300"
                           >

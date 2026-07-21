@@ -19,7 +19,6 @@ const navItems = [
   { path: '/home', label: '首页', icon: Home },
   { path: '/dashboard', label: '指标看板', icon: BarChart3 },
   { path: '/reports', label: '报告列表', icon: FileText },
-  { path: '/risk-report', label: '风险分析', icon: AlertTriangle },
   { path: '/conflict', label: '冲突检测', icon: AlertTriangle },
   { path: '/chat', label: '智能对话', icon: MessageSquare },
 ];
@@ -116,10 +115,12 @@ function Sidebar() {
         {user ? (
           <div className="p-3">
             <div
+              onClick={() => navigate('/profile')}
               className={clsx(
                 'flex items-center gap-3 p-2 rounded-lg hover:bg-white transition-colors cursor-pointer border border-transparent hover:border-slate-200',
                 sidebarCollapsed && 'justify-center'
               )}
+              title={sidebarCollapsed ? '个人中心' : undefined}
             >
               <div className="w-9 h-9 rounded-full bg-gradient-to-br from-primary-500 to-accent-500 flex items-center justify-center flex-shrink-0 shadow-sm">
                 <span className="text-white text-sm font-medium">
@@ -128,10 +129,10 @@ function Sidebar() {
               </div>
               {!sidebarCollapsed && (
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium text-slate-800 truncate">{user.username}</p>
+                  <p className="text-sm font-medium text-slate-800 truncate">{user.nickname || user.username}</p>
                   <p className="text-xs text-slate-500 truncate flex items-center gap-1">
                     <Building2 className="w-3 h-3 inline" />
-                    {user.company}
+                    {user.company || '未设置公司'}
                   </p>
                 </div>
               )}

@@ -1,43 +1,31 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-
-export interface User {
-  id: number;
-  username: string;
-  email: string;
-  company: string;
-  avatar?: string;
-  role: 'admin' | 'user' | 'viewer';
-  created_at: string;
-}
+import type { User, UpdateProfileRequest } from '@/types';
+import * as authApi from '@/api/auth';
 
 interface AuthState {
   user: User | null;
   token: string | null;
   isAuthenticated: boolean;
+  loading: boolean;
+  error: string | null;
+
   login: (email: string, password: string) => Promise<boolean>;
   register: (data: RegisterData) => Promise<boolean>;
   logout: () => void;
+  clearError: () => void;
+  updateProfile: (data: UpdateProfileRequest) => Promise<boolean>;
+  changePassword: (oldPassword: string, newPassword: string) => Promise<boolean>;
+  fetchProfile: () => Promise<boolean>;
 }
 
 export interface RegisterData {
   username: string;
   email: string;
-  company: string;
+  company?: string;
   password: string;
   confirmPassword: string;
 }
-
-const mockUsers: User[] = [
-  {
-    id: 1,
-    username: 'admin',
-    email: 'admin@example.com',
-    company: 'XX科技有限公司',
-    role: 'admin',
-    created_at: '2024-01-01T00:00:00Z',
-  },
-];
 
 export const useAuthStore = create<AuthState>()(
   persist(
@@ -45,59 +33,65 @@ export const useAuthStore = create<AuthState>()(
       user: null,
       token: null,
       isAuthenticated: false,
+      loading: false,
+      error: null,
 
       login: async (email: string, password: string) => {
-        // 模拟 API 调用
-        await new Promise((resolve) => setTimeout(resolve, 800));
-
-        // 简单的模拟登录验证
-        if (email && password.length >= 6) {
-          const user: User = {
-            id: Date.now(),
-            username: email.split('@')[0],
-            email,
-            company: 'XX科技有限公司',
-            role: 'user',
-            created_at: new Date().toISOString(),
-          };
-
+        set({ loading: true, error: null });
+        try {
+          const result = await authApi.login({ email, password });
           set({
-            user,
-            token: 'mock-token-' + Date.now(),
+            user: result.user as unknown as User,
+            token: result.token,
             isAuthenticated: true,
+            loading: false,
           });
           return true;
+        } catch (error: any) {
+          console.error('登录失败:', error);
+          set({
+            error: error.message || '登录失败',
+            loading: false,
+          });
+          return false;
         }
-        return false;
       },
 
       register: async (data: RegisterData) => {
-        // 模拟 API 调用
-        await new Promise((resolve) => setTimeout(resolve, 1000));
+        set({ loading: true, error: null });
 
         if (data.password !== data.confirmPassword) {
+          set({ error: '两次输入的密码不一致', loading: false });
           return false;
         }
 
         if (data.password.length < 6) {
+          set({ error: '密码长度至少6位', loading: false });
           return false;
         }
 
-        const user: User = {
-          id: Date.now(),
-          username: data.username,
-          email: data.email,
-          company: data.company,
-          role: 'user',
-          created_at: new Date().toISOString(),
-        };
-
-        set({
-          user,
-          token: 'mock-token-' + Date.now(),
-          isAuthenticated: true,
-        });
-        return true;
+        try {
+          const result = await authApi.register({
+            username: data.username,
+            email: data.email,
+            password: data.password,
+            company: data.company,
+          });
+          set({
+            user: result.user as unknown as User,
+            token: result.token,
+            isAuthenticated: true,
+            loading: false,
+          });
+          return true;
+        } catch (error: any) {
+          console.error('注册失败:', error);
+          set({
+            error: error.message || '注册失败',
+            loading: false,
+          });
+          return false;
+        }
       },
 
       logout: () => {
@@ -105,7 +99,61 @@ export const useAuthStore = create<AuthState>()(
           user: null,
           token: null,
           isAuthenticated: false,
+          error: null,
         });
+      },
+
+      clearError: () => {
+        set({ error: null });
+      },
+
+      updateProfile: async (data: UpdateProfileRequest) => {
+        set({ loading: true, error: null });
+        try {
+          const updatedUser = await authApi.updateProfile(data);
+          set({
+            user: updatedUser as unknown as User,
+            loading: false,
+          });
+          return true;
+        } catch (error: any) {
+          console.error('更新资料失败:', error);
+          set({
+            error: error.message || '更新失败',
+            loading: false,
+          });
+          return false;
+        }
+      },
+
+      changePassword: async (oldPassword: string, newPassword: string) => {
+        set({ loading: true, error: null });
+        try {
+          await authApi.changePassword({
+            old_password: oldPassword,
+            new_password: newPassword,
+          });
+          set({ loading: false });
+          return true;
+        } catch (error: any) {
+          console.error('修改密码失败:', error);
+          set({
+            error: error.message || '修改密码失败',
+            loading: false,
+          });
+          return false;
+        }
+      },
+
+      fetchProfile: async () => {
+        try {
+          const user = await authApi.getProfile();
+          set({ user: user as unknown as User });
+          return true;
+        } catch (error: any) {
+          console.error('获取用户信息失败:', error);
+          return false;
+        }
       },
     }),
     {

@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { Eye, EyeOff, Mail, Lock, Sparkles, Building2, User, CheckCircle2, Shield } from 'lucide-react';
 import { useAuthStore } from '@/stores/useAuthStore';
 import Button from '@/components/common/Button';
 
 function RegisterView() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { register } = useAuthStore();
   const [formData, setFormData] = useState({
     username: '',
@@ -19,6 +20,8 @@ function RegisterView() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [agreed, setAgreed] = useState(false);
+
+  const from = (location.state as any)?.from || '/home';
 
   const handleChange = (field: string) => (e: React.ChangeEvent<HTMLInputElement>) => {
     setFormData((prev) => ({ ...prev, [field]: e.target.value }));
@@ -72,7 +75,7 @@ function RegisterView() {
     try {
       const success = await register(formData);
       if (success) {
-        navigate('/home');
+        navigate(from, { replace: true });
       } else {
         setError('注册失败，请稍后重试');
       }

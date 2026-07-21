@@ -3,27 +3,34 @@ import type {
   RiskReportOverview,
   RiskReportDetail,
   RiskCategoryCode,
+  RiskReportItem,
 } from '@/types';
-import {
-  mockRiskReportOverview,
-  mockRiskReportDetail,
-} from '@/mock/data/riskReportData';
+import * as riskApi from '@/api/risk';
 
 interface RiskReportState {
-  // 概览数据
+  riskReportList: RiskReportItem[];
+  listLoading: boolean;
+  listTotal: number;
+  listSearchKeyword: string;
+  listStatusFilter: string;
+  listError: string | null;
+
   overview: RiskReportOverview | null;
   overviewLoading: boolean;
+  overviewError: string | null;
 
-  // 详情数据
   detail: RiskReportDetail | null;
   detailLoading: boolean;
+  detailError: string | null;
+  initialized: boolean;
 
-  // 当前选中项
   activeCategory: RiskCategoryCode | null;
   activeSubCategory: string | null;
   activeItemId: number | null;
 
-  // Actions
+  fetchRiskReportList: (params?: { keyword?: string; status?: string }) => Promise<void>;
+  setListSearchKeyword: (keyword: string) => void;
+  setListStatusFilter: (status: string) => void;
   fetchOverview: (reportId?: number) => Promise<void>;
   fetchDetail: (reportId?: number) => Promise<void>;
   setActiveCategory: (code: RiskCategoryCode) => void;
@@ -33,26 +40,102 @@ interface RiskReportState {
 }
 
 export const useRiskReportStore = create<RiskReportState>((set, get) => ({
-  overview: mockRiskReportOverview,
-  overviewLoading: false,
+  riskReportList: [],
+  listLoading: false,
+  listTotal: 0,
+  listSearchKeyword: '',
+  listStatusFilter: 'all',
+  listError: null,
 
-  detail: mockRiskReportDetail,
+  overview: null,
+  overviewLoading: false,
+  overviewError: null,
+
+  detail: null,
   detailLoading: false,
+  detailError: null,
+  initialized: false,
 
   activeCategory: 'indicator',
   activeSubCategory: 'profitability',
   activeItemId: 1,
 
+  fetchRiskReportList: async (params) => {
+    set({ listLoading: true, listError: null });
+    try {
+      const result = await riskApi.getRiskReports({ page: 1, page_size: 50 });
+      let filtered = result.items;
+
+      if (params?.keyword) {
+        const kw = params.keyword.toLowerCase();
+        filtered = filtered.filter(
+          (r) =>
+            r.report_title.toLowerCase().includes(kw) ||
+            r.enterprise_name.toLowerCase().includes(kw)
+        );
+      }
+
+      if (params?.status && params.status !== 'all') {
+        filtered = filtered.filter((r) => r.report_status === params.status);
+      }
+
+      set({
+        riskReportList: filtered,
+        listTotal: filtered.length,
+        listLoading: false,
+        initialized: true,
+      });
+    } catch (error: any) {
+      console.error('获取风险报告列表失败:', error);
+      set({
+        listError: error.message || '获取风险报告列表失败',
+        listLoading: false,
+      });
+    }
+  },
+
+  setListSearchKeyword: (keyword) => {
+    set({ listSearchKeyword: keyword });
+  },
+
+  setListStatusFilter: (status) => {
+    set({ listStatusFilter: status });
+  },
+
   fetchOverview: async (reportId) => {
-    set({ overviewLoading: true });
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    set({ overview: mockRiskReportOverview, overviewLoading: false });
+    if (!reportId) return;
+    set({ overviewLoading: true, overviewError: null });
+    try {
+      const overview = await riskApi.getRiskReportOverview(reportId);
+      set({ overview, overviewLoading: false });
+    } catch (error: any) {
+      console.error('获取风险概览失败:', error);
+      set({
+        overviewError: error.message || '获取风险概览失败',
+        overviewLoading: false,
+      });
+    }
   },
 
   fetchDetail: async (reportId) => {
-    set({ detailLoading: true });
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    set({ detail: mockRiskReportDetail, detailLoading: false });
+    if (!reportId) return;
+    set({ detailLoading: true, detailError: null });
+    try {
+      const detail = await riskApi.getRiskReportDetail(reportId);
+      set({
+        detail,
+        detailLoading: false,
+        activeCategory: 'indicator',
+        activeSubCategory: detail.categories.find(c => c.category_code === 'indicator')?.sub_categories?.[0]?.sub_code || null,
+        activeItemId: detail.categories.find(c => c.category_code === 'indicator')?.sub_categories?.[0]?.items?.[0]?.item_id || null,
+      });
+    } catch (error: any) {
+      console.error('获取风险详情失败:', error);
+      set({
+        detailError: error.message || '获取风险详情失败',
+        detailLoading: false,
+      });
+    }
   },
 
   setActiveCategory: (code) => {

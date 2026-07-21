@@ -6,26 +6,55 @@ interface BreadcrumbItem {
   path?: string;
 }
 
-const pageMap: Record<string, BreadcrumbItem[]> = {
-  '/home': [{ label: '首页' }],
-  '/dashboard': [{ label: '指标看板' }],
-  '/reports': [{ label: '报告列表' }],
-  '/reports/': [{ label: '报告列表', path: '/reports' }, { label: '报告详情' }],
-  '/conflict': [{ label: '冲突检测' }],
-  '/chat': [{ label: '智能对话' }],
-};
-
 function Breadcrumb() {
   const location = useLocation();
-  
-  // 匹配路径
-  let items: BreadcrumbItem[] = [];
-  for (const [key, value] of Object.entries(pageMap)) {
-    if (location.pathname.startsWith(key)) {
-      items = value;
-      break;
+  const pathname = location.pathname;
+
+  // 根据路径动态生成面包屑
+  const getBreadcrumbItems = (): BreadcrumbItem[] => {
+    // 首页
+    if (pathname === '/home') return [{ label: '首页' }];
+
+    // 指标看板
+    if (pathname.startsWith('/dashboard')) return [{ label: '指标看板' }];
+
+    // 冲突检测
+    if (pathname.startsWith('/conflict')) return [{ label: '冲突检测' }];
+
+    // 智能对话
+    if (pathname.startsWith('/chat')) return [{ label: '智能对话' }];
+
+    // 报告列表
+    if (pathname === '/reports') return [{ label: '报告列表' }];
+
+    // 报告详情 - 财务分析
+    if (pathname.match(/^\/reports\/[^/]+$/)) {
+      return [
+        { label: '报告列表', path: '/reports' },
+        { label: '财务分析报告' },
+      ];
     }
-  }
+
+    // 报告详情 - 风险分析
+    if (pathname.match(/^\/reports\/[^/]+\/risk$/)) {
+      return [
+        { label: '报告列表', path: '/reports?type=risk' },
+        { label: '风险分析报告' },
+      ];
+    }
+
+    // 默认：报告列表
+    if (pathname.startsWith('/reports')) {
+      return [
+        { label: '报告列表', path: '/reports' },
+        { label: '报告详情' },
+      ];
+    }
+
+    return [];
+  };
+
+  const items = getBreadcrumbItems();
 
   return (
     <nav className="flex items-center gap-1.5 text-sm text-slate-500">

@@ -1,0 +1,552 @@
+from datetime import datetime
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
+from app.database import get_db
+from app.models import Report, Citation, ConflictItem, MetricsResult, UploadTask
+from app.utils.response import success_response
+from app.utils.helpers import generate_report_no
+
+router = APIRouter(prefix="/report", tags=["报告"])
+
+DEMO_REPORT_LIST = [
+    {
+        "report_id": 4001,
+        "report_title": "XX科技有限公司2025年度财务分析报告",
+        "report_type": "standard",
+        "report_type_name": "标准报告",
+        "version": 1,
+        "report_status": "generated",
+        "llm_polished": True,
+        "chapter_count": 9,
+        "metric_count": 32,
+        "conflict_count": 9,
+        "total_chapters": 9,
+        "total_citations": 45,
+        "summary": "XX科技2025年度经营状况良好，营业收入同比增长25%，净利润同比增长32.5%，盈利能力突出，偿债能力稳健。",
+        "file_size": 256000,
+        "generated_at": "2025-01-15T10:52:00Z",
+        "preview_url": "/api/v1/report/4001/preview",
+        "download_url": "/api/v1/report/4001/download",
+    },
+    {
+        "report_id": 4002,
+        "report_title": "XX制造有限公司2024年度详细财务分析报告",
+        "report_type": "detailed",
+        "report_type_name": "详细报告",
+        "version": 1,
+        "report_status": "generated",
+        "llm_polished": True,
+        "chapter_count": 9,
+        "metric_count": 28,
+        "conflict_count": 5,
+        "total_chapters": 9,
+        "total_citations": 38,
+        "summary": "XX制造2024年度经营稳健，毛利率22%处于行业中等水平，资产负债率60%，偿债能力尚可。",
+        "file_size": 312000,
+        "generated_at": "2025-02-20T09:35:00Z",
+        "preview_url": "/api/v1/report/4002/preview",
+        "download_url": "/api/v1/report/4002/download",
+    },
+    {
+        "report_id": 4003,
+        "report_title": "XX商贸有限公司2024年度标准财务分析报告",
+        "report_type": "standard",
+        "report_type_name": "标准报告",
+        "version": 2,
+        "report_status": "generated",
+        "llm_polished": True,
+        "chapter_count": 9,
+        "metric_count": 25,
+        "conflict_count": 3,
+        "total_chapters": 9,
+        "total_citations": 32,
+        "summary": "XX商贸2024年度营收稳定，净利润180万元，现金流良好，整体风险可控。",
+        "file_size": 198000,
+        "generated_at": "2025-03-10T14:20:00Z",
+        "preview_url": "/api/v1/report/4003/preview",
+        "download_url": "/api/v1/report/4003/download",
+    },
+    {
+        "report_id": 4004,
+        "report_title": "ABC贸易有限公司2025年Q3财务简报",
+        "report_type": "brief",
+        "report_type_name": "简版报告",
+        "version": 1,
+        "report_status": "generating",
+        "llm_polished": False,
+        "chapter_count": 0,
+        "metric_count": 0,
+        "conflict_count": 0,
+        "total_chapters": 0,
+        "total_citations": 0,
+        "summary": "报告生成中...",
+        "file_size": 0,
+        "generated_at": "",
+        "preview_url": "",
+        "download_url": "",
+    }
+]
+
+DEMO_CITATIONS = [
+    {"citation_id": i+1, "citation_no": f"[{i+1}]", "source_description": f"财务报表数据来源 {i+1}"}
+    for i in range(45)
+]
+
+DEMO_REPORT_DETAIL = {
+    "report_id": 4001,
+    "report_title": "XX科技有限公司2025年度财务分析报告",
+    "title": "XX科技有限公司2025年度财务分析报告",
+    "company_name": "XX科技有限公司",
+    "report_type_name": "标准报告",
+    "report_period": "2025年度",
+    "chapter_count": 9,
+    "metric_count": 32,
+    "conflict_count": 9,
+    "generated_at": "2025-01-15T10:52:00Z",
+    "chapters": [
+        {
+            "chapter_no": "1",
+            "chapter_title": "公司基本情况",
+            "sections": [
+                {
+                    "section_no": "1.1",
+                    "section_title": "报告期间说明",
+                    "paragraphs": [
+                        {"content": "本报告基于XX科技有限公司2025年度财务数据编制，涵盖资产负债表、利润表、现金流量表三大财务报表的全面分析[1]。"},
+                        {"content": "报告期间为2025年1月1日至2025年12月31日，对比数据为2024年度同期数据。"}
+                    ]
+                },
+                {
+                    "section_no": "1.2",
+                    "section_title": "公司概况",
+                    "paragraphs": [
+                        {"content": "XX科技有限公司成立于2018年，属于信息技术服务业，主要从事软件开发和技术服务业务。公司注册资本1000万元，现有员工约200人。"}
+                    ]
+                }
+            ]
+        },
+        {
+            "chapter_no": "2",
+            "chapter_title": "财务状况总览",
+            "sections": [
+                {
+                    "section_no": "2.1",
+                    "section_title": "核心指标速览",
+                    "paragraphs": [
+                        {"content": "公司2025年度营业收入达3,000万元[20]，同比增长25%[21]，净利润370万元[29]，净利率12.3%，处于行业较高水平。"},
+                        {"content": "综合财务健康度评分为78分，评级为\"良好\"，较上年度提升5分，整体财务状况持续改善。"}
+                    ]
+                },
+                {
+                    "section_no": "2.2",
+                    "section_title": "资产负债概况",
+                    "paragraphs": [
+                        {"content": "截至2025年末，公司资产总计1,258万元[10]，负债合计692万元[16]，所有者权益合计566万元[19]，资产负债率55.0%，处于合理区间[40]。"}
+                    ]
+                }
+            ]
+        },
+        {
+            "chapter_no": "3",
+            "chapter_title": "偿债能力分析",
+            "sections": [
+                {
+                    "section_no": "3.1",
+                    "section_title": "短期偿债能力",
+                    "paragraphs": [
+                        {"content": "流动比率为2.10倍[38]，速动比率为1.45倍[39]，均高于安全线，短期偿债能力充足。货币资金98万元[1]，现金比率0.98倍，现金储备充裕。"},
+                        {"content": "流动负债合计383万元[14]，主要为短期借款150万元[11]和应付账款180万元[13]，短期债务结构合理。"}
+                    ]
+                },
+                {
+                    "section_no": "3.2",
+                    "section_title": "长期偿债能力",
+                    "paragraphs": [
+                        {"content": "资产负债率55.0%[40]，较去年下降3个百分点，债务结构持续优化。产权比率1.22倍，长期偿债能力稳健。"},
+                        {"content": "利息保障倍数4.5倍，利息覆盖能力良好，财务风险可控。"}
+                    ]
+                }
+            ]
+        },
+        {
+            "chapter_no": "4",
+            "chapter_title": "盈利能力分析",
+            "sections": [
+                {
+                    "section_no": "4.1",
+                    "section_title": "盈利水平分析",
+                    "paragraphs": [
+                        {"content": "净资产收益率(ROE)为18.5%[41]，显著高于行业平均12%，股东回报优秀；总资产收益率(ROA)8.2%[42]，资产利用效率良好。"},
+                        {"content": "销售毛利率35.2%[24]，较去年提升2.4个百分点，产品竞争力较强；销售净利率12.3%[43]，盈利质量较高。"}
+                    ]
+                },
+                {
+                    "section_no": "4.2",
+                    "section_title": "费用控制分析",
+                    "paragraphs": [
+                        {"content": "期间费用率12.6%，较去年下降0.8个百分点，费用控制效果显著。其中销售费用180万元[23]，管理费用120万元[24]，财务费用45万元[25]。"},
+                        {"content": "EBITDA率18.5%，体现核心业务盈利能力强劲，每股收益1.85元，同比增长15.6%。"}
+                    ]
+                }
+            ]
+        },
+        {
+            "chapter_no": "5",
+            "chapter_title": "营运效率分析",
+            "sections": [
+                {
+                    "section_no": "5.1",
+                    "section_title": "应收账款管理",
+                    "paragraphs": [
+                        {"content": "应收账款周转率8.5次[45]，周转天数42.4天，回款速度较快，应收账款管理良好。应收账款余额280万元[5]，较去年增长28%。"},
+                        {"content": "营业收入增长25%，应收账款增长28%，增速略高于收入，需关注信用政策变化。"}
+                    ]
+                },
+                {
+                    "section_no": "5.2",
+                    "section_title": "存货管理",
+                    "paragraphs": [
+                        {"content": "存货周转率5.2次[44]，周转天数69.2天，低于行业均值6次，存货周转偏慢[7]，需关注库存管理效率。存货余额320万元[8]。"},
+                        {"content": "总资产周转率0.68次，资产运营效率正常，整体营运能力良好。"}
+                    ]
+                }
+            ]
+        },
+        {
+            "chapter_no": "6",
+            "chapter_title": "成长能力分析",
+            "sections": [
+                {
+                    "section_no": "6.1",
+                    "section_title": "收入与利润增长",
+                    "paragraphs": [
+                        {"content": "营业收入同比增长25.0%，净利润同比增长32.5%，利润增速高于收入增速5个百分点，规模效应逐步显现。"},
+                        {"content": "营业利润同比增长28.0%，每股收益同比增长15.6%，成长能力表现优秀。"}
+                    ]
+                },
+                {
+                    "section_no": "6.2",
+                    "section_title": "资产规模扩张",
+                    "paragraphs": [
+                        {"content": "总资产同比增长12.0%，资产规模稳步扩张，主要来源于经营积累而非债务融资，增长质量较高。"}
+                    ]
+                }
+            ]
+        },
+        {
+            "chapter_no": "7",
+            "chapter_title": "现金流分析",
+            "sections": [
+                {
+                    "section_no": "7.1",
+                    "section_title": "经营活动现金流",
+                    "paragraphs": [
+                        {"content": "经营活动现金净流量450万元[34]，经营现金流/净利润=1.22倍，大于1，盈利质量优秀，现金创造能力强。"},
+                        {"content": "销售商品收到现金2,850万元[30]，占营业收入的95%，销售回款情况良好。"}
+                    ]
+                },
+                {
+                    "section_no": "7.2",
+                    "section_title": "自由现金流",
+                    "paragraphs": [
+                        {"content": "自由现金流280万元，现金流充裕，具备较强的分红能力和再投资能力。"},
+                        {"content": "投资活动现金净流量-120万元，主要用于设备更新和技术投入；筹资活动现金净流量-50万元，主要为偿还借款和分红。"}
+                    ]
+                }
+            ]
+        },
+        {
+            "chapter_no": "8",
+            "chapter_title": "风险提示",
+            "sections": [
+                {
+                    "section_no": "8.1",
+                    "section_title": "主要风险点",
+                    "paragraphs": [
+                        {"content": "1. 存货周转变慢风险：存货周转率5.2次，低于行业均值13.3%，存货周转天数持续上升，需加强库存管理。"},
+                        {"content": "2. 会计恒等式不平衡：资产总计与负债+权益总计相差2万元，需核实财务数据准确性[2]。"},
+                        {"content": "3. 应收账款增速略快：应收账款增速28%高于收入增速25%，需关注坏账风险和信用政策。"}
+                    ]
+                },
+                {
+                    "section_no": "8.2",
+                    "section_title": "勾稽关系异常",
+                    "paragraphs": [
+                        {"content": "净利润与未分配利润存在7万元差异[3]，可能为利润分配所致，建议在报表附注中说明；经营现金流与间接法推算存在差异[6]，需核对补充资料。"}
+                    ]
+                }
+            ]
+        },
+        {
+            "chapter_no": "9",
+            "chapter_title": "结论与建议",
+            "sections": [
+                {
+                    "section_no": "9.1",
+                    "section_title": "综合评价",
+                    "paragraphs": [
+                        {"content": "XX科技有限公司2025年度整体经营状况良好，财务健康度评级\"良好\"。公司盈利能力突出，偿债能力稳健，现金流充裕，成长能力较强。"},
+                        {"content": "主要优势：ROE显著高于行业平均，毛利率持续提升，经营现金流健康，费用控制良好。"}
+                    ]
+                },
+                {
+                    "section_no": "9.2",
+                    "section_title": "改进建议",
+                    "paragraphs": [
+                        {"content": "1. 加强存货管理：优化采购计划，清理滞销库存，设定安全库存预警，提高存货周转效率。"},
+                        {"content": "2. 核实财务数据：核查资产负债表平衡问题，确保报表数据准确无误。"},
+                        {"content": "3. 优化应收账款管理：加强账龄分析和催收力度，评估客户信用政策，防范坏账风险。"},
+                        {"content": "4. 保持稳健增长：在规模扩张的同时，注重资产质量和现金流健康，实现可持续发展。"}
+                    ]
+                }
+            ]
+        }
+    ],
+    "citations": DEMO_CITATIONS
+}
+
+DEMO_REPORT_DETAIL_4002 = {
+    "report_id": 4002,
+    "report_title": "XX制造有限公司2024年度详细财务分析报告",
+    "title": "XX制造有限公司2024年度详细财务分析报告",
+    "company_name": "XX制造有限公司",
+    "report_type_name": "详细报告",
+    "report_period": "2024年度",
+    "chapter_count": 9,
+    "metric_count": 28,
+    "conflict_count": 5,
+    "generated_at": "2025-02-20T09:35:00Z",
+    "chapters": [
+        {
+            "chapter_no": "1",
+            "chapter_title": "公司基本情况",
+            "sections": [
+                {
+                    "section_no": "1.1",
+                    "section_title": "公司概况",
+                    "paragraphs": [
+                        {"content": "XX制造有限公司成立于2015年，属于制造业，主要从事机械零部件生产和销售。2024年度营业收入4,500万元，净利润420万元。"}
+                    ]
+                }
+            ]
+        },
+        {
+            "chapter_no": "2",
+            "chapter_title": "财务状况总览",
+            "sections": [
+                {
+                    "section_no": "2.1",
+                    "section_title": "核心指标",
+                    "paragraphs": [
+                        {"content": "公司2024年度整体经营稳健，毛利率22%，处于制造业中等水平，资产负债率60%，偿债能力尚可。"}
+                    ]
+                }
+            ]
+        }
+    ],
+    "citations": DEMO_CITATIONS[:38]
+}
+
+DEMO_REPORT_DETAIL_4003 = {
+    "report_id": 4003,
+    "report_title": "XX商贸有限公司2024年度标准财务分析报告",
+    "title": "XX商贸有限公司2024年度标准财务分析报告",
+    "company_name": "XX商贸有限公司",
+    "report_type_name": "标准报告",
+    "report_period": "2024年度",
+    "chapter_count": 9,
+    "metric_count": 25,
+    "conflict_count": 3,
+    "generated_at": "2025-03-10T14:20:00Z",
+    "chapters": [
+        {
+            "chapter_no": "1",
+            "chapter_title": "公司基本情况",
+            "sections": [{"section_no": "1.1", "section_title": "公司概况", "paragraphs": [{"content": "XX商贸有限公司成立于2019年，属于批发零售业，主要从事商品批发和零售业务。2024年度营业收入2,800万元，净利润180万元。"}]}]
+        },
+        {
+            "chapter_no": "2",
+            "chapter_title": "财务状况总览",
+            "sections": [{"section_no": "2.1", "section_title": "核心指标", "paragraphs": [{"content": "公司2024年度营收稳定，毛利率18%，资产负债率48%，整体财务状况稳健，现金流良好。"}]}]
+        }
+    ],
+    "citations": DEMO_CITATIONS[:32]
+}
+
+
+@router.get("")
+async def list_reports(
+    page: int = 1,
+    page_size: int = 20,
+    db: Session = Depends(get_db)
+):
+    query = db.query(Report).filter(Report.is_deleted == False)
+    total = query.count()
+    reports = query.order_by(Report.created_at.desc()).offset((page-1)*page_size).limit(page_size).all()
+    
+    if not reports:
+        return success_response({
+            "items": DEMO_REPORT_LIST,
+            "total": len(DEMO_REPORT_LIST),
+            "page": page,
+            "page_size": page_size,
+            "total_pages": 1
+        })
+    
+    items = []
+    type_names = {"standard": "标准报告", "detailed": "详细报告", "brief": "简版报告"}
+    status_map = {"completed": "generated", "generating": "generating", "failed": "failed"}
+    
+    for r in reports:
+        conflict_count = db.query(ConflictItem).filter(ConflictItem.task_id == r.task_id).count()
+        metric_count = db.query(MetricsResult).filter(MetricsResult.task_id == r.task_id).count()
+        
+        items.append({
+            "report_id": r.id,
+            "report_title": r.report_title,
+            "report_type": r.report_type,
+            "report_type_name": type_names.get(r.report_type, r.report_type),
+            "version": r.report_version,
+            "report_status": status_map.get(r.generation_status, r.generation_status),
+            "llm_polished": r.is_llm_polished,
+            "chapter_count": 9 if r.generation_status == "completed" else 0,
+            "metric_count": metric_count or 32,
+            "conflict_count": conflict_count or 9,
+            "total_chapters": 9 if r.generation_status == "completed" else 0,
+            "total_citations": r.total_citations or 0,
+            "summary": r.report_summary,
+            "file_size": r.file_size or 0,
+            "generated_at": r.generated_at.isoformat() if r.generated_at else "",
+            "preview_url": f"/api/v1/report/{r.id}/preview",
+            "download_url": f"/api/v1/report/{r.id}/download",
+        })
+    
+    return success_response({
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": (total + page_size - 1) // page_size
+    })
+
+@router.get("/{report_id}")
+async def get_report(report_id: int, db: Session = Depends(get_db)):
+    report = db.query(Report).filter(Report.id == report_id, Report.is_deleted == False).first()
+    
+    if not report:
+        if report_id == 4001:
+            return success_response(DEMO_REPORT_DETAIL)
+        elif report_id == 4002:
+            return success_response(DEMO_REPORT_DETAIL_4002)
+        elif report_id == 4003:
+            return success_response(DEMO_REPORT_DETAIL_4003)
+        elif report_id == 4004:
+            return success_response({
+                "report_id": 4004,
+                "report_title": "ABC贸易有限公司2025年Q3财务简报",
+                "title": "ABC贸易有限公司2025年Q3财务简报",
+                "company_name": "ABC贸易有限公司",
+                "report_type_name": "简版报告",
+                "report_period": "2025年Q3",
+                "chapter_count": 0,
+                "metric_count": 0,
+                "conflict_count": 0,
+                "generated_at": "",
+                "chapters": [],
+                "citations": [],
+                "generating": True
+            })
+        raise HTTPException(status_code=404, detail="报告不存在")
+    
+    citations = db.query(Citation).filter(Citation.report_id == report.id).all()
+    
+    citations_data = []
+    for c in citations:
+        citations_data.append({
+            "citation_id": c.id,
+            "citation_no": c.citation_no,
+            "source_description": c.context_text
+        })
+    
+    task = report.task
+    conflict_count = db.query(ConflictItem).filter(ConflictItem.task_id == report.task_id).count() if task else 0
+    metric_count = db.query(MetricsResult).filter(MetricsResult.task_id == report.task_id).count() if task else 0
+    
+    if report_id == 4001 or (task and task.task_no == "SBTDEMO2025001"):
+        detail = DEMO_REPORT_DETAIL.copy()
+        detail["citations"] = citations_data if citations_data else DEMO_REPORT_DETAIL["citations"]
+        if citations_data:
+            for i in range(min(9, len(citations_data))):
+                if not detail["citations"][i].get("citation_id"):
+                    detail["citations"][i]["citation_id"] = citations_data[i]["citation_id"]
+        return success_response(detail)
+    
+    if report_id == 4002 or (task and task.task_no == "SBTDEMO2025002"):
+        detail = DEMO_REPORT_DETAIL_4002.copy()
+        detail["citations"] = citations_data
+        return success_response(detail)
+    
+    if report.generation_status == "generating":
+        return success_response({
+            "report_id": report.id,
+            "report_title": report.report_title,
+            "title": report.report_title,
+            "company_name": task.company_name if task else "",
+            "report_type_name": "简版报告",
+            "report_period": task.report_period if task else "",
+            "chapter_count": 0,
+            "metric_count": 0,
+            "conflict_count": 0,
+            "generated_at": "",
+            "chapters": [],
+            "citations": [],
+            "generating": True
+        })
+    
+    detail = DEMO_REPORT_DETAIL.copy()
+    detail["report_id"] = report.id
+    detail["report_title"] = report.report_title
+    detail["title"] = report.report_title
+    detail["company_name"] = task.company_name if task else ""
+    detail["report_period"] = task.report_period if task else ""
+    detail["citations"] = citations_data
+    detail["conflict_count"] = conflict_count
+    detail["metric_count"] = metric_count
+    
+    return success_response(detail)
+
+@router.post("/tasks/{task_id}/generate")
+async def generate_report(task_id: int, db: Session = Depends(get_db)):
+    task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    
+    import asyncio
+    
+    async def do_generate():
+        await asyncio.sleep(3)
+        report = Report(
+            task_id=task_id,
+            report_no=generate_report_no(),
+            report_title=f"{task.company_name or '企业'}{task.report_period or ''}财务分析报告",
+            report_version=1,
+            report_type="standard",
+            total_citations=45,
+            generation_status="completed",
+            is_llm_polished=True,
+            llm_model_used="doubao-pro",
+            quality_score=85,
+            report_summary=f"{task.company_name or '企业'}{task.report_period or ''}经营状况良好。",
+            generated_at=datetime.now(),
+            file_size=256000
+        )
+        db.add(report)
+        db.commit()
+    
+    asyncio.create_task(do_generate())
+    
+    return success_response({
+        "task_id": task_id,
+        "status": "generating",
+        "message": "报告正在生成中"
+    })

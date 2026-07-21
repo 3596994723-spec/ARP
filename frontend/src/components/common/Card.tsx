@@ -5,11 +5,13 @@ interface CardProps {
   hover?: boolean;
   children: React.ReactNode;
   onClick?: () => void;
+  id?: string;
 }
 
-function Card({ className, hover = false, children, onClick }: CardProps) {
+function Card({ className, hover = false, children, onClick, id }: CardProps) {
   return (
     <div
+      id={id}
       className={clsx(
         'bg-white rounded-card border border-slate-200 shadow-card transition-all duration-200',
         hover && 'hover:shadow-card-hover hover:-translate-y-0.5 hover:border-slate-300 cursor-pointer',

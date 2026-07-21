@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { BarChart3, Filter, RefreshCw, Download, Info } from 'lucide-react';
 import Header from '@/components/layout/Header';
 import MetricCard from '@/components/metrics/MetricCard';
@@ -7,9 +7,9 @@ import Button from '@/components/common/Button';
 import Tabs from '@/components/common/Tabs';
 import Badge from '@/components/common/Badge';
 import { useMetricsStore } from '@/stores/useMetricsStore';
+import { useUploadStore } from '@/stores/useUploadStore';
 import Modal from '@/components/common/Modal';
 import { useParams } from 'react-router-dom';
-import { useEffect } from 'react';
 
 const categoryTabs = [
   { key: 'all', label: '全部' },
@@ -23,18 +23,30 @@ const categoryTabs = [
 
 function DashboardView() {
   const { taskId } = useParams();
+  const { currentTaskId, initDemoTask } = useUploadStore();
   const { data, loading, fetchMetrics, openMetricDetail, detailModalOpen, closeMetricDetail, metricDetail } = useMetricsStore();
   const [activeCategory, setActiveCategory] = useState('all');
 
   useEffect(() => {
-    fetchMetrics(Number(taskId) || 123);
-  }, [taskId, fetchMetrics]);
+    if (!currentTaskId) {
+      initDemoTask();
+    }
+  }, [currentTaskId, initDemoTask]);
 
-  const filteredMetrics = data?.metrics.filter(
+  useEffect(() => {
+    const targetTaskId = Number(taskId) || currentTaskId;
+    if (targetTaskId) {
+      fetchMetrics(targetTaskId);
+    }
+  }, [taskId, currentTaskId, fetchMetrics]);
+
+  const metrics = data?.metrics || [];
+  const metricCategories = data?.metric_categories || [];
+
+  const filteredMetrics = metrics.filter(
     (m) => activeCategory === 'all' || m.metric_category_key === activeCategory
   ) || [];
 
-  // 按类别分组
   const groupedMetrics = filteredMetrics.reduce((acc, metric) => {
     const key = metric.metric_category_key;
     if (!acc[key]) {
@@ -74,39 +86,49 @@ function DashboardView() {
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             <Card className="p-5">
               <p className="text-sm text-slate-500 mb-1">总指标数</p>
-              <p className="text-2xl font-bold text-slate-900">{data.total_metrics}</p>
-              <p className="text-xs text-slate-400 mt-1">覆盖 {data.metric_categories.length} 个类别</p>
+              <p className="text-2xl font-bold text-slate-900">{data.total_metrics || 0}</p>
+              <p className="text-xs text-slate-400 mt-1">覆盖 {metricCategories.length} 个类别</p>
             </Card>
             <Card className="p-5">
               <p className="text-sm text-slate-500 mb-1">健康指标</p>
-              <p className="text-2xl font-bold text-emerald-600">{data.healthy_count}</p>
+              <p className="text-2xl font-bold text-emerald-600">{data.healthy_count || 0}</p>
               <div className="mt-1 h-1.5 bg-emerald-100 rounded-full overflow-hidden">
                 <div
                   className="h-full bg-emerald-500 rounded-full"
-                  style={{ width: `${(data.healthy_count / data.total_metrics) * 100}%` }}
+                  style={{ width: `${((data.healthy_count || 0) / (data.total_metrics || 1)) * 100}%` }}
                 />
               </div>
             </Card>
             <Card className="p-5">
               <p className="text-sm text-slate-500 mb-1">需关注</p>
-              <p className="text-2xl font-bold text-amber-600">{data.warning_count}</p>
+              <p className="text-2xl font-bold text-amber-600">{data.warning_count || 0}</p>
               <div className="mt-1 h-1.5 bg-amber-100 rounded-full overflow-hidden">
                 <div
                   className="h-full bg-amber-500 rounded-full"
-                  style={{ width: `${(data.warning_count / data.total_metrics) * 100}%` }}
+                  style={{ width: `${((data.warning_count || 0) / (data.total_metrics || 1)) * 100}%` }}
                 />
               </div>
             </Card>
             <Card className="p-5">
               <p className="text-sm text-slate-500 mb-1">异常指标</p>
-              <p className="text-2xl font-bold text-red-600">{data.poor_count}</p>
+              <p className="text-2xl font-bold text-red-600">{data.poor_count || 0}</p>
               <div className="mt-1 h-1.5 bg-red-100 rounded-full overflow-hidden">
                 <div
                   className="h-full bg-red-500 rounded-full"
-                  style={{ width: `${(data.poor_count / data.total_metrics) * 100}%` }}
+                  style={{ width: `${((data.poor_count || 0) / (data.total_metrics || 1)) * 100}%` }}
                 />
               </div>
             </Card>
+          </div>
+        )}
+
+        {/* 加载状态 */}
+        {loading && !data && (
+          <div className="flex items-center justify-center py-20">
+            <div className="text-center">
+              <div className="w-10 h-10 border-4 border-primary-200 border-t-primary-600 rounded-full animate-spin mx-auto mb-4"></div>
+              <p className="text-slate-500">正在加载指标数据...</p>
+            </div>
           </div>
         )}
 
@@ -125,7 +147,7 @@ function DashboardView() {
         {activeCategory === 'all' ? (
           // 按类别分组展示
           <div className="space-y-8">
-            {data?.metric_categories.map((cat) => {
+            {metricCategories.map((cat) => {
               const catMetrics = groupedMetrics[cat.category_key] || [];
               if (catMetrics.length === 0) return null;
               return (

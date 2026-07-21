@@ -1,4 +1,5 @@
 import { Menu, ArrowLeft } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import Breadcrumb from './Breadcrumb';
 import { useUIStore } from '@/stores/useUIStore';
 
@@ -12,6 +13,7 @@ interface HeaderProps {
 
 function Header({ title, subtitle, actions, showMenuButton = true, onBack }: HeaderProps) {
   const { openMobileSidebar } = useUIStore();
+  const navigate = useNavigate();
 
   return (
     <header className="bg-white/80 backdrop-blur-md border-b border-slate-200 sticky top-0 z-30">
@@ -46,7 +48,9 @@ function Header({ title, subtitle, actions, showMenuButton = true, onBack }: Hea
               )}
             </div>
           </div>
-          {actions && <div className="flex items-center gap-1 md:gap-2 flex-shrink-0">{actions}</div>}
+          <div className="flex items-center gap-2 md:gap-3 flex-shrink-0">
+            {actions}
+          </div>
         </div>
       </div>
     </header>

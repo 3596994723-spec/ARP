@@ -1,3 +1,5 @@
+import type { TaskStatus } from './api';
+
 // 风险等级
 export type RiskLevel = 'high' | 'medium' | 'warning' | 'normal';
 
@@ -98,4 +100,21 @@ export interface RiskReportDetail {
   categories: RiskCategory[];
   overall_conclusion: string;
   improvement_suggestions: string[];
+}
+
+// 风险分析报告列表项
+export interface RiskReportItem {
+  report_id: number;
+  report_title: string;
+  report_type: 'risk';
+  report_type_name: string;
+  enterprise_name: string;
+  report_period: string;
+  report_status: TaskStatus;
+  total_risk_count: number;
+  high_risk_count: number;
+  overall_level: RiskLevel;
+  category_count: number;
+  summary: string;
+  generated_at: string;
 }

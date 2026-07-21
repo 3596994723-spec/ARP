@@ -1,13 +1,15 @@
-import { FileText, Calendar, Download, Eye, ChevronRight, Clock, CheckCircle2, AlertCircle, Loader2, FileX } from 'lucide-react';
+import { FileText, Calendar, Download, Eye, ChevronRight, Clock, CheckCircle2, AlertCircle, Loader2, FileX, AlertTriangle } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import type { ReportItem } from '@/types';
 import clsx from 'clsx';
 
 interface ReportCardProps {
   report: ReportItem;
+  onClickPath?: string;
+  accent?: 'default' | 'risk';
 }
 
-function ReportCard({ report }: ReportCardProps) {
+function ReportCard({ report, onClickPath, accent = 'default' }: ReportCardProps) {
   const navigate = useNavigate();
 
   const statusConfig: Record<string, {
@@ -85,39 +87,64 @@ function ReportCard({ report }: ReportCardProps) {
   const status = statusConfig[report.report_status] || statusConfig.draft;
   const StatusIcon = status.icon;
 
+  // accent 配色
+  const accentConfig = accent === 'risk'
+    ? {
+        iconBg: 'from-orange-400 to-red-500',
+        cardHoverBorder: 'hover:border-orange-200',
+        titleHover: 'group-hover:text-orange-600',
+        chevronHover: 'group-hover:text-orange-500',
+        statLabels: ['分类', '检测项', '高风险'],
+        cardIcon: AlertTriangle,
+      }
+    : {
+        iconBg: status.iconBg,
+        cardHoverBorder: status.cardBorder,
+        titleHover: 'group-hover:text-primary-600',
+        chevronHover: 'group-hover:text-primary-500',
+        statLabels: ['章节', '指标', '冲突'],
+        cardIcon: FileText,
+      };
+
+  const handleClick = () => {
+    navigate(onClickPath || `/reports/${report.report_id}`);
+  };
+
+  const CardIcon = accentConfig.cardIcon;
+
   return (
     <div
-      onClick={() => navigate(`/reports/${report.report_id}`)}
+      onClick={handleClick}
       className={clsx(
         'group relative bg-white rounded-card border border-slate-200 shadow-card overflow-hidden transition-all duration-300 cursor-pointer',
         'hover:shadow-card-hover hover:-translate-y-0.5',
-        status.cardBorder
+        accentConfig.cardHoverBorder
       )}
     >
       {/* 顶部装饰条 */}
-      <div className={clsx('h-1 bg-gradient-to-r', status.iconBg)} />
+      <div className={clsx('h-1 bg-gradient-to-r', accentConfig.iconBg)} />
 
       <div className="p-5">
         {/* Header */}
         <div className="flex items-start gap-3 mb-4">
           <div className={clsx(
             'w-12 h-12 rounded-xl bg-gradient-to-br flex items-center justify-center flex-shrink-0 shadow-md transition-transform duration-300 group-hover:scale-110',
-            status.iconBg
+            accentConfig.iconBg
           )}>
-            <FileText className="w-6 h-6 text-white" />
+            <CardIcon className="w-6 h-6 text-white" />
           </div>
           <div className="flex-1 min-w-0">
             <div className="flex items-start justify-between gap-2">
-              <h3 className="font-semibold text-slate-900 truncate group-hover:text-primary-600 transition-colors">
+              <h3 className={clsx('font-semibold text-slate-900 truncate transition-colors', accentConfig.titleHover)}>
                 {report.report_title}
               </h3>
-              <ChevronRight className="w-5 h-5 text-slate-300 group-hover:text-primary-500 transition-colors flex-shrink-0 mt-0.5" />
+              <ChevronRight className={clsx('w-5 h-5 text-slate-300 transition-colors flex-shrink-0 mt-0.5', accentConfig.chevronHover)} />
             </div>
             <p className="text-sm text-slate-500 mt-0.5">{report.report_type_name}</p>
           </div>
         </div>
 
-        {/* Status Badge - 新设计 */}
+        {/* Status Badge */}
         <div className="mb-4">
           <div className={clsx(
             'inline-flex items-center gap-2 px-3 py-1.5 rounded-full border text-xs font-medium',
@@ -143,15 +170,15 @@ function ReportCard({ report }: ReportCardProps) {
           {report.summary}
         </p>
 
-        {/* Stats - 新设计 */}
+        {/* Stats */}
         <div className="grid grid-cols-3 gap-2 mb-4">
           <div className="text-center py-3 bg-gradient-to-b from-slate-50 to-white rounded-lg border border-slate-100">
             <p className="text-xl font-bold text-slate-800">{report.chapter_count}</p>
-            <p className="text-xs text-slate-500 mt-0.5">章节</p>
+            <p className="text-xs text-slate-500 mt-0.5">{accentConfig.statLabels[0]}</p>
           </div>
           <div className="text-center py-3 bg-gradient-to-b from-slate-50 to-white rounded-lg border border-slate-100">
             <p className="text-xl font-bold text-slate-800">{report.metric_count}</p>
-            <p className="text-xs text-slate-500 mt-0.5">指标</p>
+            <p className="text-xs text-slate-500 mt-0.5">{accentConfig.statLabels[1]}</p>
           </div>
           <div className={clsx(
             'text-center py-3 rounded-lg border',
@@ -165,7 +192,7 @@ function ReportCard({ report }: ReportCardProps) {
             )}>
               {report.conflict_count}
             </p>
-            <p className="text-xs text-slate-500 mt-0.5">冲突</p>
+            <p className="text-xs text-slate-500 mt-0.5">{accentConfig.statLabels[2]}</p>
           </div>
         </div>
 
@@ -179,7 +206,7 @@ function ReportCard({ report }: ReportCardProps) {
             <button
               onClick={(e) => {
                 e.stopPropagation();
-                navigate(`/reports/${report.report_id}`);
+                handleClick();
               }}
               className="p-1.5 rounded-lg text-slate-400 hover:text-primary-500 hover:bg-primary-50 transition-colors"
               title="查看"

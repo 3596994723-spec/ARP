@@ -72,15 +72,20 @@ X-Response-Time: <毫秒数>
 
 ### 1.4 模块划分
 
-本系统API分为 **6大模块**，共 **25个** 接口：
+本系统API分为 **11大模块**，共 **约53个** 接口：
 
 | 模块 | 路径前缀 | 核心职责 | 接口数 |
 |------|---------|---------|--------|
 | 系统模块 | `/api/v1/system/*` | 健康检查、系统配置、指标字典 | 3 |
+| 认证模块 | `/api/v1/auth/*` | 用户注册、登录、个人信息管理 | 5 |
 | 上传模块 | `/api/v1/upload/*` | 任务创建、文件上传、处理触发 | 5 |
 | 解析模块 | `/api/v1/parse/*` | 解析状态、数据查看、科目映射修正 | 5 |
 | 分析模块 | `/api/v1/analyze/*` | 指标计算、勾稽校验、指标详情 | 4 |
-| 报告模块 | `/api/v1/report/*` | 报告生成、列表、预览、下载 | 4 |
+| 冲突检测模块 | `/api/v1/conflict/*` | 冲突检测结果、状态更新、重新检测 | 5 |
+| 报告模块 | `/api/v1/report/*` | 财务报告生成、列表、预览、下载 | 4 |
+| 风险报告模块 | `/api/v1/risk/*` | 风险报告生成、列表、详情、进度 | 7 |
+| 聊天模块 | `/api/v1/chat/*` | 对话管理、消息发送（SSE流式）、快捷问题 | 7 |
+| 任务/统计模块 | `/api/v1/tasks/*` `/api/v1/dashboard/*` | 任务列表增强、工作台统计、趋势数据 | 4 |
 | 溯源模块 | `/api/v1/source/*` | 引用详情、反向溯源、SSE进度 | 4 |
 
 ---
@@ -1509,9 +1514,1368 @@ data: {"stage":"complete","progress_percent":100,"message":"处理完成","repor
 
 ---
 
-## 八、错误码定义
+## 八、认证模块 API
 
-### 8.1 HTTP状态码
+> MVP阶段认证为可选功能，通过配置`AUTH_ENABLED=false`（默认）可关闭认证，所有接口无需Token即可访问。开启认证后，除注册和登录接口外，所有接口需在请求头携带`Authorization: Bearer <token>`。
+
+### 8.1 用户注册
+
+- **接口名称：** 用户注册
+- **请求方法：** `POST`
+- **接口路径：** `/api/v1/auth/register`
+- **接口说明：** 创建新用户账号，注册成功后自动登录返回JWT token
+
+**请求参数：** 无
+
+**请求体：**
+```json
+{
+    "username": "张三",
+    "email": "zhangsan@example.com",
+    "company": "XX科技有限公司",
+    "password": "123456"
+}
+```
+
+**请求体字段说明：**
+
+| 字段名 | 类型 | 必填 | 默认值 | 说明 |
+|--------|------|------|--------|------|
+| username | string | 是 | - | 用户名，2-50字符 |
+| email | string | 是 | - | 邮箱地址，唯一，作为登录账号 |
+| company | string | 否 | null | 所属公司/单位名称 |
+| password | string | 是 | - | 密码，6-50字符 |
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "注册成功",
+    "data": {
+        "user": {
+            "id": 1,
+            "username": "张三",
+            "email": "zhangsan@example.com",
+            "company": "XX科技有限公司",
+            "avatar_url": null,
+            "role": "user",
+            "is_active": true,
+            "created_at": "2025-01-15T10:00:00Z"
+        },
+        "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+        "expires_at": "2025-01-22T10:00:00Z"
+    },
+    "request_id": "req-auth-001",
+    "timestamp": "2025-01-15T10:00:00Z"
+}
+```
+
+**错误响应（邮箱已注册）：**
+```json
+{
+    "code": 7003,
+    "message": "该邮箱已被注册",
+    "details": {"email": "zhangsan@example.com"},
+    "request_id": "req-error-auth",
+    "timestamp": "2025-01-15T10:00:01Z"
+}
+```
+
+---
+
+### 8.2 用户登录
+
+- **接口名称：** 用户登录
+- **请求方法：** `POST`
+- **接口路径：** `/api/v1/auth/login`
+- **接口说明：** 邮箱密码登录，返回JWT token用于后续接口认证
+
+**请求体：**
+```json
+{
+    "email": "zhangsan@example.com",
+    "password": "123456"
+}
+```
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "登录成功",
+    "data": {
+        "user": {
+            "id": 1,
+            "username": "张三",
+            "email": "zhangsan@example.com",
+            "company": "XX科技有限公司",
+            "avatar_url": null,
+            "role": "user",
+            "created_at": "2025-01-15T10:00:00Z"
+        },
+        "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+        "expires_at": "2025-01-22T10:00:00Z"
+    },
+    "request_id": "req-auth-002",
+    "timestamp": "2025-01-15T10:05:00Z"
+}
+```
+
+**错误响应：**
+- 错误码7001：邮箱或密码错误
+- 错误码7002：账号已被禁用
+
+---
+
+### 8.3 获取当前用户信息
+
+- **接口名称：** 获取当前登录用户信息
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/auth/me`
+- **接口说明：** 根据请求头中的JWT token获取当前用户信息
+
+**请求头：** `Authorization: Bearer <token>`
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {
+        "id": 1,
+        "username": "张三",
+        "email": "zhangsan@example.com",
+        "company": "XX科技有限公司",
+        "avatar_url": null,
+        "role": "user",
+        "last_login_at": "2025-01-15T10:05:00Z",
+        "created_at": "2025-01-15T10:00:00Z"
+    },
+    "request_id": "req-auth-003",
+    "timestamp": "2025-01-15T10:10:00Z"
+}
+```
+
+**错误响应：**
+- 错误码7004：Token无效或已过期（HTTP 401）
+
+---
+
+### 8.4 修改用户资料
+
+- **接口名称：** 修改用户个人信息
+- **请求方法：** `PUT`
+- **接口路径：** `/api/v1/auth/profile`
+- **接口说明：** 修改当前用户的用户名、公司、头像
+
+**请求头：** `Authorization: Bearer <token>`
+
+**请求体：**
+```json
+{
+    "username": "张三丰",
+    "company": "XX集团有限公司",
+    "avatar_url": "https://example.com/avatar.jpg"
+}
+```
+
+**响应体：** 返回更新后的用户信息（同8.3响应体data结构）
+
+---
+
+### 8.5 修改密码
+
+- **接口名称：** 修改登录密码
+- **请求方法：** `PUT`
+- **接口路径：** `/api/v1/auth/password`
+- **接口说明：** 修改当前用户密码，需验证原密码
+
+**请求头：** `Authorization: Bearer <token>`
+
+**请求体：**
+```json
+{
+    "old_password": "123456",
+    "new_password": "654321"
+}
+```
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "密码修改成功",
+    "data": null,
+    "request_id": "req-auth-005",
+    "timestamp": "2025-01-15T10:15:00Z"
+}
+```
+
+---
+
+## 九、冲突检测模块 API
+
+> 冲突检测是勾稽校验的延伸和细化，记录更细粒度的数据不一致问题，支持用户审核和标记处理状态。
+
+### 9.1 获取任务冲突检测结果
+
+- **接口名称：** 获取冲突检测结果汇总
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/conflict/tasks/{task_id}/result`
+- **接口说明：** 获取指定任务的冲突检测汇总结果，包含统计信息和冲突列表（对应ConflictResult类型）
+
+**路径参数：**
+
+| 参数名 | 位置 | 类型 | 必填 | 说明 |
+|--------|------|------|------|------|
+| task_id | path | integer | 是 | 任务ID |
+
+**查询参数：**
+
+| 参数名 | 位置 | 类型 | 必填 | 默认值 | 说明 |
+|--------|------|------|------|--------|------|
+| severity | query | string | 否 | （全部） | 按严重程度筛选：high/medium/low |
+| conflict_type | query | string | 否 | （全部） | 按冲突类型筛选：arithmetic/identity/cross_statement/consistency |
+| status | query | string | 否 | （全部） | 按处理状态筛选：pending/reviewing/resolved/ignored |
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {
+        "task_id": 123,
+        "total_checked": 156,
+        "total_conflicts": 8,
+        "passed_checks": 148,
+        "pass_rate": 94.87,
+        "conflicts": [
+            {
+                "conflict_id": 1,
+                "task_id": 123,
+                "conflict_type": "arithmetic",
+                "conflict_type_name": "算术勾稽不一致",
+                "metric_name": "流动资产合计",
+                "statement_source_a": "资产负债表",
+                "value_a": 5236800.00,
+                "value_a_display": "5,236,800.00",
+                "check_type_name": "分项求和",
+                "value_b": 5186800.00,
+                "value_b_display": "5,186,800.00",
+                "difference": 50000.00,
+                "difference_display": "50,000.00",
+                "difference_ratio": 0.0096,
+                "severity": "high",
+                "description": "流动资产合计与各分项之和存在50,000元差异，可能存在数据录入错误或遗漏科目",
+                "status": "pending",
+                "detected_at": "2025-01-15T10:30:00Z",
+                "calc_process": "流动资产合计 = 货币资金 + 交易性金融资产 + 应收票据 + 应收账款 + 预付款项 + 其他应收款 + 存货 + ...",
+                "related_metric_ids": [2001, 2005],
+                "related_statement_items": ["资产负债表!C15", "资产负债表!C16"]
+            }
+        ]
+    },
+    "request_id": "req-conflict-001",
+    "timestamp": "2025-01-15T10:35:00Z"
+}
+```
+
+**响应字段说明：**
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| data.total_checked | integer | 本次检测的总数据点数 |
+| data.pass_rate | float | 通过率（百分比） |
+| data.conflicts | array | 冲突项列表，每个元素对应ConflictItem类型 |
+
+---
+
+### 9.2 获取冲突项详情
+
+- **接口名称：** 获取单个冲突项详情
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/conflict/items/{conflict_id}`
+- **接口说明：** 获取单个冲突项的完整信息，包含关联指标详情和涉及科目明细
+
+**路径参数：**
+
+| 参数名 | 位置 | 类型 | 必填 | 说明 |
+|--------|------|------|------|------|
+| conflict_id | path | integer | 是 | 冲突项ID |
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {
+        "conflict_id": 1,
+        "task_id": 123,
+        "conflict_type": "arithmetic",
+        "conflict_type_name": "算术勾稽不一致",
+        "metric_name": "流动资产合计",
+        "statement_source_a": "资产负债表",
+        "value_a": 5236800.00,
+        "value_a_display": "5,236,800.00",
+        "check_type_name": "分项求和",
+        "value_b": 5186800.00,
+        "value_b_display": "5,186,800.00",
+        "difference": 50000.00,
+        "difference_display": "50,000.00",
+        "difference_ratio": 0.0096,
+        "severity": "high",
+        "description": "流动资产合计与各分项之和存在50,000元差异，可能存在数据录入错误或遗漏科目",
+        "status": "pending",
+        "detected_at": "2025-01-15T10:30:00Z",
+        "calc_process": "流动资产合计 = 货币资金 + 交易性金融资产 + 应收票据 + 应收账款 + 预付款项 + 其他应收款 + 存货 + ...",
+        "related_metric_ids": [2001, 2005],
+        "related_statement_items": ["资产负债表!C15", "资产负债表!C16"],
+        "resolved_at": null,
+        "resolved_note": null,
+        "related_metrics": [
+            {
+                "metric_id": 2001,
+                "metric_code": "current_ratio",
+                "metric_name": "流动比率",
+                "metric_value": 1.12,
+                "display_value": "1.12",
+                "unit": "倍"
+            }
+        ],
+        "related_items": [
+            {
+                "item_id": 1030,
+                "subject_name": "流动资产合计",
+                "statement_name": "资产负债表",
+                "cell_address": "C15",
+                "value": 5236800.00,
+                "display_value": "5,236,800.00"
+            }
+        ]
+    },
+    "request_id": "req-conflict-002",
+    "timestamp": "2025-01-15T10:35:00Z"
+}
+```
+
+**扩展字段说明：**
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| related_metrics | array | 关联的指标结果列表，支持前端点击跳转到指标详情 |
+| related_items | array | 涉及的原始科目数据列表，支持前端高亮对应单元格 |
+
+---
+
+### 9.3 更新冲突项状态
+
+- **接口名称：** 更新冲突处理状态
+- **请求方法：** `PUT`
+- **接口路径：** `/api/v1/conflict/items/{conflict_id}/status`
+- **接口说明：** 标记冲突项为审核中、已解决或已忽略
+
+**路径参数：**
+
+| 参数名 | 位置 | 类型 | 必填 | 说明 |
+|--------|------|------|------|------|
+| conflict_id | path | integer | 是 | 冲突项ID |
+
+**请求体：**
+```json
+{
+    "status": "resolved",
+    "resolved_note": "经查为四舍五入差异，属于正常情况"
+}
+```
+
+**请求体字段说明：**
+
+| 字段名 | 类型 | 必填 | 默认值 | 说明 |
+|--------|------|------|--------|------|
+| status | string | 是 | - | 新状态：reviewing/resolved/ignored |
+| resolved_note | string | 否 | null | 处理备注说明 |
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "冲突状态已更新",
+    "data": {
+        "conflict_id": 1,
+        "status": "resolved",
+        "resolved_note": "经查为四舍五入差异，属于正常情况",
+        "resolved_at": "2025-01-15T10:40:00Z"
+    },
+    "request_id": "req-conflict-003",
+    "timestamp": "2025-01-15T10:40:00Z"
+}
+```
+
+---
+
+### 9.4 批量更新冲突状态
+
+- **接口名称：** 批量处理冲突项
+- **请求方法：** `PUT`
+- **接口路径：** `/api/v1/conflict/tasks/{task_id}/batch-status`
+- **接口说明：** 批量更新多个冲突项的状态（如批量忽略所有低风险项）
+
+**路径参数：**
+
+| 参数名 | 位置 | 类型 | 必填 | 说明 |
+|--------|------|------|------|------|
+| task_id | path | integer | 是 | 任务ID |
+
+**请求体：**
+```json
+{
+    "conflict_ids": [3, 6, 7, 9],
+    "status": "ignored",
+    "resolved_note": "确认为正常四舍五入差异，批量忽略"
+}
+```
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "批量更新成功",
+    "data": {
+        "updated_count": 4
+    },
+    "request_id": "req-conflict-004",
+    "timestamp": "2025-01-15T10:42:00Z"
+}
+```
+
+---
+
+### 9.5 触发冲突检测（重新检测）
+
+- **接口名称：** 重新执行冲突检测
+- **请求方法：** `POST`
+- **接口路径：** `/api/v1/conflict/tasks/{task_id}/detect`
+- **接口说明：** 在修正科目数据或映射后重新执行冲突检测，异步执行
+
+**路径参数：** task_id (integer, 必填)
+
+**响应体（202 Accepted）：**
+```json
+{
+    "code": 0,
+    "message": "冲突检测已开始",
+    "data": {
+        "task_id": 123,
+        "detect_status": "detecting",
+        "progress_percent": 0
+    },
+    "request_id": "req-conflict-005",
+    "timestamp": "2025-01-15T10:45:00Z"
+}
+```
+
+**错误响应：**
+- 错误码8003：任务尚未完成分析，无法执行冲突检测（HTTP 409）
+
+---
+
+## 十、聊天对话模块 API
+
+> AI财务助手支持流式对话（SSE），可关联到具体分析任务以引用该任务的财务数据进行问答。
+
+### 10.1 创建对话会话
+
+- **接口名称：** 创建新对话
+- **请求方法：** `POST`
+- **接口路径：** `/api/v1/chat/conversations`
+- **接口说明：** 创建新的对话会话，可选择关联到具体分析任务
+
+**请求头：** `Authorization: Bearer <token>`（认证开启时）
+
+**请求体：**
+```json
+{
+    "title": "新对话",
+    "task_id": 123
+}
+```
+
+| 字段名 | 类型 | 必填 | 默认值 | 说明 |
+|--------|------|------|--------|------|
+| title | string | 否 | "新对话" | 对话标题 |
+| task_id | integer | 否 | null | 关联的分析任务ID（任务内对话时传入） |
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {
+        "id": 100,
+        "title": "新对话",
+        "last_message": "",
+        "last_message_time": null,
+        "message_count": 0,
+        "task_id": 123,
+        "created_at": "2025-01-15T11:00:00Z"
+    },
+    "request_id": "req-chat-001",
+    "timestamp": "2025-01-15T11:00:00Z"
+}
+```
+
+---
+
+### 10.2 获取对话列表
+
+- **接口名称：** 获取用户对话历史列表
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/chat/conversations`
+- **接口说明：** 获取当前用户的所有对话会话，按最近更新时间倒序，置顶对话优先
+
+**查询参数：**
+
+| 参数名 | 位置 | 类型 | 必填 | 默认值 | 说明 |
+|--------|------|------|------|--------|------|
+| task_id | query | integer | 否 | - | 按关联任务筛选 |
+| page | query | integer | 否 | 1 | 页码 |
+| page_size | query | integer | 否 | 20 | 每页条数 |
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {
+        "items": [
+            {
+                "id": 100,
+                "title": "盈利能力分析",
+                "last_message": "ROE为18.5%，处于行业优秀水平",
+                "last_message_time": "2025-01-15T11:05:00Z",
+                "message_count": 6,
+                "task_id": 123,
+                "is_pinned": true,
+                "created_at": "2025-01-15T11:00:00Z"
+            }
+        ],
+        "pagination": {
+            "page": 1,
+            "page_size": 20,
+            "total": 5,
+            "total_pages": 1,
+            "has_prev": false,
+            "has_next": false
+        }
+    },
+    "request_id": "req-chat-002",
+    "timestamp": "2025-01-15T11:10:00Z"
+}
+```
+
+---
+
+### 10.3 获取对话消息历史
+
+- **接口名称：** 获取对话消息列表
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/chat/conversations/{conversation_id}/messages`
+- **接口说明：** 获取指定对话的消息历史，按时间正序排列
+
+**路径参数：** conversation_id (integer, 必填)
+
+**查询参数：**
+
+| 参数名 | 位置 | 类型 | 必填 | 默认值 | 说明 |
+|--------|------|------|------|--------|------|
+| before_id | query | integer | 否 | - | 加载此ID之前的历史消息（分页加载更早消息） |
+| limit | query | integer | 否 | 50 | 加载条数，最大100 |
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": [
+        {
+            "id": 1,
+            "role": "system",
+            "content": "您好！我是审报通财务分析助手，可以为您解答财务分析相关问题。当前已关联任务【XX科技2025年度财务分析】，您可以询问任何关于该企业财务数据的问题。",
+            "timestamp": "2025-01-15T11:00:00Z",
+            "citations": []
+        },
+        {
+            "id": 2,
+            "role": "user",
+            "content": "这家公司的ROE是多少？",
+            "timestamp": "2025-01-15T11:01:00Z",
+            "citations": []
+        },
+        {
+            "id": 3,
+            "role": "assistant",
+            "content": "根据财务数据分析，XX科技2025年度净资产收益率（ROE）为18.5%[1]，较上年15.2%提升3.3个百分点，显著高于行业平均12%的水平，股东回报能力较强。",
+            "timestamp": "2025-01-15T11:01:05Z",
+            "citations": [
+                {
+                    "citation_id": 5001,
+                    "citation_no": "[1]",
+                    "start_index": 46,
+                    "end_index": 50
+                }
+            ]
+        }
+    ],
+    "request_id": "req-chat-003",
+    "timestamp": "2025-01-15T11:10:00Z"
+}
+```
+
+---
+
+### 10.4 发送消息（SSE流式回复）
+
+- **接口名称：** 发送消息并获取AI回复（流式）
+- **请求方法：** `POST`
+- **接口路径：** `/api/v1/chat/conversations/{conversation_id}/messages`
+- **接口说明：** 发送用户消息，通过SSE（Server-Sent Events）流式返回AI助手回复。这是聊天核心接口。
+
+**路径参数：** conversation_id (integer, 必填)
+
+**请求头：** `Content-Type: application/json`，`Accept: text/event-stream`（SSE流式），`Authorization: Bearer <token>`（认证开启时）
+
+**请求体：**
+```json
+{
+    "content": "资产负债率高吗？有什么风险？",
+    "task_id": 123
+}
+```
+
+| 字段名 | 类型 | 必填 | 说明 |
+|--------|------|------|------|
+| content | string | 是 | 用户消息内容，不能为空 |
+| task_id | integer | 否 | 当前分析任务ID（提供财务数据上下文） |
+
+**SSE响应流格式（Content-Type: text/event-stream）：**
+
+```
+event: message.created
+data: {"id": 101, "role": "user", "content": "资产负债率高吗？有什么风险？", "timestamp": "2025-01-15T11:02:00Z"}
+
+event: message.start
+data: {"id": 102, "role": "assistant", "content": "", "timestamp": "2025-01-15T11:02:01Z"}
+
+event: message.delta
+data: {"id": 102, "delta": "根据", "content": "根据"}
+
+event: message.delta
+data: {"id": 102, "delta": "数据分析，", "content": "根据数据分析，"}
+
+event: message.delta
+data: {"id": 102, "delta": "该公司", "content": "根据数据分析，该公司"}
+
+event: message.delta
+data: {"id": 102, "delta": "资产负债率", "content": "根据数据分析，该公司资产负债率"}
+
+event: message.delta
+data: {"id": 102, "delta": "为68.5%[1]，", "content": "根据数据分析，该公司资产负债率为68.5%[1]，"}
+
+event: message.citation
+data: {"id": 102, "citation": {"citation_id": 5003, "citation_no": "[1]", "start_index": 21, "end_index": 28}}
+
+event: message.delta
+data: {"id": 102, "delta": "处于较高水平...", "content": "根据数据分析，该公司资产负债率为68.5%[1]，处于较高水平..."}
+
+event: message.complete
+data: {"id": 102, "content": "根据数据分析，该公司资产负债率为68.5%[1]，处于较高水平，存在一定的偿债风险。建议关注...", "citations": [{"citation_id": 5003, "citation_no": "[1]", "start_index": 21, "end_index": 28}], "tokens_used": 320, "response_time_ms": 2800}
+
+event: conversation.updated
+data: {"conversation_id": 100, "last_message": "资产负债率高吗？有什么风险？", "message_count": 8, "title": "资产负债率分析"}
+```
+
+**SSE事件类型说明：**
+
+| event名称 | 说明 | data字段 |
+|-----------|------|---------|
+| message.created | 用户消息已创建入库 | 完整用户消息对象 |
+| message.start | 助手开始生成回复 | 空的assistant消息对象（content为空） |
+| message.delta | 回复内容增量片段 | delta（新增文本）、content（累积完整文本） |
+| message.citation | 引用标记 | citation信息（citation_id、citation_no、位置索引） |
+| message.complete | 回复生成完成 | 完整消息对象 + tokens_used、response_time_ms |
+| message.error | 回复出错 | error_code、error_message |
+| conversation.updated | 对话元数据更新 | conversation_id、last_message、message_count、title（自动更新） |
+
+**message.error事件示例：**
+```
+event: message.error
+data: {"error_code": 9003, "error_message": "AI助手服务暂时不可用，请稍后重试"}
+```
+
+**错误响应（SSE中返回）：**
+- 错误码9003：AI助手服务暂时不可用（LLM服务异常）
+- 错误码9004：消息内容不能为空
+
+---
+
+### 10.5 删除对话
+
+- **接口名称：** 删除对话会话
+- **请求方法：** `DELETE`
+- **接口路径：** `/api/v1/chat/conversations/{conversation_id}`
+- **接口说明：** 删除指定对话（软删除），其下所有消息一并标记删除
+
+**路径参数：** conversation_id (integer, 必填)
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "对话已删除",
+    "data": null,
+    "request_id": "req-chat-005",
+    "timestamp": "2025-01-15T11:20:00Z"
+}
+```
+
+**错误响应：**
+- 错误码9002：无权访问此对话（HTTP 403）
+
+---
+
+### 10.6 修改对话标题
+
+- **接口名称：** 修改对话标题
+- **请求方法：** `PUT`
+- **接口路径：** `/api/v1/chat/conversations/{conversation_id}/title`
+- **接口说明：** 重命名对话（用户自定义标题，或首条消息后自动生成标题）
+
+**路径参数：** conversation_id (integer, 必填)
+
+**请求体：**
+```json
+{
+    "title": "偿债能力与风险分析"
+}
+```
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "标题已更新",
+    "data": {
+        "id": 100,
+        "title": "偿债能力与风险分析"
+    },
+    "request_id": "req-chat-006",
+    "timestamp": "2025-01-15T11:25:00Z"
+}
+```
+
+---
+
+### 10.7 获取快捷问题推荐
+
+- **接口名称：** 获取快捷问题列表
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/chat/quick-questions`
+- **接口说明：** 获取推荐的快捷问题，可按任务上下文动态推荐相关问题
+
+**查询参数：**
+
+| 参数名 | 位置 | 类型 | 必填 | 说明 |
+|--------|------|------|------|------|
+| task_id | query | integer | 否 | 关联任务ID（基于任务状态和数据动态推荐） |
+| category | query | string | 否 | 问题分类筛选：盈利能力/偿债能力/营运能力/成长能力/现金流/风险提示/综合评价 |
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": [
+        {"id": "q1", "text": "公司的ROE是多少？处于什么水平？", "category": "盈利能力"},
+        {"id": "q2", "text": "资产负债率高吗？有什么风险？", "category": "偿债能力"},
+        {"id": "q3", "text": "有哪些主要风险需要关注？", "category": "风险提示"},
+        {"id": "q4", "text": "经营现金流情况如何？", "category": "现金流"},
+        {"id": "q5", "text": "请给出综合评价和建议", "category": "综合评价"},
+        {"id": "q6", "text": "应收账款周转情况怎么样？", "category": "营运能力"}
+    ],
+    "request_id": "req-chat-007",
+    "timestamp": "2025-01-15T11:30:00Z"
+}
+```
+
+---
+
+## 十一、风险报告模块 API
+
+> 专项财务风险分析报告，独立于财务分析报告，通过4大风险分类、两级子分类、多个风险项组织成完整的风险评估体系。
+
+### 11.1 生成风险分析报告
+
+- **接口名称：** 生成风险分析报告
+- **请求方法：** `POST`
+- **接口路径：** `/api/v1/risk/tasks/{task_id}/generate`
+- **接口说明：** 基于任务的财务指标计算结果、勾稽校验结果、冲突检测结果，综合生成专项风险分析报告。异步执行。
+
+**路径参数：** task_id (integer, 必填)
+
+**请求体：**
+```json
+{
+    "include_categories": ["indicator", "articulation", "data_quality", "comprehensive"]
+}
+```
+
+| 字段名 | 类型 | 必填 | 默认值 | 说明 |
+|--------|------|------|--------|------|
+| include_categories | array | 否 | 全部分类 | 指定要包含的风险分类编码列表 |
+
+**响应体（202 Accepted）：**
+```json
+{
+    "code": 0,
+    "message": "风险报告生成已开始",
+    "data": {
+        "task_id": 123,
+        "report_id": 200,
+        "report_status": "generating",
+        "progress_percent": 10,
+        "progress_sse_url": "/api/v1/risk/reports/200/progress"
+    },
+    "request_id": "req-risk-001",
+    "timestamp": "2025-01-15T12:00:00Z"
+}
+```
+
+**错误响应：**
+- 错误码10002：任务尚未完成分析，无法生成风险报告（HTTP 409）
+
+---
+
+### 11.2 获取风险报告列表
+
+- **接口名称：** 获取风险报告列表
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/risk/reports`
+- **接口说明：** 获取当前用户的风险报告列表，支持分页和筛选
+
+**查询参数：**
+
+| 参数名 | 位置 | 类型 | 必填 | 默认值 | 说明 |
+|--------|------|------|------|--------|------|
+| task_id | query | integer | 否 | - | 按关联任务筛选 |
+| overall_level | query | string | 否 | - | 按风险等级筛选：high/medium/warning/normal |
+| page | query | integer | 否 | 1 | 页码 |
+| page_size | query | integer | 否 | 10 | 每页条数 |
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {
+        "items": [
+            {
+                "report_id": 200,
+                "report_title": "XX科技有限公司2025年度财务风险分析报告",
+                "report_type": "risk",
+                "report_type_name": "风险分析报告",
+                "enterprise_name": "XX科技有限公司",
+                "report_period": "2025年度",
+                "report_status": "completed",
+                "total_risk_count": 12,
+                "high_risk_count": 2,
+                "category_count": 4,
+                "overall_level": "medium",
+                "summary": "经综合分析，该公司整体风险等级为中等...",
+                "generated_at": "2025-01-15T12:05:00Z"
+            }
+        ],
+        "pagination": {
+            "page": 1,
+            "page_size": 10,
+            "total": 1,
+            "total_pages": 1,
+            "has_prev": false,
+            "has_next": false
+        }
+    },
+    "request_id": "req-risk-002",
+    "timestamp": "2025-01-15T12:10:00Z"
+}
+```
+
+---
+
+### 11.3 获取风险报告概览
+
+- **接口名称：** 获取风险报告概览信息
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/risk/reports/{report_id}/overview`
+- **接口说明：** 获取风险报告概览（对应RiskReportOverview），用于报告首页摘要展示，包含企业信息、风险统计、关键风险点
+
+**路径参数：** report_id (integer, 必填)
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {
+        "report_id": 200,
+        "enterprise_info": {
+            "enterprise_name": "XX科技有限公司",
+            "enterprise_type": "有限责任公司",
+            "industry": "信息技术服务业",
+            "registered_capital": "5,000万元",
+            "report_period": "2025年度",
+            "currency_unit": "人民币元",
+            "report_date": "2025-01-15"
+        },
+        "report_title": "XX科技有限公司2025年度财务风险分析报告",
+        "generated_at": "2025-01-15T12:05:00Z",
+        "total_risk_count": 12,
+        "high_risk_count": 2,
+        "medium_risk_count": 3,
+        "warning_risk_count": 5,
+        "overall_level": "medium",
+        "risk_summary": [
+            {
+                "category_code": "indicator",
+                "category_name": "财务指标风险",
+                "total_count": 8,
+                "high_count": 2,
+                "medium_count": 2,
+                "warning_count": 4,
+                "normal_count": 0,
+                "overall_level": "medium"
+            },
+            {
+                "category_code": "articulation",
+                "category_name": "勾稽校验风险",
+                "total_count": 2,
+                "high_count": 0,
+                "medium_count": 1,
+                "warning_count": 1,
+                "normal_count": 0,
+                "overall_level": "medium"
+            },
+            {
+                "category_code": "data_quality",
+                "category_name": "数据质量风险",
+                "total_count": 1,
+                "high_count": 0,
+                "medium_count": 0,
+                "warning_count": 0,
+                "normal_count": 1,
+                "overall_level": "normal"
+            },
+            {
+                "category_code": "comprehensive",
+                "category_name": "综合风险评估",
+                "total_count": 1,
+                "high_count": 0,
+                "medium_count": 0,
+                "warning_count": 0,
+                "normal_count": 1,
+                "overall_level": "normal"
+            }
+        ],
+        "overall_analysis": "经综合分析，该公司2025年度整体财务风险等级为中等...",
+        "key_risks": [
+            "流动比率1.12，低于行业安全线1.5，短期偿债压力较大",
+            "资产负债率68.5%，处于较高水平，财务杠杆偏大"
+        ]
+    },
+    "request_id": "req-risk-003",
+    "timestamp": "2025-01-15T12:10:00Z"
+}
+```
+
+---
+
+### 11.4 获取风险报告详情
+
+- **接口名称：** 获取风险报告完整详情
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/risk/reports/{report_id}/detail`
+- **接口说明：** 获取风险报告完整详情（对应RiskReportDetail），包含所有分类、子分类、风险项的树形结构
+
+**路径参数：** report_id (integer, 必填)
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {
+        "report_id": 200,
+        "enterprise_info": {
+            "enterprise_name": "XX科技有限公司",
+            "enterprise_type": "有限责任公司",
+            "industry": "信息技术服务业",
+            "registered_capital": "5,000万元",
+            "report_period": "2025年度",
+            "currency_unit": "人民币元",
+            "report_date": "2025-01-15"
+        },
+        "report_title": "XX科技有限公司2025年度财务风险分析报告",
+        "generated_at": "2025-01-15T12:05:00Z",
+        "overall_level": "medium",
+        "total_risk_count": 12,
+        "categories": [
+            {
+                "category_code": "indicator",
+                "category_no": "NO.1",
+                "category_name": "财务指标风险",
+                "description": "基于四大能力维度财务指标计算结果，识别异常指标和潜在风险...",
+                "overall_level": "medium",
+                "total_count": 8,
+                "sub_categories": [
+                    {
+                        "sub_code": "solvency",
+                        "sub_name": "偿债能力风险",
+                        "risk_count": 3,
+                        "overall_level": "high",
+                        "items": [
+                            {
+                                "item_id": 1,
+                                "item_code": "current_ratio_risk",
+                                "item_name": "流动比率分析",
+                                "sub_category_name": "偿债能力风险",
+                                "risk_level": "high",
+                                "description": "流动比率衡量企业短期偿债能力...",
+                                "analysis_text": "该公司2025年末流动比率为1.12...",
+                                "data_rows": [
+                                    {
+                                        "label": "本期流动比率",
+                                        "value": "1.12",
+                                        "reference": "≥1.5（安全线）",
+                                        "unit": "倍",
+                                        "level": "high",
+                                        "deviation": "低于安全线25.3%"
+                                    },
+                                    {
+                                        "label": "上期流动比率",
+                                        "value": "1.35",
+                                        "level": "warning"
+                                    },
+                                    {
+                                        "label": "行业平均",
+                                        "value": "1.68",
+                                        "level": "normal"
+                                    }
+                                ],
+                                "risk_tips": "流动比率持续低于安全线，短期偿债压力较大，存在流动性风险",
+                                "suggestions": [
+                                    "优化债务结构，增加长期负债比例",
+                                    "加快应收账款回收，提升流动资产质量",
+                                    "合理安排资金计划，确保短期债务偿付能力"
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            }
+        ],
+        "overall_conclusion": "综合来看，XX科技有限公司2025年度财务状况整体处于中等风险水平...",
+        "improvement_suggestions": [
+            "优化债务结构，缓解短期偿债压力",
+            "加强应收账款管理，缩短回款周期",
+            "提升毛利率水平，增强盈利能力"
+        ]
+    },
+    "request_id": "req-risk-004",
+    "timestamp": "2025-01-15T12:10:00Z"
+}
+```
+
+---
+
+### 11.5 获取风险分类汇总统计
+
+- **接口名称：** 获取风险分类汇总统计
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/risk/reports/{report_id}/summary`
+- **接口说明：** 获取报告的风险分类汇总统计数据（RiskSummaryItem[]），用于概览页统计卡片和进度环展示
+
+**路径参数：** report_id (integer, 必填)
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {
+        "report_id": 200,
+        "total_risk_count": 12,
+        "high_risk_count": 2,
+        "medium_risk_count": 3,
+        "warning_risk_count": 5,
+        "normal_count": 2,
+        "overall_level": "medium",
+        "risk_summary": [
+            {"category_code": "indicator", "category_name": "财务指标风险", "total_count": 8, "high_count": 2, "medium_count": 2, "warning_count": 4, "normal_count": 0, "overall_level": "medium"},
+            {"category_code": "articulation", "category_name": "勾稽校验风险", "total_count": 2, "high_count": 0, "medium_count": 1, "warning_count": 1, "normal_count": 0, "overall_level": "medium"},
+            {"category_code": "data_quality", "category_name": "数据质量风险", "total_count": 1, "high_count": 0, "medium_count": 0, "warning_count": 0, "normal_count": 1, "overall_level": "normal"},
+            {"category_code": "comprehensive", "category_name": "综合风险评估", "total_count": 1, "high_count": 0, "medium_count": 0, "warning_count": 0, "normal_count": 1, "overall_level": "normal"}
+        ]
+    },
+    "request_id": "req-risk-005",
+    "timestamp": "2025-01-15T12:10:00Z"
+}
+```
+
+---
+
+### 11.6 获取风险项详情
+
+- **接口名称：** 获取单个风险项详情
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/risk/items/{item_id}`
+- **接口说明：** 获取单个风险检测项的完整详情，包含关联指标跳转信息
+
+**路径参数：** item_id (integer, 必填)
+
+**响应体：** 返回RiskItem对象（同11.4中items数组元素结构），额外包含`related_metric`字段（关联指标详情，支持跳转）。
+
+---
+
+### 11.7 风险报告生成进度（SSE）
+
+- **接口名称：** 风险报告生成进度推送
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/risk/reports/{report_id}/progress`
+- **接口说明：** 使用SSE推送风险报告生成进度，连接保持至报告生成完成或失败
+
+**路径参数：** report_id (integer, 必填)
+
+**SSE事件流格式：**
+```
+event: progress
+data: {"stage": "collecting", "stage_name": "数据收集", "progress_percent": 10, "message": "正在收集财务指标数据...", "timestamp": "2025-01-15T12:00:10Z"}
+
+event: progress
+data: {"stage": "analyzing_indicators", "stage_name": "指标风险分析", "progress_percent": 35, "message": "正在分析盈利能力指标风险...", "timestamp": "2025-01-15T12:01:00Z"}
+
+event: progress
+data: {"stage": "checking_articulation", "stage_name": "勾稽风险检查", "progress_percent": 55, "message": "正在检查表间勾稽关系...", "timestamp": "2025-01-15T12:02:00Z"}
+
+event: progress
+data: {"stage": "assessing_quality", "stage_name": "数据质量评估", "progress_percent": 70, "message": "正在评估数据质量...", "timestamp": "2025-01-15T12:02:30Z"}
+
+event: progress
+data: {"stage": "generating_report", "stage_name": "生成报告", "progress_percent": 85, "message": "正在生成风险报告...", "timestamp": "2025-01-15T12:03:00Z"}
+
+event: complete
+data: {"stage": "complete", "progress_percent": 100, "message": "风险报告生成完成", "report_id": 200, "overall_level": "medium", "total_risk_count": 12, "high_risk_count": 2, "timestamp": "2025-01-15T12:05:00Z"}
+
+event: error
+data: {"error_code": 10005, "error_message": "风险分析过程异常，请重试", "timestamp": "2025-01-15T12:03:30Z"}
+```
+
+**SSE事件类型说明：**
+
+| event名称 | 说明 | data字段 |
+|-----------|------|---------|
+| progress | 进度更新 | stage, stage_name, progress_percent, message, timestamp |
+| complete | 生成完成 | report_id, overall_level, total_risk_count, high_risk_count, timestamp |
+| error | 生成失败 | error_code, error_message, timestamp |
+
+**SSE stage阶段枚举：**
+
+| 值 | 阶段名称 | 进度范围 |
+|----|---------|---------|
+| collecting | 数据收集 | 0%-20% |
+| analyzing_indicators | 指标风险分析 | 20%-50% |
+| checking_articulation | 勾稽风险检查 | 50%-65% |
+| assessing_quality | 数据质量评估 | 65%-75% |
+| generating_report | 生成报告 | 75%-95% |
+| complete | 完成 | 100% |
+
+---
+
+## 十二、任务与统计模块 API
+
+### 12.1 获取任务列表（增强版）
+
+- **接口名称：** 获取用户任务列表（含统计信息）
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/tasks`
+- **接口说明：** 获取当前用户的任务列表，相比原有列表接口新增了文件数、报告数、冲突数、风险等级等统计字段，用于首页任务列表展示
+
+**查询参数：**
+
+| 参数名 | 位置 | 类型 | 必填 | 默认值 | 说明 |
+|--------|------|------|------|--------|------|
+| task_status | query | string | 否 | - | 按状态筛选 |
+| keyword | query | string | 否 | - | 按任务名/企业名模糊搜索 |
+| page | query | integer | 否 | 1 | 页码 |
+| page_size | query | integer | 否 | 10 | 每页条数 |
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {
+        "items": [
+            {
+                "task_id": 123,
+                "task_no": "SBT20250115000001",
+                "task_name": "XX科技2025年度财务分析",
+                "task_status": "completed",
+                "company_name": "XX科技有限公司",
+                "report_period": "2025年度",
+                "industry_type": "internet",
+                "progress_percent": 100,
+                "file_count": 3,
+                "report_count": 1,
+                "risk_report_count": 1,
+                "conflict_count": 8,
+                "high_conflict_count": 2,
+                "composite_score": 78,
+                "overall_risk_level": "medium",
+                "created_at": "2025-01-15T10:30:00Z",
+                "completed_at": "2025-01-15T10:45:00Z"
+            }
+        ],
+        "pagination": {
+            "page": 1,
+            "page_size": 10,
+            "total": 5,
+            "total_pages": 1,
+            "has_prev": false,
+            "has_next": false
+        }
+    },
+    "request_id": "req-task-001",
+    "timestamp": "2025-01-15T13:00:00Z"
+}
+```
+
+---
+
+### 12.2 获取工作台统计数据
+
+- **接口名称：** 获取Dashboard统计卡片数据
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/dashboard/stats`
+- **接口说明：** 获取首页工作台的统计卡片数据，包含任务总数、完成数、风险统计等聚合数据
+
+**查询参数：**
+
+| 参数名 | 位置 | 类型 | 必填 | 默认值 | 说明 |
+|--------|------|------|------|--------|------|
+| period | query | string | 否 | "30d" | 统计周期：7d/30d/90d/all |
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {
+        "total_tasks": 25,
+        "completed_tasks": 20,
+        "failed_tasks": 2,
+        "processing_tasks": 3,
+        "tasks_last_7_days": 5,
+        "total_reports": 22,
+        "total_risk_reports": 18,
+        "total_downloads": 156,
+        "high_risk_reports": 3,
+        "avg_process_seconds": 45.2,
+        "avg_score": 76.5
+    },
+    "request_id": "req-dash-001",
+    "timestamp": "2025-01-15T13:05:00Z"
+}
+```
+
+**响应字段说明：**
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| total_tasks | integer | 统计周期内任务总数 |
+| completed_tasks | integer | 已完成任务数 |
+| failed_tasks | integer | 失败任务数 |
+| processing_tasks | integer | 处理中任务数 |
+| tasks_last_7_days | integer | 近7天新增任务数 |
+| total_reports | integer | 累计生成财务报告数 |
+| total_risk_reports | integer | 累计生成风险报告数 |
+| total_downloads | integer | 报告累计下载次数 |
+| high_risk_reports | integer | 高风险报告数量 |
+| avg_process_seconds | float | 平均处理耗时（秒） |
+| avg_score | float | 平均综合评分 |
+
+---
+
+### 12.3 获取风险分布统计
+
+- **接口名称：** 获取风险等级分布数据
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/dashboard/risk-distribution`
+- **接口说明：** 获取风险等级分布统计，用于饼图展示
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {
+        "high": 3,
+        "medium": 8,
+        "warning": 12,
+        "normal": 25,
+        "total": 48
+    },
+    "request_id": "req-dash-002",
+    "timestamp": "2025-01-15T13:05:00Z"
+}
+```
+
+---
+
+### 12.4 获取近期任务趋势
+
+- **接口名称：** 获取近期任务趋势数据
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/dashboard/trend`
+- **接口说明：** 获取近N天的任务创建/完成趋势，用于折线图展示
+
+**查询参数：**
+
+| 参数名 | 位置 | 类型 | 必填 | 默认值 | 说明 |
+|--------|------|------|------|--------|------|
+| days | query | integer | 否 | 30 | 统计天数，最大90 |
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": [
+        {"date": "2025-01-09", "created": 1, "completed": 1},
+        {"date": "2025-01-10", "created": 0, "completed": 1},
+        {"date": "2025-01-11", "created": 0, "completed": 0},
+        {"date": "2025-01-12", "created": 2, "completed": 1},
+        {"date": "2025-01-13", "created": 1, "completed": 2},
+        {"date": "2025-01-14", "created": 1, "completed": 1},
+        {"date": "2025-01-15", "created": 1, "completed": 0}
+    ],
+    "request_id": "req-dash-003",
+    "timestamp": "2025-01-15T13:05:00Z"
+}
+```
+
+---
+
+## 十三、错误码定义
+
+### 13.1 HTTP状态码
 
 | HTTP状态码 | 含义 | 典型场景 |
 |-----------|------|---------|
@@ -1526,7 +2890,7 @@ data: {"stage":"complete","progress_percent":100,"message":"处理完成","repor
 | 500 | 服务器内部错误 | 程序异常、数据库错误等 |
 | 503 | 服务不可用 | LLM服务不可用、数据库连接失败等 |
 
-### 8.2 业务错误码
+### 13.2 业务错误码
 
 业务错误码在响应体 `code` 字段中返回，规则如下：
 
@@ -1539,6 +2903,11 @@ data: {"stage":"complete","progress_percent":100,"message":"处理完成","repor
 | 4000-4999 | LLM模块 | 大模型调用、文本生成相关错误 |
 | 5000-5999 | 报告模块 | 报告生成、导出相关错误 |
 | 6000-6999 | 溯源模块 | 引用溯源相关错误 |
+| 7000-7999 | 认证模块 | 用户注册、登录、Token相关错误 |
+| 8000-8999 | 冲突检测模块 | 冲突检测、状态更新相关错误 |
+| 9000-9999 | 聊天模块 | 对话、消息、AI助手相关错误 |
+| 10000-10999 | 风险报告模块 | 风险报告生成、查询相关错误 |
+| 11000-11999 | 任务/统计模块 | 任务增强、Dashboard统计相关错误 |
 
 **详细错误码表：**
 
@@ -1568,8 +2937,30 @@ data: {"stage":"complete","progress_percent":100,"message":"处理完成","repor
 | 5003 | 404 | 报告不存在或尚未生成完成 | 请检查report_id是否正确，或等待报告生成完成 |
 | 5004 | 500 | 报告文件损坏 | 生成的Word文件异常，请重新生成 |
 | 6001 | 404 | 溯源引用不存在 | citation_id无效 |
+| **7001** | **401** | **邮箱或密码错误** | **请检查邮箱和密码是否输入正确** |
+| **7002** | **403** | **账号已被禁用** | **请联系管理员启用账号** |
+| **7003** | **409** | **该邮箱已被注册** | **请更换邮箱或直接登录** |
+| **7004** | **401** | **Token无效或已过期** | **请重新登录获取新的Token** |
+| **7005** | **400** | **原密码错误** | **请输入正确的原密码** |
+| **8001** | **404** | **冲突项不存在** | **conflict_id无效，请检查冲突项ID** |
+| **8002** | **400** | **无效的冲突状态** | **状态只能为pending/reviewing/resolved/ignored** |
+| **8003** | **409** | **任务尚未完成分析，无法执行冲突检测** | **请等待指标分析完成后再检测冲突** |
+| **8004** | **400** | **无权限修改该冲突项** | **冲突项不属于当前用户** |
+| **9001** | **404** | **对话不存在** | **conversation_id无效** |
+| **9002** | **403** | **无权访问此对话** | **对话不属于当前用户** |
+| **9003** | **503** | **AI助手服务暂时不可用** | **LLM服务异常，请稍后重试** |
+| **9004** | **400** | **消息内容不能为空** | **请输入消息内容后发送** |
+| **9005** | **404** | **消息不存在** | **message_id无效** |
+| **9006** | **409** | **对话已被删除，无法发送消息** | **请创建新对话** |
+| **10001** | **404** | **风险报告不存在** | **report_id无效，请检查报告ID** |
+| **10002** | **409** | **任务尚未完成分析，无法生成风险报告** | **请等待指标分析和冲突检测完成** |
+| **10003** | **409** | **风险报告正在生成中，请勿重复触发** | **请等待当前生成任务完成** |
+| **10004** | **404** | **风险项不存在** | **item_id无效** |
+| **10005** | **500** | **风险报告生成失败** | **风险分析过程异常，请重试** |
+| **10006** | **403** | **无权访问该风险报告** | **该风险报告不属于当前用户** |
+| **11001** | **400** | **无效的统计周期参数** | **period参数仅支持7d/30d/90d/all** |
 
-### 8.3 错误响应格式
+### 13.3 错误响应格式
 
 错误响应统一格式如下：
 
@@ -1595,9 +2986,9 @@ data: {"stage":"complete","progress_percent":100,"message":"处理完成","repor
 
 ---
 
-## 九、通用分页格式
+## 十四、通用分页格式
 
-### 9.1 分页请求参数
+### 14.1 分页请求参数
 
 所有列表类接口（如历史任务列表等扩展接口）统一使用以下分页参数：
 
@@ -1608,7 +2999,7 @@ data: {"stage":"complete","progress_percent":100,"message":"处理完成","repor
 | sort_by | query | string | 否 | "created_at" | 排序字段 |
 | sort_order | query | string | 否 | "desc" | 排序方向：asc/desc |
 
-### 9.2 分页响应格式
+### 14.2 分页响应格式
 
 分页响应统一包裹在 `data` 字段中，格式如下：
 

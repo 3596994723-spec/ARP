@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+sqlalchemy>=2.0
+python-multipart
+aiofiles
+mcp
+pydantic
+python-dotenv
+sse-starlette

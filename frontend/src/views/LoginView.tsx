@@ -1,17 +1,20 @@
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { Eye, EyeOff, Mail, Lock, Sparkles, Building2, User } from 'lucide-react';
 import { useAuthStore } from '@/stores/useAuthStore';
 import Button from '@/components/common/Button';
 
 function LoginView() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { login } = useAuthStore();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  const from = (location.state as any)?.from || '/home';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -31,7 +34,7 @@ function LoginView() {
     try {
       const success = await login(email, password);
       if (success) {
-        navigate('/home');
+        navigate(from, { replace: true });
       } else {
         setError('登录失败，请检查邮箱和密码');
       }

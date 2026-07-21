@@ -27,6 +27,8 @@ export const mockConflictResult: ConflictResult = {
       status: 'pending',
       detected_at: '2024-01-15T10:30:00Z',
       calc_process: '流动资产合计 = 货币资金 + 交易性金融资产 + 应收票据 + 应收账款 + 预付款项 + 其他应收款 + 存货 + 其他流动资产\n= 1,256,000 + 85,000 + 120,000 + 2,150,000 + 280,000 + 185,800 + 980,000 + 130,000\n= 5,186,800.00',
+      resolved_at: null,
+      resolved_note: null,
     },
     {
       conflict_id: 2,
@@ -48,6 +50,8 @@ export const mockConflictResult: ConflictResult = {
       status: 'pending',
       detected_at: '2024-01-15T10:30:05Z',
       calc_process: '资产总计 = 12,580,000.00\n负债合计 = 5,800,000.00\n所有者权益合计 = 6,760,000.00\n负债 + 所有者权益 = 5,800,000 + 6,760,000 = 12,560,000.00\n差额 = 12,580,000 - 12,560,000 = 20,000.00',
+      resolved_at: null,
+      resolved_note: null,
     },
     {
       conflict_id: 3,
@@ -69,6 +73,8 @@ export const mockConflictResult: ConflictResult = {
       status: 'reviewing',
       detected_at: '2024-01-15T10:30:10Z',
       calc_process: '利润表净利润 = 1,856,000.00\n期末未分配利润 = 3,256,000.00\n期初未分配利润 = 1,470,000.00\n未分配利润变动 = 3,256,000 - 1,470,000 = 1,786,000.00\n差额 = 1,856,000 - 1,786,000 = 70,000.00',
+      resolved_at: null,
+      resolved_note: null,
     },
     {
       conflict_id: 4,
@@ -90,6 +96,8 @@ export const mockConflictResult: ConflictResult = {
       status: 'pending',
       detected_at: '2024-01-15T10:30:15Z',
       calc_process: '资产负债表期初货币资金 = 980,000.00\n现金流量表期初现金及现金等价物 = 1,020,000.00\n差额 = 1,020,000 - 980,000 = 40,000.00',
+      resolved_at: null,
+      resolved_note: null,
     },
     {
       conflict_id: 5,
@@ -111,6 +119,8 @@ export const mockConflictResult: ConflictResult = {
       status: 'resolved',
       detected_at: '2024-01-15T10:30:20Z',
       calc_process: '非流动资产合计 = 长期股权投资 + 固定资产 + 在建工程 + 无形资产 + 长期待摊费用 + 其他非流动资产\n= 500,000 + 4,850,000 + 680,000 + 520,000 + 243,200 + 500,000\n= 7,293,200.00',
+      resolved_at: '2024-01-15T14:20:00Z',
+      resolved_note: '经查为四舍五入累计差异，属于正常情况，已确认解决',
     },
     {
       conflict_id: 6,
@@ -132,6 +142,8 @@ export const mockConflictResult: ConflictResult = {
       status: 'pending',
       detected_at: '2024-01-15T10:30:25Z',
       calc_process: '经营活动现金流量（间接法）= 净利润 + 折旧摊销 + 财务费用 - 投资收益 + 存货减少 + 经营性应收减少 + 经营性应付增加\n= 1,856,000 + 480,000 + 125,000 - 85,000 + 60,000 + 95,000 + 29,000\n= 2,560,000.00',
+      resolved_at: null,
+      resolved_note: null,
     },
     {
       conflict_id: 7,
@@ -152,6 +164,8 @@ export const mockConflictResult: ConflictResult = {
       description: '固定资产折旧费用在不同报表附注中的披露值存在 15,000.00 元差异，需核对具体折旧明细。',
       status: 'pending',
       detected_at: '2024-01-15T10:30:30Z',
+      resolved_at: null,
+      resolved_note: null,
     },
     {
       conflict_id: 8,
@@ -172,6 +186,8 @@ export const mockConflictResult: ConflictResult = {
       description: '负债及所有者权益总计的分项计算值与报表列示值不一致。与资产总计恒等式问题相关联。',
       status: 'pending',
       detected_at: '2024-01-15T10:30:35Z',
+      resolved_at: null,
+      resolved_note: null,
     },
   ],
 };

@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
-import { FileText, Plus, Filter, Grid3X3, List, Search } from 'lucide-react';
+import { useSearchParams, useNavigate } from 'react-router-dom';
+import { FileText, Plus, Grid3X3, List, AlertTriangle, BarChart3 } from 'lucide-react';
 import Header from '@/components/layout/Header';
 import ReportCard from '@/components/report/ReportCard';
 import Card from '@/components/common/Card';
@@ -7,8 +8,18 @@ import Button from '@/components/common/Button';
 import Tabs from '@/components/common/Tabs';
 import SearchInput from '@/components/common/SearchInput';
 import { useReportStore } from '@/stores/useReportStore';
+import { useRiskReportStore } from '@/stores/useRiskReportStore';
 import EmptyState from '@/components/common/EmptyState';
 import Skeleton from '@/components/common/Skeleton';
+import type { RiskLevel } from '@/types';
+import clsx from 'clsx';
+
+type ReportType = 'financial' | 'risk';
+
+const reportTypeTabs = [
+  { key: 'financial', label: '财务分析报告', icon: <BarChart3 className="w-4 h-4" /> },
+  { key: 'risk', label: '风险分析报告', icon: <AlertTriangle className="w-4 h-4" /> },
+];
 
 const statusTabs = [
   { key: 'all', label: '全部' },
@@ -17,31 +28,160 @@ const statusTabs = [
   { key: 'draft', label: '草稿' },
 ];
 
+const levelColors: Record<RiskLevel, string> = {
+  high: 'text-red-600',
+  medium: 'text-orange-600',
+  warning: 'text-amber-600',
+  normal: 'text-emerald-600',
+};
+
+const levelLabels: Record<RiskLevel, string> = {
+  high: '高风险',
+  medium: '中风险',
+  warning: '需关注',
+  normal: '正常',
+};
+
 function ReportListView() {
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const reportType = (searchParams.get('type') as ReportType) || 'financial';
+
+  // 财务分析报告 store
   const {
-    reportList,
-    listLoading,
-    total,
-    searchKeyword,
-    statusFilter,
+    reportList: financialList,
+    listLoading: financialLoading,
+    total: financialTotal,
+    searchKeyword: financialKeyword,
+    statusFilter: financialStatus,
     fetchReportList,
-    setSearchKeyword,
-    setStatusFilter,
+    setSearchKeyword: setFinancialKeyword,
+    setStatusFilter: setFinancialStatus,
   } = useReportStore();
+
+  // 风险分析报告 store
+  const {
+    riskReportList,
+    listLoading: riskLoading,
+    listTotal: riskTotal,
+    listSearchKeyword: riskKeyword,
+    listStatusFilter: riskStatus,
+    fetchRiskReportList,
+    setListSearchKeyword: setRiskKeyword,
+    setListStatusFilter: setRiskStatus,
+  } = useRiskReportStore();
 
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
 
-  useEffect(() => {
-    fetchReportList({ keyword: searchKeyword, status: statusFilter });
-  }, [searchKeyword, statusFilter, fetchReportList]);
+  // 当前类型对应的数据
+  const isRisk = reportType === 'risk';
+  const reportList = isRisk ? riskReportList : financialList;
+  const listLoading = isRisk ? riskLoading : financialLoading;
+  const total = isRisk ? riskTotal : financialTotal;
+  const searchKeyword = isRisk ? riskKeyword : financialKeyword;
+  const statusFilter = isRisk ? riskStatus : financialStatus;
 
+  // 切换报告类型
+  const handleTypeChange = (key: string) => {
+    setSearchParams({ type: key });
+  };
+
+  // 搜索
   const handleSearch = (value: string) => {
-    setSearchKeyword(value);
+    if (isRisk) {
+      setRiskKeyword(value);
+    } else {
+      setFinancialKeyword(value);
+    }
   };
 
+  // 状态筛选
   const handleStatusChange = (key: string) => {
-    setStatusFilter(key);
+    if (isRisk) {
+      setRiskStatus(key);
+    } else {
+      setFinancialStatus(key);
+    }
   };
+
+  // 获取列表数据
+  useEffect(() => {
+    if (isRisk) {
+      fetchRiskReportList({ keyword: riskKeyword, status: riskStatus });
+    } else {
+      fetchReportList({ keyword: financialKeyword, status: financialStatus });
+    }
+  }, [isRisk, riskKeyword, riskStatus, financialKeyword, financialStatus, fetchRiskReportList, fetchReportList]);
+
+  // 点击卡片跳转
+  const handleCardClick = (reportId: number) => {
+    if (isRisk) {
+      navigate(`/reports/${reportId}/risk`);
+    } else {
+      navigate(`/reports/${reportId}`);
+    }
+  };
+
+  // 风险报告的列表视图渲染
+  const renderRiskListMode = () => (
+    <div className="space-y-2">
+      {riskReportList.map((report) => (
+        <Card
+          key={report.report_id}
+          hover
+          className="p-3 md:p-4 cursor-pointer"
+          onClick={() => handleCardClick(report.report_id)}
+        >
+          <div className="flex items-center gap-3 md:gap-4">
+            <div className="w-8 h-8 md:w-10 md:h-10 rounded-lg bg-orange-50 flex items-center justify-center flex-shrink-0">
+              <AlertTriangle className="w-4 h-4 md:w-5 md:h-5 text-orange-500" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-2">
+                <h3 className="font-medium text-slate-900 truncate text-sm md:text-base">
+                  {report.report_title}
+                </h3>
+                <span className="text-xs text-slate-400 hidden sm:inline">
+                  {report.report_type_name}
+                </span>
+              </div>
+              <p className="text-xs md:text-sm text-slate-500 truncate mt-0.5">
+                {report.enterprise_name} · {report.report_period}
+              </p>
+            </div>
+            <div className="hidden md:flex items-center gap-6 flex-shrink-0">
+              <div className="text-center">
+                <p className="text-sm font-semibold text-slate-700">{report.total_risk_count}</p>
+                <p className="text-xs text-slate-400">检测项</p>
+              </div>
+              <div className="text-center">
+                <p className={clsx('text-sm font-semibold', levelColors[report.overall_level])}>
+                  {report.high_risk_count}
+                </p>
+                <p className="text-xs text-slate-400">高风险</p>
+              </div>
+              <div className="text-center">
+                <p className={clsx('text-sm font-semibold', levelColors[report.overall_level])}>
+                  {levelLabels[report.overall_level]}
+                </p>
+                <p className="text-xs text-slate-400">整体等级</p>
+              </div>
+              <div className="text-right w-24">
+                <p className="text-sm text-slate-600">
+                  {new Date(report.generated_at).toLocaleDateString()}
+                </p>
+              </div>
+            </div>
+            <div className="md:hidden text-right flex-shrink-0">
+              <p className="text-xs text-slate-500">
+                {new Date(report.generated_at).toLocaleDateString()}
+              </p>
+            </div>
+          </div>
+        </Card>
+      ))}
+    </div>
+  );
 
   return (
     <div className="min-h-full">
@@ -59,6 +199,17 @@ function ReportListView() {
       />
 
       <div className="page-container space-y-4 md:space-y-6">
+        {/* 类型切换 Tab */}
+        <div className="flex overflow-x-auto -mx-1 px-1">
+          <Tabs
+            tabs={reportTypeTabs}
+            activeKey={reportType}
+            onChange={handleTypeChange}
+            variant="underline"
+            size="md"
+          />
+        </div>
+
         {/* 筛选栏 */}
         <Card className="p-3 md:p-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 md:gap-4">
@@ -81,13 +232,23 @@ function ReportListView() {
               <div className="flex items-center bg-slate-100 rounded-lg p-0.5 flex-shrink-0">
                 <button
                   onClick={() => setViewMode('grid')}
-                  className={`p-1.5 rounded ${viewMode === 'grid' ? 'bg-white text-primary-600 shadow-sm' : 'text-slate-400 hover:text-slate-600'}`}
+                  className={clsx(
+                    'p-1.5 rounded transition-colors',
+                    viewMode === 'grid'
+                      ? 'bg-white text-primary-600 shadow-sm'
+                      : 'text-slate-400 hover:text-slate-600'
+                  )}
                 >
                   <Grid3X3 className="w-4 h-4" />
                 </button>
                 <button
                   onClick={() => setViewMode('list')}
-                  className={`p-1.5 rounded ${viewMode === 'list' ? 'bg-white text-primary-600 shadow-sm' : 'text-slate-400 hover:text-slate-600'}`}
+                  className={clsx(
+                    'p-1.5 rounded transition-colors',
+                    viewMode === 'list'
+                      ? 'bg-white text-primary-600 shadow-sm'
+                      : 'text-slate-400 hover:text-slate-600'
+                  )}
                 >
                   <List className="w-4 h-4" />
                 </button>
@@ -127,55 +288,103 @@ function ReportListView() {
               description="还没有生成任何分析报告，上传财务报表开始生成吧"
             />
           </Card>
-        ) : viewMode === 'grid' ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {reportList.map((report) => (
-              <ReportCard key={report.report_id} report={report} />
-            ))}
-          </div>
+        ) : isRisk ? (
+          // 风险分析报告
+          viewMode === 'grid' ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {riskReportList.map((report) => (
+                <ReportCard
+                  key={report.report_id}
+                  report={{
+                    report_id: report.report_id,
+                    report_title: report.report_title,
+                    report_type: 'detailed',
+                    report_type_name: report.report_type_name,
+                    version: 1,
+                    report_status: report.report_status,
+                    llm_polished: false,
+                    chapter_count: report.category_count,
+                    metric_count: report.total_risk_count,
+                    conflict_count: report.high_risk_count,
+                    total_chapters: report.category_count,
+                    total_citations: 0,
+                    summary: report.summary,
+                    file_size: 0,
+                    generated_at: report.generated_at,
+                    preview_url: '',
+                    download_url: '',
+                  }}
+                  onClickPath={`/reports/${report.report_id}/risk`}
+                  accent="risk"
+                />
+              ))}
+            </div>
+          ) : (
+            renderRiskListMode()
+          )
         ) : (
-          <div className="space-y-2">
-            {reportList.map((report) => (
-              <Card key={report.report_id} hover className="p-3 md:p-4">
-                <div className="flex items-center gap-3 md:gap-4">
-                  <div className="w-8 h-8 md:w-10 md:h-10 rounded-lg bg-primary-50 flex items-center justify-center flex-shrink-0">
-                    <FileText className="w-4 h-4 md:w-5 md:h-5 text-primary-500" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2">
-                      <h3 className="font-medium text-slate-900 truncate text-sm md:text-base">{report.report_title}</h3>
-                      <span className="text-xs text-slate-400 hidden sm:inline">{report.report_type_name}</span>
+          // 财务分析报告
+          viewMode === 'grid' ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {financialList.map((report) => (
+                <ReportCard key={report.report_id} report={report} />
+              ))}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {financialList.map((report) => (
+                <Card
+                  key={report.report_id}
+                  hover
+                  className="p-3 md:p-4 cursor-pointer"
+                  onClick={() => handleCardClick(report.report_id)}
+                >
+                  <div className="flex items-center gap-3 md:gap-4">
+                    <div className="w-8 h-8 md:w-10 md:h-10 rounded-lg bg-primary-50 flex items-center justify-center flex-shrink-0">
+                      <FileText className="w-4 h-4 md:w-5 md:h-5 text-primary-500" />
                     </div>
-                    <p className="text-xs md:text-sm text-slate-500 truncate mt-0.5">{report.summary}</p>
-                  </div>
-                  <div className="hidden md:flex items-center gap-6 flex-shrink-0">
-                    <div className="text-center">
-                      <p className="text-sm font-semibold text-slate-700">{report.chapter_count}</p>
-                      <p className="text-xs text-slate-400">章节</p>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2">
+                        <h3 className="font-medium text-slate-900 truncate text-sm md:text-base">
+                          {report.report_title}
+                        </h3>
+                        <span className="text-xs text-slate-400 hidden sm:inline">
+                          {report.report_type_name}
+                        </span>
+                      </div>
+                      <p className="text-xs md:text-sm text-slate-500 truncate mt-0.5">
+                        {report.summary}
+                      </p>
                     </div>
-                    <div className="text-center">
-                      <p className="text-sm font-semibold text-slate-700">{report.metric_count}</p>
-                      <p className="text-xs text-slate-400">指标</p>
+                    <div className="hidden md:flex items-center gap-6 flex-shrink-0">
+                      <div className="text-center">
+                        <p className="text-sm font-semibold text-slate-700">{report.chapter_count}</p>
+                        <p className="text-xs text-slate-400">章节</p>
+                      </div>
+                      <div className="text-center">
+                        <p className="text-sm font-semibold text-slate-700">{report.metric_count}</p>
+                        <p className="text-xs text-slate-400">指标</p>
+                      </div>
+                      <div className="text-center">
+                        <p className="text-sm font-semibold text-slate-700">{report.conflict_count}</p>
+                        <p className="text-xs text-slate-400">冲突</p>
+                      </div>
+                      <div className="text-right w-24">
+                        <p className="text-sm text-slate-600">
+                          {new Date(report.generated_at).toLocaleDateString()}
+                        </p>
+                      </div>
                     </div>
-                    <div className="text-center">
-                      <p className="text-sm font-semibold text-slate-700">{report.conflict_count}</p>
-                      <p className="text-xs text-slate-400">冲突</p>
-                    </div>
-                    <div className="text-right w-24">
-                      <p className="text-sm text-slate-600">
+                    <div className="md:hidden text-right flex-shrink-0">
+                      <p className="text-xs text-slate-500">
                         {new Date(report.generated_at).toLocaleDateString()}
                       </p>
                     </div>
                   </div>
-                  <div className="md:hidden text-right flex-shrink-0">
-                    <p className="text-xs text-slate-500">
-                      {new Date(report.generated_at).toLocaleDateString()}
-                    </p>
-                  </div>
-                </div>
-              </Card>
-            ))}
-          </div>
+                </Card>
+              ))}
+            </div>
+          )
         )}
       </div>
     </div>

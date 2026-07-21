@@ -7,3 +7,4 @@ export * from './task';
 export * from './chat';
 export * from './conflict';
 export * from './riskReport';
+export * from './auth';

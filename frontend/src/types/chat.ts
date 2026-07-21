@@ -17,6 +17,9 @@ export interface ChatMessage {
   timestamp: string;
   citations?: MessageCitation[];
   isStreaming?: boolean;
+  tokens_used?: number;
+  response_time_ms?: number;
+  error_message?: string;
 }
 
 // 对话会话
@@ -24,9 +27,10 @@ export interface Conversation {
   id: number;
   title: string;
   last_message: string;
-  last_message_time: string;
+  last_message_time: string | null;
   message_count: number;
   task_id?: number;
+  is_pinned?: boolean;
   created_at: string;
 }
 

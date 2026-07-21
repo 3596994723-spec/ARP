@@ -1,135 +1,199 @@
 import { create } from 'zustand';
 import type { UploadedFile, TaskStatus, ProcessStage } from '@/types';
-import { mockUploadedFiles, mockProgressEvents } from '@/mock/data/taskData';
+import * as uploadApi from '@/api/upload';
+import { createEventSource } from '@/api/source';
 
 interface UploadState {
-  // 当前任务
   currentTaskId: number | null;
   taskStatus: TaskStatus;
-  
-  // 文件列表
   files: UploadedFile[];
-  
-  // 进度
   currentStage: ProcessStage | null;
   stageProgress: number;
   progressMessage: string;
   showProgress: boolean;
-  
-  // Actions
-  addFile: (file: File) => void;
-  removeFile: (fileId: number) => void;
+  loading: boolean;
+  error: string | null;
+  initialized: boolean;
+  eventSourceClose: (() => void) | null;
+
+  initDemoTask: () => Promise<void>;
+  addFile: (file: File) => Promise<void>;
+  removeFile: (fileId: number) => Promise<void>;
   startProcessing: () => Promise<void>;
   reset: () => void;
   setShowProgress: (show: boolean) => void;
 }
 
-let fileIdCounter = 1000;
-
 export const useUploadStore = create<UploadState>((set, get) => ({
-  currentTaskId: 123,
-  taskStatus: 'completed',
-  files: mockUploadedFiles,
+  currentTaskId: null,
+  taskStatus: 'pending',
+  files: [],
   currentStage: null,
   stageProgress: 0,
   progressMessage: '',
   showProgress: false,
-  
-  addFile: (file: File) => {
-    const newFile: UploadedFile = {
-      file_id: ++fileIdCounter,
-      task_id: get().currentTaskId || 123,
-      original_filename: file.name,
-      stored_filename: file.name,
-      file_size: file.size,
-      file_type: file.name.split('.').pop() || '',
-      statement_type_hint: null,
-      parse_status: 'pending',
-      uploaded_at: new Date().toISOString(),
-    };
-    set((state) => ({
-      files: [...state.files, newFile],
-      taskStatus: 'uploading',
-    }));
-    
-    // 模拟解析
-    setTimeout(() => {
+  loading: false,
+  error: null,
+  initialized: false,
+  eventSourceClose: null,
+
+  initDemoTask: async () => {
+    if (get().initialized) return;
+    set({ loading: true, error: null });
+    try {
+      const taskList = await uploadApi.getTaskList({ page: 1, page_size: 10 });
+      const completedTask = taskList.items.find(t => t.task_status === 'completed');
+      if (completedTask) {
+        const filesResult = await uploadApi.getFiles(completedTask.task_id);
+        const files = Array.isArray(filesResult) ? filesResult : (filesResult as any).files || [];
+        set({
+          currentTaskId: completedTask.task_id,
+          taskStatus: completedTask.task_status,
+          files,
+          initialized: true,
+          loading: false,
+        });
+      } else {
+        set({
+          taskStatus: 'pending',
+          initialized: true,
+          loading: false,
+        });
+      }
+    } catch (error: any) {
+      console.error('初始化演示任务失败:', error);
+      set({
+        error: error.message || '加载任务失败',
+        initialized: true,
+        loading: false,
+      });
+    }
+  },
+
+  addFile: async (file: File) => {
+    const state = get();
+    set({ loading: true, error: null });
+    try {
+      let taskId = state.currentTaskId;
+      if (!taskId) {
+        const newTask = await uploadApi.createTask({
+          task_name: file.name,
+        });
+        taskId = newTask.task_id;
+        set({ currentTaskId: taskId });
+      }
+      const uploadedFile = await uploadApi.uploadFile(taskId, file);
       set((state) => ({
-        files: state.files.map((f) =>
-          f.file_id === newFile.file_id
-            ? { ...f, parse_status: 'parsed', parse_confidence: 95 + Math.random() * 5 }
-            : f
-        ),
+        files: [...state.files, uploadedFile],
+        taskStatus: 'uploading',
+        loading: false,
       }));
-    }, 1000);
+    } catch (error: any) {
+      console.error('上传文件失败:', error);
+      set({
+        error: error.message || '上传文件失败',
+        loading: false,
+      });
+    }
   },
-  
-  removeFile: (fileId: number) => {
-    set((state) => ({
-      files: state.files.filter((f) => f.file_id !== fileId),
-    }));
+
+  removeFile: async (fileId: number) => {
+    set({ loading: true, error: null });
+    try {
+      await uploadApi.deleteFile(fileId);
+      set((state) => ({
+        files: state.files.filter((f) => f.file_id !== fileId),
+        loading: false,
+      }));
+    } catch (error: any) {
+      console.error('删除文件失败:', error);
+      set({
+        error: error.message || '删除文件失败',
+        loading: false,
+      });
+    }
   },
-  
+
   startProcessing: async () => {
+    const state = get();
+    const taskId = state.currentTaskId;
+    if (!taskId) return;
+
+    if (state.eventSourceClose) {
+      state.eventSourceClose();
+    }
+
     set({
       taskStatus: 'parsing',
       currentStage: 'parse',
       stageProgress: 0,
       showProgress: true,
       progressMessage: '正在开始处理...',
+      error: null,
     });
-    
-    // 模拟进度事件
-    let index = 0;
-    const events = mockProgressEvents;
-    
-    const processNextEvent = () => {
-      if (index >= events.length) {
-        set({ taskStatus: 'completed', currentStage: 'complete', stageProgress: 100 });
-        return;
-      }
-      
-      const event = events[index];
-      
-      if ('stage' in event && event.stage !== 'complete') {
-        set({
-          currentStage: event.stage as ProcessStage,
-          stageProgress: (event as any).progress_percent || 0,
-          progressMessage: (event as any).message || '',
-        });
-      }
-      
-      if ('new_stage' in event) {
-        set({ currentStage: (event as any).new_stage as ProcessStage });
-      }
-      
-      if ('stage' in event && event.stage === 'complete') {
-        set({
-          taskStatus: 'completed',
-          currentStage: 'complete',
-          stageProgress: 100,
-          progressMessage: '处理完成',
-        });
-      }
-      
-      index++;
-      setTimeout(processNextEvent, 800 + Math.random() * 400);
-    };
-    
-    setTimeout(processNextEvent, 500);
+
+    try {
+      await uploadApi.startProcess(taskId);
+
+      const { close } = createEventSource(taskId, {
+        onProgress: (event) => {
+          set({
+            currentStage: event.stage,
+            stageProgress: event.progress_percent,
+            progressMessage: event.message,
+          });
+        },
+        onStageChange: (event) => {
+          set({
+            currentStage: event.new_stage,
+            progressMessage: event.new_stage_name,
+          });
+        },
+        onComplete: (event) => {
+          set({
+            taskStatus: 'completed',
+            currentStage: 'complete',
+            stageProgress: 100,
+            progressMessage: '处理完成',
+          });
+        },
+        onError: (error) => {
+          console.error('SSE error:', error);
+          set({
+            taskStatus: 'error',
+            error: '处理过程中发生错误',
+          });
+        },
+      });
+
+      set({ eventSourceClose: close });
+    } catch (error: any) {
+      console.error('启动处理失败:', error);
+      set({
+        taskStatus: 'error',
+        error: error.message || '启动处理失败',
+        showProgress: false,
+      });
+    }
   },
-  
+
   reset: () => {
+    if (get().eventSourceClose) {
+      get().eventSourceClose!();
+    }
     set({
+      currentTaskId: null,
       files: [],
       taskStatus: 'pending',
       currentStage: null,
       stageProgress: 0,
       progressMessage: '',
       showProgress: false,
+      error: null,
+      eventSourceClose: null,
     });
   },
-  
+
   setShowProgress: (show: boolean) => {
     set({ showProgress: show });
   },

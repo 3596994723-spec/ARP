@@ -49,7 +49,8 @@ export function formatDateTime(date: string | Date): string {
 }
 
 // 相对时间格式化
-export function formatRelativeTime(dateStr: string): string {
+export function formatRelativeTime(dateStr: string | null | undefined): string {
+  if (!dateStr) return '';
   const date = new Date(dateStr);
   const now = new Date();
   const diff = now.getTime() - date.getTime();

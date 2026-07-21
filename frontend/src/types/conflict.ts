@@ -30,6 +30,8 @@ export interface ConflictItem {
   calc_process?: string;
   related_metric_ids?: number[];
   related_statement_items?: string[];
+  resolved_at?: string | null;
+  resolved_note?: string | null;
 }
 
 // 冲突检测结果汇总

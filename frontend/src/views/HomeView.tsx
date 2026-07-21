@@ -1,8 +1,10 @@
+import { useEffect } from 'react';
 import { Upload, BarChart3, FileText, AlertTriangle, MessageSquare, Sparkles, Zap, Shield, Clock, ArrowRight } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import UploadPanel from '@/components/upload/UploadPanel';
 import AgentProgressPanel from '@/components/upload/AgentProgressPanel';
 import { useUploadStore } from '@/stores/useUploadStore';
+import { useReportStore } from '@/stores/useReportStore';
 import Card from '@/components/common/Card';
 import Button from '@/components/common/Button';
 import Header from '@/components/layout/Header';
@@ -43,7 +45,13 @@ const stats = [
 
 function HomeView() {
   const navigate = useNavigate();
-  const { showProgress, taskStatus } = useUploadStore();
+  const { showProgress, taskStatus, currentTaskId, initDemoTask } = useUploadStore();
+  const { fetchReportList } = useReportStore();
+
+  useEffect(() => {
+    initDemoTask();
+    fetchReportList();
+  }, [initDemoTask, fetchReportList]);
 
   return (
     <div className="min-h-full">
@@ -86,7 +94,7 @@ function HomeView() {
                   variant="primary"
                   size="md"
                   className="md:px-6 md:py-3 md:text-base bg-gradient-to-r from-primary-500 to-accent-500 hover:shadow-lg hover:shadow-primary-500/25"
-                  onClick={() => navigate('/dashboard')}
+                  onClick={() => navigate(currentTaskId ? `/dashboard/${currentTaskId}` : '/dashboard')}
                   rightIcon={<ArrowRight className="w-4 h-4" />}
                 >
                   查看指标看板
