@@ -23,20 +23,25 @@
 
 ### 1.2 认证说明
 
-MVP阶段采用简化认证策略，方便本地演示和比赛答辩：
+系统采用 **JWT Bearer Token** 认证机制，认证接口（注册/登录）无需Token，其他接口需在请求头携带Token。
 
-| 认证方式 | 说明 | 适用场景 |
-|---------|------|---------|
-| 无认证（默认） | 默认不开启认证，所有接口可直接访问 | MVP演示模式 |
-| API Key（预留） | 请求头携带 `X-API-Key: <your-key>`，配置文件中设置固定Key | 开启认证模式时使用 |
+| 认证方式 | 说明 | 配置项 |
+|---------|------|--------|
+| JWT Token | 请求头携带 `Authorization: Bearer <token>` | `AUTH_ENABLED=true` |
+| 无认证模式 | 配置关闭认证，所有接口可直接访问 | `AUTH_ENABLED=false` |
 
-> MVP版本默认不启用认证机制，所有接口可直接调用。预留认证中间件位置，生产环境可通过配置开启API Key认证。
+> 通过 `.env` 配置 `AUTH_ENABLED` 控制是否启用认证。MVP演示模式可关闭认证便于调试。
 
-**通用请求头：**
+**Token获取方式：**
+- 注册成功后自动返回Token
+- 登录成功后返回Token
+- Token有效期：默认1440分钟（24小时）
 
+**通用请求头（认证接口）：**
 ```
 Content-Type: application/json
 Accept: application/json
+Authorization: Bearer <your-token>
 X-Request-ID: <uuid>（可选，用于链路追踪）
 ```
 
@@ -72,21 +77,23 @@ X-Response-Time: <毫秒数>
 
 ### 1.4 模块划分
 
-本系统API分为 **11大模块**，共 **约53个** 接口：
+本系统API分为 **11大模块**，共 **35个** 接口：
 
 | 模块 | 路径前缀 | 核心职责 | 接口数 |
 |------|---------|---------|--------|
 | 系统模块 | `/api/v1/system/*` | 健康检查、系统配置、指标字典 | 3 |
 | 认证模块 | `/api/v1/auth/*` | 用户注册、登录、个人信息管理 | 5 |
-| 上传模块 | `/api/v1/upload/*` | 任务创建、文件上传、处理触发 | 5 |
-| 解析模块 | `/api/v1/parse/*` | 解析状态、数据查看、科目映射修正 | 5 |
-| 分析模块 | `/api/v1/analyze/*` | 指标计算、勾稽校验、指标详情 | 4 |
-| 冲突检测模块 | `/api/v1/conflict/*` | 冲突检测结果、状态更新、重新检测 | 5 |
-| 报告模块 | `/api/v1/report/*` | 财务报告生成、列表、预览、下载 | 4 |
-| 风险报告模块 | `/api/v1/risk/*` | 风险报告生成、列表、详情、进度 | 7 |
-| 聊天模块 | `/api/v1/chat/*` | 对话管理、消息发送（SSE流式）、快捷问题 | 7 |
-| 任务/统计模块 | `/api/v1/tasks/*` `/api/v1/dashboard/*` | 任务列表增强、工作台统计、趋势数据 | 4 |
-| 溯源模块 | `/api/v1/source/*` | 引用详情、反向溯源、SSE进度 | 4 |
+| 上传模块 | `/api/v1/upload/*` | 任务创建、文件上传、处理触发、任务列表 | 7 |
+| 解析模块 | `/api/v1/parse/*` | 解析状态、报表查看、科目明细 | 3 |
+| 分析模块 | `/api/v1/analyze/*` | 指标计算、勾稽校验、指标详情 | 3 |
+| 冲突检测模块 | `/api/v1/conflict/*` | 冲突列表、标记解决 | 2 |
+| 报告模块 | `/api/v1/report/*` | 报告列表、报告详情、触发生成 | 3 |
+| 风险报告模块 | `/api/v1/risk/*` | 风险报告列表、概览、详情 | 3 |
+| 聊天模块 | `/api/v1/chat/*` | 对话管理、消息发送（SSE流式） | 4 |
+| Agent模块 | `/api/v1/agent/*` | Agent任务提交、进度、结果 | 4 |
+| 溯源/SSE模块 | `/api/v1/source/*` | 任务处理进度（SSE流式推送） | 1 |
+
+> **说明**：更多规划中的接口详见 [05-规划功能清单.md](05-规划功能清单.md)，包含约22个待实现接口（科目映射、批量处理、报告下载、溯源详情、对话管理、Dashboard统计等）。
 
 ---
 
@@ -516,6 +523,113 @@ X-Response-Time: <毫秒数>
 
 ---
 
+### 3.6 获取任务列表
+
+- **接口名称：** 获取任务列表（分页）
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/upload/tasks`
+- **接口说明：** 获取当前用户的上传任务列表，支持分页和筛选
+
+**请求头：** `Authorization: Bearer <token>`（认证开启时）
+
+**查询参数：**
+
+| 参数名 | 位置 | 类型 | 必填 | 默认值 | 说明 |
+|--------|------|------|------|--------|------|
+| task_status | query | string | 否 | （全部） | 按状态筛选：pending/processing/completed/failed |
+| keyword | query | string | 否 | - | 按任务名或企业名模糊搜索 |
+| page | query | integer | 否 | 1 | 页码 |
+| page_size | query | integer | 否 | 10 | 每页条数 |
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {
+        "items": [
+            {
+                "id": 123,
+                "task_no": "SBT20250115000001",
+                "task_name": "XX科技2025年度财务分析",
+                "task_status": "completed",
+                "company_name": "XX科技有限公司",
+                "report_period": "2025年度",
+                "industry_type": "internet",
+                "current_stage": "report",
+                "progress_percent": 100,
+                "created_at": "2025-01-15T10:30:00Z",
+                "completed_at": "2025-01-15T10:45:00Z"
+            }
+        ],
+        "pagination": {
+            "page": 1,
+            "page_size": 10,
+            "total": 5,
+            "total_pages": 1,
+            "has_prev": false,
+            "has_next": false
+        }
+    },
+    "request_id": "req-upload-006",
+    "timestamp": "2025-01-15T13:00:00Z"
+}
+```
+
+---
+
+### 3.7 获取任务详情
+
+- **接口名称：** 获取任务详情（含文件列表）
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/upload/tasks/{task_id}`
+- **接口说明：** 获取单个任务的详细信息，包含关联的文件列表
+
+**路径参数：**
+
+| 参数名 | 位置 | 类型 | 必填 | 说明 |
+|--------|------|------|------|------|
+| task_id | path | integer | 是 | 任务ID |
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {
+        "id": 123,
+        "task_no": "SBT20250115000001",
+        "task_name": "XX科技2025年度财务分析",
+        "task_status": "completed",
+        "company_name": "XX科技有限公司",
+        "report_period": "2025年度",
+        "industry_type": "internet",
+        "current_stage": "report",
+        "progress_percent": 100,
+        "error_message": null,
+        "files": [
+            {
+                "id": 1,
+                "original_filename": "资产负债表.xlsx",
+                "file_size": 25600,
+                "file_type": "xlsx",
+                "statement_type_hint": null,
+                "parse_status": "completed",
+                "uploaded_at": "2025-01-15T10:32:00Z"
+            }
+        ],
+        "started_at": "2025-01-15T10:35:00Z",
+        "completed_at": "2025-01-15T10:45:00Z",
+        "created_at": "2025-01-15T10:30:00Z",
+        "updated_at": "2025-01-15T10:45:00Z"
+    },
+    "request_id": "req-upload-007",
+    "timestamp": "2025-01-15T13:05:00Z"
+}
+```
+
+---
+
 ## 四、解析模块 API
 
 ### 4.1 获取解析状态
@@ -588,12 +702,52 @@ X-Response-Time: <毫秒数>
 
 ---
 
-### 4.2 获取解析后的财务数据
+### 4.2 获取财务报表列表
 
-- **接口名称：** 获取结构化财务数据
+- **接口名称：** 获取财务报表列表
 - **请求方法：** `GET`
-- **接口路径：** `/api/v1/parse/tasks/{task_id}/data`
-- **接口说明：** 获取解析完成后的结构化财务报表数据，用于前端表格展示、编辑和核对
+- **接口路径：** `/api/v1/parse/tasks/{task_id}/statements`
+- **接口说明：** 获取解析后识别出的财务报表列表（资产负债表/利润表/现金流量表）
+
+**路径参数：**
+
+| 参数名 | 位置 | 类型 | 必填 | 说明 |
+|--------|------|------|------|------|
+| task_id | path | integer | 是 | 任务ID |
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": [
+        {
+            "id": 1,
+            "statement_type": "balance_sheet",
+            "statement_name": "资产负债表",
+            "period_start": "2025-01-01",
+            "period_end": "2025-12-31",
+            "period_type": "year",
+            "currency_unit": "人民币元",
+            "sheet_name": "Sheet1",
+            "total_items": 56,
+            "is_balanced": true,
+            "parse_remark": "自动识别成功"
+        }
+    ],
+    "request_id": "req-parse-002",
+    "timestamp": "2025-01-15T10:42:00Z"
+}
+```
+
+---
+
+### 4.3 获取财务科目明细
+
+- **接口名称：** 获取财务科目明细
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/parse/tasks/{task_id}/items`
+- **接口说明：** 获取解析后的财务科目明细数据，支持按报表类型过滤
 
 **路径参数：**
 
@@ -708,157 +862,31 @@ X-Response-Time: <毫秒数>
         "updated_at": "2025-01-15T10:42:00Z"
     },
     "request_id": "req-k1l2m3n4",
-    "timestamp": "2025-01-15T10:42:00Z"
-}
-```
-
----
-
-### 4.4 获取未映射科目列表
-
-- **接口名称：** 获取待确认科目列表
-- **请求方法：** `GET`
-- **接口路径：** `/api/v1/parse/tasks/{task_id}/unmapped`
-- **接口说明：** 获取系统无法自动映射（置信度<70）的科目列表，供用户批量确认
-
-**路径参数：**
-
-| 参数名 | 位置 | 类型 | 必填 | 说明 |
-|--------|------|------|------|------|
-| task_id | path | integer | 是 | 任务ID |
-
-**请求体：** 无
-
-**响应体：**
-```json
-{
-    "code": 0,
-    "message": "success",
-    "data": {
-        "total_unmapped": 2,
-        "items": [
-            {
-                "item_id": 1050,
-                "subject_name_raw": "其他权益工具投资",
-                "statement_type": "balance_sheet",
-                "statement_name": "资产负债表",
-                "original_value": 50000.00,
-                "mapping_confidence": 45.0,
-                "suggested_mappings": [
-                    {"subject_name_std": "其他非流动金融资产", "subject_category": "asset", "confidence": 45},
-                    {"subject_name_std": "长期股权投资", "subject_category": "asset", "confidence": 30}
-                ],
-                "source_location": {"row": 22, "cell": "C24", "line_no": "18"}
-            }
-        ]
-    },
-    "request_id": "req-l2m3n4o5",
     "timestamp": "2025-01-15T10:43:00Z"
 }
 ```
 
 ---
 
-### 4.5 重新解析
+### 4.4 规划中接口
 
-- **接口名称：** 触发重新解析
-- **请求方法：** `POST`
-- **接口路径：** `/api/v1/parse/tasks/{task_id}/reparse`
-- **接口说明：** 在人工修正科目映射或补充上传文件后，触发重新解析。可选择指定文件或全部文件重新解析
-
-**路径参数：**
-
-| 参数名 | 位置 | 类型 | 必填 | 说明 |
-|--------|------|------|------|------|
-| task_id | path | integer | 是 | 任务ID |
-
-**请求体：**
-```json
-{
-    "file_ids": [456, 457],
-    "force_remap": true
-}
-```
-
-**请求体字段说明：**
-
-| 字段名 | 类型 | 必填 | 默认值 | 说明 |
-|--------|------|------|--------|------|
-| file_ids | array | 否 | 全部文件 | 指定要重新解析的文件ID列表；不传则重新解析所有文件 |
-| force_remap | boolean | 否 | false | 是否强制重新映射所有科目（包括已人工确认的科目） |
-
-**响应体：**
-```json
-{
-    "code": 0,
-    "message": "重新解析已开始",
-    "data": {
-        "task_id": 123,
-        "parse_status": "parsing",
-        "started_at": "2025-01-15T10:45:00Z"
-    },
-    "request_id": "req-m3n4o5p6",
-    "timestamp": "2025-01-15T10:45:00Z"
-}
-```
+> 以下接口为规划中功能，暂未实现，详细设计见 [05-规划功能清单.md](05-规划功能清单.md#21-解析模块2个接口)：
+> - 确认/修正科目映射：`PUT /api/v1/parse/items/{item_id}/mapping`
+> - 获取未映射科目列表：`GET /api/v1/parse/tasks/{task_id}/unmapped`
+> - 重新解析：`POST /api/v1/parse/tasks/{task_id}/reparse`
 
 ---
 
 ## 五、分析模块 API
 
-### 5.1 开始财务分析
+### 5.1 获取指标计算结果
 
-- **接口名称：** 执行财务指标计算与勾稽校验
-- **请求方法：** `POST`
-- **接口路径：** `/api/v1/analyze/tasks/{task_id}/run`
-- **接口说明：** 触发财务分析流程：计算四大能力指标、执行G01-G08勾稽校验、生成评价结论。通常由处理流水线自动调用，也可手动触发重新分析
-
-**路径参数：**
-
-| 参数名 | 位置 | 类型 | 必填 | 说明 |
-|--------|------|------|------|------|
-| task_id | path | integer | 是 | 任务ID |
-
-**请求体：**
-```json
-{
-    "recalculate_metrics": true,
-    "run_audit_checks": true,
-    "selected_metrics": null
-}
-```
-
-**请求体字段说明：**
-
-| 字段名 | 类型 | 必填 | 默认值 | 说明 |
-|--------|------|------|--------|------|
-| recalculate_metrics | boolean | 否 | true | 是否重新计算所有指标 |
-| run_audit_checks | boolean | 否 | true | 是否执行勾稽校验 |
-| selected_metrics | array | 否 | 全部 | 指定计算的指标编码列表，如["roe","current_ratio"]；不传则计算全部指标 |
-
-**响应体（202 Accepted）：**
-```json
-{
-    "code": 0,
-    "message": "分析已开始",
-    "data": {
-        "task_id": 123,
-        "analysis_status": "analyzing",
-        "progress_percent": 50
-    },
-    "request_id": "req-n4o5p6q7",
-    "timestamp": "2025-01-15T10:46:00Z"
-}
-```
-
----
-
-### 5.2 获取指标计算结果
-
-- **接口名称：** 获取财务指标结果
+- **接口名称：** 获取财务指标计算结果
 - **请求方法：** `GET`
 - **接口路径：** `/api/v1/analyze/tasks/{task_id}/metrics`
-- **接口说明：** 获取四大能力维度的所有指标计算结果，用于前端指标看板展示
+- **接口说明：** 获取指定任务的所有财务指标计算结果，按6大类别分组
+
+**请求头：** `Authorization: Bearer <token>`（认证开启时）
 
 **路径参数：**
 
@@ -870,10 +898,8 @@ X-Response-Time: <毫秒数>
 
 | 参数名 | 位置 | 类型 | 必填 | 默认值 | 说明 |
 |--------|------|------|------|--------|------|
-| category | query | string | 否 | （全部） | 按指标大类筛选：profitability/solvency/operation/growth/cashflow/structure |
-| key_only | query | boolean | 否 | false | 仅返回核心看板指标（is_key_metric=true） |
-
-**请求体：** 无
+| category | query | string | 否 | （全部） | 按指标类别筛选：solvency/profitability/operation/growth/cashflow/debt |
+| is_key_metric | query | boolean | 否 | - | 是否只返回核心指标 |
 
 **响应体：**
 ```json
@@ -882,18 +908,163 @@ X-Response-Time: <毫秒数>
     "message": "success",
     "data": {
         "task_id": 123,
-        "composite_score": 78,
-        "composite_grade": "good",
-        "category_scores": {
-            "profitability": {"score": 82, "grade": "good", "label": "盈利能力"},
-            "solvency": {"score": 75, "grade": "good", "label": "偿债能力"},
-            "operation": {"score": 70, "grade": "normal", "label": "营运能力"},
-            "growth": {"score": 85, "grade": "excellent", "label": "成长能力"},
-            "cashflow": {"score": 72, "grade": "normal", "label": "现金流"}
-        },
-        "metrics": [
+        "total_metrics": 32,
+        "categories": [
             {
-                "metric_id": 2001,
+                "category_code": "solvency",
+                "category_name": "偿债能力",
+                "metrics": [
+                    {
+                        "metric_code": "current_ratio",
+                        "metric_name": "流动比率",
+                        "metric_category": "solvency",
+                        "metric_value": 2.1,
+                        "metric_unit": "倍",
+                        "display_value": "2.10",
+                        "previous_value": 1.85,
+                        "yoy_change": 13.51,
+                        "industry_avg": 1.5,
+                        "evaluation_level": "good",
+                        "evaluation_text": "流动比率高于行业平均，短期偿债能力较强",
+                        "formula_desc": "流动资产 / 流动负债",
+                        "is_key_metric": true
+                    }
+                ]
+            }
+        ]
+    },
+    "request_id": "req-analyze-001",
+    "timestamp": "2025-01-15T10:46:00Z"
+}
+```
+
+---
+
+### 5.2 获取单个指标详情
+
+- **接口名称：** 获取单个指标详情
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/analyze/tasks/{task_id}/metrics/{metric_code}`
+- **接口说明：** 获取单个财务指标的详细信息，包含计算过程、趋势对比
+
+**路径参数：**
+
+| 参数名 | 位置 | 类型 | 必填 | 说明 |
+|--------|------|------|------|------|
+| task_id | path | integer | 是 | 任务ID |
+| metric_code | path | string | 是 | 指标编码（如roe、current_ratio） |
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {
+        "metric_code": "roe",
+        "metric_name": "净资产收益率",
+        "metric_category": "profitability",
+        "metric_value": 18.5,
+        "metric_unit": "%",
+        "display_value": "18.50%",
+        "previous_value": 15.2,
+        "yoy_change": 21.71,
+        "industry_avg": 12.0,
+        "evaluation_level": "excellent",
+        "evaluation_text": "ROE显著高于行业平均，盈利能力优秀",
+        "formula_desc": "净利润 / 平均所有者权益 × 100%",
+        "is_key_metric": true,
+        "calculation_steps": [
+            {
+                "step_no": 1,
+                "description": "计算平均所有者权益",
+                "formula": "(期初 + 期末) / 2",
+                "result": 2000000
+            },
+            {
+                "step_no": 2,
+                "description": "计算ROE",
+                "formula": "净利润 / 平均所有者权益",
+                "result": 18.5
+            }
+        ],
+        "trend_comparison": {
+            "current": 18.5,
+            "previous": 15.2,
+            "yoy_change": 21.71,
+            "industry_avg": 12.0,
+            "evaluation": "较上年提升3.3个百分点，显著高于行业平均"
+        },
+        "source_citations": [
+            {"citation_id": 5001, "citation_no": "[1]", "description": "数据来源：利润表-净利润"}
+        ]
+    },
+    "request_id": "req-analyze-002",
+    "timestamp": "2025-01-15T10:49:00Z"
+}
+```
+
+---
+
+### 5.3 获取勾稽校验结果
+
+- **接口名称：** 获取勾稽校验结果
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/analyze/tasks/{task_id}/audits`
+- **接口说明：** 获取8条勾稽校验规则的执行结果（G01-G08）
+
+**路径参数：**
+
+| 参数名 | 位置 | 类型 | 必填 | 说明 |
+|--------|------|------|------|------|
+| task_id | path | integer | 是 | 任务ID |
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {
+        "task_id": 123,
+        "summary": {
+            "total_rules": 8,
+            "passed": 5,
+            "warning": 2,
+            "failed": 1,
+            "skipped": 0,
+            "blocking_issues": 1
+        },
+        "results": [
+            {
+                "audit_id": 1,
+                "rule_code": "G01",
+                "rule_name": "资产负债表平衡校验",
+                "rule_category": "identity",
+                "check_status": "failed",
+                "severity_level": "high",
+                "expected_value": 12500000,
+                "actual_value": 12520000,
+                "deviation_amount": 20000,
+                "deviation_rate": 0.16,
+                "threshold_value": 0.5,
+                "check_formula": "资产总计 = 负债合计 + 所有者权益合计",
+                "is_blocking": true,
+                "analysis_conclusion": "资产负债表不平衡，差异20,000元",
+                "suggestion": "请核查资产负债表数据准确性",
+                "related_items": ["资产总计", "负债合计", "所有者权益合计"],
+                "checked_at": "2025-01-15T10:47:00Z"
+            }
+        ]
+    },
+    "request_id": "req-analyze-003",
+    "timestamp": "2025-01-15T10:47:00Z"
+}
+```
+
+---
+
+## 六、报告模块 API
+
+### 6.1 生成财务分析报告
                 "metric_code": "roe",
                 "metric_name": "净资产收益率",
                 "metric_category": "profitability",
@@ -2309,7 +2480,140 @@ data: {"error_code": 9003, "error_message": "AI助手服务暂时不可用，请
 
 ---
 
-## 十一、风险报告模块 API
+## 十一、Agent 模块 API
+
+> Agent模块提供智能分析任务的异步执行能力，支持任务提交、进度跟踪（SSE流式）和结果获取。
+
+### 11.1 提交Agent任务
+
+- **接口名称：** 提交Agent分析任务
+- **请求方法：** `POST`
+- **接口路径：** `/api/v1/agent/tasks`
+- **接口说明：** 提交一个Agent分析任务，任务在后台异步执行
+
+**请求头：** `Authorization: Bearer <token>`（认证开启时）
+
+**查询参数：**
+
+| 参数名 | 位置 | 类型 | 必填 | 默认值 | 说明 |
+|--------|------|------|------|--------|------|
+| task_type | query | string | 否 | analysis | 任务类型：analysis/risk/custom |
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "Agent任务已提交",
+    "data": {
+        "task_id": 1001,
+        "status": "submitted"
+    },
+    "request_id": "req-agent-001",
+    "timestamp": "2025-01-15T11:00:00Z"
+}
+```
+
+---
+
+### 11.2 获取任务进度（SSE）
+
+- **接口名称：** 获取Agent任务进度（SSE流式）
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/agent/tasks/{task_id}/progress`
+- **接口说明：** 通过Server-Sent Events流式推送任务进度，包含阶段信息和百分比
+
+**路径参数：**
+
+| 参数名 | 位置 | 类型 | 必填 | 说明 |
+|--------|------|------|------|------|
+| task_id | path | integer | 是 | 任务ID |
+
+**SSE事件格式：**
+
+| 事件类型 | 触发时机 | data字段结构 |
+|---------|---------|-------------|
+| `progress` | 阶段切换/进度更新 | `{"task_id": 1001, "stage": "thinking", "progress": 10, "message": "正在理解任务需求..."}` |
+| `complete` | 任务完成 | `{"task_id": 1001, "progress": 100, "result": {"summary": "分析完成", "report_id": 4001}}` |
+| `error` | 任务失败 | `{"task_id": 1001, "error_code": "E5001", "error_message": "分析失败"}` |
+
+**事件流示例：**
+```
+event: progress
+data: {"task_id": 1001, "stage": "thinking", "progress": 10, "message": "正在理解任务需求..."}
+
+event: progress
+data: {"task_id": 1001, "stage": "planning", "progress": 25, "message": "正在制定分析计划..."}
+
+event: progress
+data: {"task_id": 1001, "stage": "executing", "progress": 50, "message": "正在执行分析..."}
+
+event: complete
+data: {"task_id": 1001, "progress": 100, "result": {"summary": "分析完成", "report_id": 4001}}
+```
+
+---
+
+### 11.3 获取任务结果
+
+- **接口名称：** 获取Agent任务结果
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/agent/tasks/{task_id}/result`
+- **接口说明：** 获取已完成Agent任务的结果数据
+
+**路径参数：**
+
+| 参数名 | 位置 | 类型 | 必填 | 说明 |
+|--------|------|------|------|------|
+| task_id | path | integer | 是 | 任务ID |
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {
+        "task_id": 1001,
+        "task_type": "analysis",
+        "status": "completed",
+        "result": {
+            "summary": "分析完成",
+            "report_id": 4001,
+            "key_findings": ["盈利能力优秀", "现金流健康"]
+        },
+        "completed_at": "2025-01-15T11:05:00Z"
+    },
+    "request_id": "req-agent-003",
+    "timestamp": "2025-01-15T11:05:00Z"
+}
+```
+
+---
+
+### 11.4 Agent健康检查
+
+- **接口名称：** Agent健康检查
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/agent/health`
+- **接口说明：** 检查Agent服务的健康状态
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "Agent服务正常",
+    "data": {
+        "status": "healthy",
+        "version": "1.0.0",
+        "active_tasks": 2
+    },
+    "request_id": "req-agent-004",
+    "timestamp": "2025-01-15T11:00:00Z"
+}
+```
+
+---
+
+## 十二、风险报告模块 API
 
 > 专项财务风险分析报告，独立于财务分析报告，通过4大风险分类、两级子分类、多个风险项组织成完整的风险评估体系。
 
@@ -2698,7 +3002,9 @@ data: {"error_code": 10005, "error_message": "风险分析过程异常，请重�
 
 ---
 
-## 十二、任务与统计模块 API
+## 十三、任务与统计模块 API
+
+> 【规划中】本模块接口为规划设计，尚未在代码中实现。具体设计详见 [05-规划功能清单.md](05-规划功能清单.md)。
 
 ### 12.1 获取任务列表（增强版）
 
@@ -2873,9 +3179,9 @@ data: {"error_code": 10005, "error_message": "风险分析过程异常，请重�
 
 ---
 
-## 十三、错误码定义
+## 十四、错误码定义
 
-### 13.1 HTTP状态码
+### 14.1 HTTP状态码
 
 | HTTP状态码 | 含义 | 典型场景 |
 |-----------|------|---------|
@@ -2890,7 +3196,7 @@ data: {"error_code": 10005, "error_message": "风险分析过程异常，请重�
 | 500 | 服务器内部错误 | 程序异常、数据库错误等 |
 | 503 | 服务不可用 | LLM服务不可用、数据库连接失败等 |
 
-### 13.2 业务错误码
+### 14.2 业务错误码
 
 业务错误码在响应体 `code` 字段中返回，规则如下：
 
@@ -2960,7 +3266,7 @@ data: {"error_code": 10005, "error_message": "风险分析过程异常，请重�
 | **10006** | **403** | **无权访问该风险报告** | **该风险报告不属于当前用户** |
 | **11001** | **400** | **无效的统计周期参数** | **period参数仅支持7d/30d/90d/all** |
 
-### 13.3 错误响应格式
+### 14.3 错误响应格式
 
 错误响应统一格式如下：
 
@@ -2986,9 +3292,9 @@ data: {"error_code": 10005, "error_message": "风险分析过程异常，请重�
 
 ---
 
-## 十四、通用分页格式
+## 十五、通用分页格式
 
-### 14.1 分页请求参数
+### 15.1 分页请求参数
 
 所有列表类接口（如历史任务列表等扩展接口）统一使用以下分页参数：
 
@@ -2999,7 +3305,7 @@ data: {"error_code": 10005, "error_message": "风险分析过程异常，请重�
 | sort_by | query | string | 否 | "created_at" | 排序字段 |
 | sort_order | query | string | 否 | "desc" | 排序方向：asc/desc |
 
-### 14.2 分页响应格式
+### 15.2 分页响应格式
 
 分页响应统一包裹在 `data` 字段中，格式如下：
 

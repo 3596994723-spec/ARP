@@ -107,7 +107,20 @@ function ReportCard({ report, onClickPath, accent = 'default' }: ReportCardProps
       };
 
   const handleClick = () => {
-    navigate(onClickPath || `/reports/${report.report_id}`);
+    // 兼容多种字段名：report_id / id
+    const reportId = report.report_id ?? (report as any).id;
+    const path = onClickPath || `/reports/${reportId}`;
+    if (reportId != null) {
+      navigate(path);
+    } else {
+      console.warn('[ReportCard] 报告ID不存在，无法跳转', report);
+    }
+  };
+
+  const handleButtonClick = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    handleClick();
   };
 
   const CardIcon = accentConfig.cardIcon;
@@ -202,20 +215,22 @@ function ReportCard({ report, onClickPath, accent = 'default' }: ReportCardProps
             <Calendar className="w-3.5 h-3.5" />
             <span>{new Date(report.generated_at).toLocaleDateString()}</span>
           </div>
-          <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+          <div className="flex items-center gap-1 opacity-100 transition-opacity">
             <button
-              onClick={(e) => {
-                e.stopPropagation();
-                handleClick();
-              }}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-primary-500 hover:bg-primary-50 transition-colors"
+              type="button"
+              onClick={handleButtonClick}
+              className="p-2 rounded-lg text-slate-400 hover:text-primary-500 hover:bg-primary-50 transition-colors min-w-11 min-h-11 flex items-center justify-center"
               title="查看"
             >
               <Eye className="w-4 h-4" />
             </button>
             <button
-              onClick={(e) => e.stopPropagation()}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-primary-500 hover:bg-primary-50 transition-colors"
+              type="button"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+              }}
+              className="p-2 rounded-lg text-slate-400 hover:text-primary-500 hover:bg-primary-50 transition-colors min-w-11 min-h-11 flex items-center justify-center"
               title="下载"
             >
               <Download className="w-4 h-4" />

@@ -327,7 +327,11 @@ function ReportListView() {
           viewMode === 'grid' ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {financialList.map((report) => (
-                <ReportCard key={report.report_id} report={report} />
+                <ReportCard
+                  key={report.report_id ?? (report as any).id}
+                  report={report}
+                  onClickPath={`/reports/${report.report_id ?? (report as any).id}`}
+                />
               ))}
             </div>
           ) : (

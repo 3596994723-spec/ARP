@@ -1,7 +1,9 @@
 import { Bot, User } from 'lucide-react';
-import { formatDateTime } from '@/utils/format';
+import { formatDateTime, unescapeText } from '@/utils/format';
 import type { MessageCitation as MessageCitationType } from '@/types/chat';
 import MessageCitation from './MessageCitation';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import clsx from 'clsx';
 
 interface MessageBubbleProps {
@@ -14,6 +16,7 @@ interface MessageBubbleProps {
 
 function MessageBubble({ role, content, timestamp, citations, onCitationClick }: MessageBubbleProps) {
   const isUser = role === 'user';
+  const displayContent = unescapeText(content);
 
   return (
     <div
@@ -35,13 +38,13 @@ function MessageBubble({ role, content, timestamp, citations, onCitationClick }:
       <div
         className={clsx(
           'min-w-[60px]',
-          isUser ? 'max-w-[70%]' : 'max-w-[80%]'
+          isUser ? 'max-w-[75%] sm:max-w-[70%]' : 'max-w-[85%] sm:max-w-[80%]'
         )}
       >
         {isUser ? (
           /* User message - bubble style */
           <div className="bg-primary-500 text-white rounded-2xl rounded-tr-md px-4 py-3">
-            <div className="text-sm leading-relaxed whitespace-pre-wrap">{content}</div>
+            <div className="text-sm leading-relaxed whitespace-pre-wrap">{displayContent}</div>
             {citations && citations.length > 0 && (
               <div className="mt-2 pt-2 border-t border-white/20 flex flex-wrap gap-1">
                 {citations.map((c) => (
@@ -56,9 +59,58 @@ function MessageBubble({ role, content, timestamp, citations, onCitationClick }:
             )}
           </div>
         ) : (
-          /* AI message - plain text style (no bubble) */
+          /* AI message - Markdown rendered */
           <div>
-            <div className="text-sm leading-relaxed text-slate-700 whitespace-pre-wrap">{content}</div>
+            <div className="text-sm leading-relaxed text-slate-700 markdown-content">
+              <ReactMarkdown
+                remarkPlugins={[remarkGfm]}
+                components={{
+                  p: ({ children }) => <p className="mb-3 last:mb-0">{children}</p>,
+                  h1: ({ children }) => <h1 className="text-lg font-bold mb-3 mt-4 first:mt-0">{children}</h1>,
+                  h2: ({ children }) => <h2 className="text-base font-bold mb-2 mt-4 first:mt-0">{children}</h2>,
+                  h3: ({ children }) => <h3 className="text-sm font-semibold mb-2 mt-3 first:mt-0">{children}</h3>,
+                  h4: ({ children }) => <h4 className="text-sm font-semibold mb-2 mt-2 first:mt-0">{children}</h4>,
+                  ul: ({ children }) => <ul className="list-disc pl-5 mb-3 space-y-1">{children}</ul>,
+                  ol: ({ children }) => <ol className="list-decimal pl-5 mb-3 space-y-1">{children}</ol>,
+                  li: ({ children }) => <li className="text-sm leading-relaxed">{children}</li>,
+                  strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
+                  em: ({ children }) => <em className="italic">{children}</em>,
+                  code: ({ className, children }) => {
+                    const isInline = !className;
+                    if (isInline) {
+                      return <code className="bg-slate-100 px-1.5 py-0.5 rounded text-xs font-mono text-primary-700">{children}</code>;
+                    }
+                    return (
+                      <pre className="bg-slate-800 text-slate-100 p-3 rounded-lg overflow-x-auto text-xs my-3">
+                        <code className="font-mono">{children}</code>
+                      </pre>
+                    );
+                  },
+                  blockquote: ({ children }) => (
+                    <blockquote className="border-l-4 border-primary-300 pl-4 py-1 my-3 text-slate-600 bg-primary-50/50 rounded-r">
+                      {children}
+                    </blockquote>
+                  ),
+                  a: ({ href, children }) => (
+                    <a href={href} target="_blank" rel="noopener noreferrer" className="text-primary-600 hover:text-primary-700 underline">
+                      {children}
+                    </a>
+                  ),
+                  table: ({ children }) => (
+                    <div className="overflow-x-auto my-3">
+                      <table className="min-w-full border-collapse border border-slate-200 text-sm">
+                        {children}
+                      </table>
+                    </div>
+                  ),
+                  thead: ({ children }) => <thead className="bg-slate-50">{children}</thead>,
+                  th: ({ children }) => <th className="border border-slate-200 px-3 py-2 text-left font-semibold">{children}</th>,
+                  td: ({ children }) => <td className="border border-slate-200 px-3 py-2">{children}</td>,
+                }}
+              >
+                {displayContent}
+              </ReactMarkdown>
+            </div>
             {citations && citations.length > 0 && (
               <div className="mt-2 flex flex-wrap gap-1">
                 {citations.map((c) => (

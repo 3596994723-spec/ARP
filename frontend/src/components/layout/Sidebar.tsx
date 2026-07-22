@@ -5,6 +5,7 @@ import {
   FileText,
   AlertTriangle,
   MessageSquare,
+  Bot,
   ChevronLeft,
   ChevronRight,
   Sparkles,
@@ -21,24 +22,30 @@ const navItems = [
   { path: '/reports', label: '报告列表', icon: FileText },
   { path: '/conflict', label: '冲突检测', icon: AlertTriangle },
   { path: '/chat', label: '智能对话', icon: MessageSquare },
+  { path: '/agent-chat', label: 'TRAE智能体', icon: Bot },
 ];
 
 function Sidebar() {
-  const { sidebarCollapsed, toggleSidebar } = useUIStore();
+  const { sidebarCollapsed, toggleSidebar, closeMobileSidebar } = useUIStore();
   const { user, logout } = useAuthStore();
   const location = useLocation();
   const navigate = useNavigate();
 
   const handleLogout = () => {
     logout();
+    closeMobileSidebar();
     navigate('/login');
+  };
+
+  const handleNavClick = () => {
+    closeMobileSidebar();
   };
 
   return (
     <aside
       className={clsx(
-        'relative flex flex-col h-full bg-white border-r border-slate-200 transition-all duration-300 ease-in-out shadow-sidebar',
-        sidebarCollapsed ? 'w-16' : 'w-60'
+        'relative flex flex-col h-full bg-white border-r border-slate-200 transition-all duration-300 ease-in-out shadow-sidebar w-full md:w-auto',
+        sidebarCollapsed ? 'md:w-16' : 'md:w-60'
       )}
     >
       {/* Logo */}
@@ -70,6 +77,7 @@ function Sidebar() {
             <NavLink
               key={item.path}
               to={item.path}
+              onClick={handleNavClick}
               className={clsx(
                 'relative flex items-center gap-3 px-3 py-2.5 text-sm font-medium transition-all duration-200 rounded-lg',
                 isActive
@@ -90,7 +98,7 @@ function Sidebar() {
       </nav>
 
       {/* Collapse button - 内嵌底部式 */}
-      <div className="border-t border-slate-200">
+      <div className="border-t border-slate-200 hidden md:block">
         <button
           onClick={toggleSidebar}
           className={clsx(

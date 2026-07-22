@@ -75,13 +75,52 @@ export const useReportStore = create<ReportState>((set, get) => ({
   },
 
   fetchReportDetail: async (reportId: number) => {
-    set({ detailLoading: true, detailError: null });
+    set({ detailLoading: true, detailError: null, activeChapter: null });
     try {
       const report = await reportApi.getReportDetail(reportId);
+      
+      // 确保 chapters 数据格式正确，兼容多种后端返回格式
+      let chapters = report.chapters || [];
+      
+      // 兼容：chapters 可能嵌套在其他字段中
+      if (!chapters.length && (report as any).content?.chapters) {
+        chapters = (report as any).content.chapters;
+      }
+      if (!chapters.length && (report as any).report_content?.chapters) {
+        chapters = (report as any).report_content.chapters;
+      }
+      if (!chapters.length && Array.isArray((report as any).content)) {
+        chapters = (report as any).content;
+      }
+      
+      // 规范化章节数据：确保 chapter_no 是字符串，sections 存在
+      chapters = chapters.map((chapter: any, index: number) => ({
+        ...chapter,
+        chapter_no: String(chapter.chapter_no ?? chapter.chapterNo ?? chapter.number ?? index + 1),
+        chapter_title: chapter.chapter_title ?? chapter.title ?? `第${index + 1}章`,
+        sections: chapter.sections || chapter.sub_sections || [],
+      }));
+      
+      // 规范化 sections 数据
+      chapters = chapters.map((chapter: any) => ({
+        ...chapter,
+        sections: (chapter.sections || []).map((section: any, sIdx: number) => ({
+          ...section,
+          section_title: section.section_title || section.title || '',
+          paragraphs: section.paragraphs || section.content || [],
+        })),
+      }));
+      
+      const normalizedReport = {
+        ...report,
+        chapters,
+        chapter_count: report.chapter_count ?? chapters.length,
+      };
+      
       set({
-        currentReport: report,
+        currentReport: normalizedReport,
         detailLoading: false,
-        activeChapter: report.chapters?.[0]?.chapter_no || null,
+        activeChapter: chapters[0]?.chapter_no || null,
       });
     } catch (error: any) {
       console.error('获取报告详情失败:', error);

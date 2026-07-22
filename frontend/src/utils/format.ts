@@ -65,3 +65,52 @@ export function formatRelativeTime(dateStr: string | null | undefined): string {
   if (days < 7) return `${days}天前`;
   return formatDate(dateStr, 'YYYY-MM-DD');
 }
+
+// 处理文本转义字符
+export function unescapeText(text: string): string {
+  if (!text) return '';
+  let result = text
+    .replace(/&quot;/g, '"')
+    .replace(/&#34;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>');
+  let output = '';
+  let i = 0;
+  while (i < result.length) {
+    if (result[i] === '\\' && i + 1 < result.length) {
+      const nextChar = result[i + 1];
+      switch (nextChar) {
+        case '"':
+          output += '"';
+          i += 2;
+          break;
+        case "'":
+          output += "'";
+          i += 2;
+          break;
+        case 'n':
+          output += '\n';
+          i += 2;
+          break;
+        case 't':
+          output += '\t';
+          i += 2;
+          break;
+        case '\\':
+          output += '\\';
+          i += 2;
+          break;
+        default:
+          output += result[i];
+          i += 1;
+      }
+    } else {
+      output += result[i];
+      i += 1;
+    }
+  }
+  return output;
+}

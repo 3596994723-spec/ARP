@@ -1,5 +1,6 @@
 import json
 from datetime import datetime, timedelta
+import bcrypt
 from app.database import Base, engine, SessionLocal
 from app.models import (
     User, UploadTask, UploadFile, Statement, FinancialItem,
@@ -7,6 +8,10 @@ from app.models import (
     Conversation, ChatMessage, RiskReport, RiskCategory, RiskItem
 )
 from app.config import settings
+
+def get_password_hash(password: str) -> str:
+    salt = bcrypt.gensalt()
+    return bcrypt.hashpw(password.encode('utf-8'), salt).decode('utf-8')
 
 
 def _migrate_user_columns():
@@ -55,7 +60,7 @@ def init_db():
         demo_user = User(
             username="demo",
             email="d***@example.com",
-            password_hash="d3ad9315b7be5dd53b31a273b3b3aba5defe700808305aa16a3062b76658a791",
+            password_hash=get_password_hash("123456"),
             nickname="演示用户",
             company="演示公司",
             role="user",

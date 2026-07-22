@@ -1,13 +1,14 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from app.database import get_db
-from app.models import UploadTask, Statement
+from app.models import UploadTask, Statement, User
 from app.utils.response import success_response
+from app.routers.auth import get_current_user
 
 router = APIRouter(prefix="/parse", tags=["解析"])
 
 @router.get("/tasks/{task_id}/status")
-async def get_parse_status(task_id: int, db: Session = Depends(get_db)):
+async def get_parse_status(task_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
@@ -21,7 +22,7 @@ async def get_parse_status(task_id: int, db: Session = Depends(get_db)):
     })
 
 @router.get("/tasks/{task_id}/statements")
-async def get_statements(task_id: int, db: Session = Depends(get_db)):
+async def get_statements(task_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     statements = db.query(Statement).filter(
         Statement.task_id == task_id,
         Statement.is_deleted == False
@@ -86,6 +87,7 @@ async def get_statements(task_id: int, db: Session = Depends(get_db)):
 async def get_financial_items(
     task_id: int,
     statement_type: str = None,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     from app.models import FinancialItem

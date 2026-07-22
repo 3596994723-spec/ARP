@@ -9,20 +9,56 @@ const request: AxiosInstance = axios.create({
   },
 });
 
+const getTokenFromStorage = (): string | null => {
+  try {
+    const authStorage = localStorage.getItem('sbt-auth-storage');
+    if (authStorage) {
+      const parsed = JSON.parse(authStorage);
+      return parsed.state?.token || null;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+};
+
+export const setAuthToken = (token: string | null) => {
+  if (token) {
+    request.defaults.headers.common['Authorization'] = `Bearer ${token}`;
+  } else {
+    delete request.defaults.headers.common['Authorization'];
+  }
+};
+
+const initializedToken = getTokenFromStorage();
+if (initializedToken) {
+  setAuthToken(initializedToken);
+}
+
+const getToken = (): string | null => {
+  const headerToken = request.defaults.headers.common['Authorization'] as string | undefined;
+  if (headerToken && headerToken.startsWith('Bearer ')) {
+    return headerToken.substring(7);
+  }
+  return getTokenFromStorage();
+};
+
+const clearAuth = () => {
+  setAuthToken(null);
+  try {
+    localStorage.removeItem('sbt-auth-storage');
+  } catch {
+    // ignore
+  }
+};
+
 request.interceptors.request.use(
   (config) => {
     const requestId = `req_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
     config.headers['X-Request-ID'] = requestId;
-    const token = localStorage.getItem('sbt-auth-storage');
+    const token = getToken();
     if (token) {
-      try {
-        const parsed = JSON.parse(token);
-        if (parsed.state?.token) {
-          config.headers['Authorization'] = `Bearer ${parsed.state.token}`;
-        }
-      } catch (e) {
-        // ignore
-      }
+      config.headers['Authorization'] = `Bearer ${token}`;
     }
     return config;
   },
@@ -40,10 +76,14 @@ request.interceptors.response.use(
     return res.data;
   },
   (error) => {
-    if (error.response?.status === 401) {
-      localStorage.removeItem('sbt-auth-storage');
-      if (window.location.pathname !== '/login') {
-        window.location.href = '/login';
+    const isAuthRequest = error.config?.url?.includes('/auth/login') || error.config?.url?.includes('/auth/register');
+    if (error.response?.status === 401 && !isAuthRequest) {
+      const token = getToken();
+      if (token) {
+        clearAuth();
+        if (window.location.pathname !== '/login') {
+          window.location.href = '/login';
+        }
       }
     }
     return Promise.reject(error);

@@ -17,7 +17,8 @@ export interface User {
 
 // 登录请求
 export interface LoginRequest {
-  email: string;
+  email?: string;
+  username?: string;
   password: string;
 }
 
@@ -32,8 +33,8 @@ export interface RegisterRequest {
 // 认证响应（登录/注册成功返回）
 export interface AuthResponse {
   user: User;
-  token: string;
-  expires_at: string;
+  access_token: string;
+  token_type: string;
 }
 
 // 更新个人资料请求

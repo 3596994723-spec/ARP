@@ -2,7 +2,7 @@ import time
 import uuid
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, JSONResponse
 from app.config import settings
 from app.init_db import init_db
 from app.routers import (
@@ -18,8 +18,8 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept", "X-Request-ID"],
 )
 
 @app.middleware("http")
@@ -50,10 +50,17 @@ async def startup_event():
 async def root():
     return RedirectResponse(url="/docs")
 
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    return error_response(
-        code=500,
-        message=str(exc) or "Internal Server Error",
-        data=None
+    return JSONResponse(
+        status_code=500,
+        content=error_response(
+            code=500,
+            message=str(exc) or "Internal Server Error",
+            data=None
+        )
     )

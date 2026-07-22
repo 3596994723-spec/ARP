@@ -63,3 +63,62 @@ export const primaryChartColors = [
   '#ec4899', // pink
   '#f97316', // orange
 ];
+
+// 默认主题颜色配置
+const defaultExportedColors = {
+  primary: '#0ea5e9',
+  secondary: '#06b6d4',
+  success: '#10b981',
+  warning: '#f59e0b',
+  danger: '#ef4444',
+  info: '#3b82f6',
+  background: '#ffffff',
+  surface: '#f8fafc',
+  text: '#0f172a',
+  textSecondary: '#64748b',
+  border: '#e2e8f0',
+};
+
+export interface ThemeColors {
+  primary?: string;
+  secondary?: string;
+  success?: string;
+  warning?: string;
+  danger?: string;
+  info?: string;
+  background?: string;
+  surface?: string;
+  text?: string;
+  textSecondary?: string;
+  border?: string;
+  [key: string]: string | undefined;
+}
+
+export interface ThemeConfig {
+  exportedColors?: ThemeColors;
+  [key: string]: any;
+}
+
+export function getThemeColors(themeConfig?: ThemeConfig | null): ThemeColors {
+  // 更完善的空值保护：检查 null、undefined、非对象类型、以及数组（typeof array 也是 'object'）
+  if (themeConfig == null || typeof themeConfig !== 'object' || Array.isArray(themeConfig)) {
+    return { ...defaultExportedColors };
+  }
+
+  try {
+    const { exportedColors } = themeConfig;
+    
+    // 同样对 exportedColors 做完善的空值保护
+    if (exportedColors == null || typeof exportedColors !== 'object' || Array.isArray(exportedColors)) {
+      return { ...defaultExportedColors };
+    }
+
+    return {
+      ...defaultExportedColors,
+      ...exportedColors,
+    };
+  } catch (error) {
+    console.warn('[getThemeColors] 解析主题配置出错:', error);
+    return { ...defaultExportedColors };
+  }
+}

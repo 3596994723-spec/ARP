@@ -23,7 +23,7 @@ function Header({ title, subtitle, actions, showMenuButton = true, onBack }: Hea
             {showMenuButton && (
               <button
                 onClick={openMobileSidebar}
-                className="p-2 -ml-2 rounded-lg text-slate-500 hover:text-slate-700 hover:bg-slate-100 transition-colors md:hidden flex-shrink-0"
+                className="p-2 -ml-2 rounded-lg text-slate-500 hover:text-slate-700 hover:bg-slate-100 transition-colors md:hidden flex-shrink-0 min-w-11 min-h-11 flex items-center justify-center"
               >
                 <Menu className="w-5 h-5" />
               </button>
@@ -31,14 +31,14 @@ function Header({ title, subtitle, actions, showMenuButton = true, onBack }: Hea
             {onBack && (
               <button
                 onClick={onBack}
-                className="p-2 -ml-2 rounded-lg text-slate-500 hover:text-slate-700 hover:bg-slate-100 transition-colors flex-shrink-0"
+                className="p-2 -ml-2 rounded-lg text-slate-500 hover:text-slate-700 hover:bg-slate-100 transition-colors flex-shrink-0 min-w-11 min-h-11 flex items-center justify-center"
                 title="返回"
               >
                 <ArrowLeft className="w-5 h-5" />
               </button>
             )}
             <div className="space-y-0.5 min-w-0">
-              {title && <h1 className="text-lg md:text-xl font-semibold text-slate-900 truncate">{title}</h1>}
+              {title && <h1 className="text-base md:text-xl font-semibold text-slate-900 truncate">{title}</h1>}
               {subtitle ? (
                 <p className="text-xs text-slate-500 truncate">{subtitle}</p>
               ) : (
@@ -48,7 +48,7 @@ function Header({ title, subtitle, actions, showMenuButton = true, onBack }: Hea
               )}
             </div>
           </div>
-          <div className="flex items-center gap-2 md:gap-3 flex-shrink-0">
+          <div className="flex items-center gap-1 md:gap-3 flex-shrink-0">
             {actions}
           </div>
         </div>

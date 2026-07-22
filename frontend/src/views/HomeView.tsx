@@ -5,6 +5,7 @@ import UploadPanel from '@/components/upload/UploadPanel';
 import AgentProgressPanel from '@/components/upload/AgentProgressPanel';
 import { useUploadStore } from '@/stores/useUploadStore';
 import { useReportStore } from '@/stores/useReportStore';
+import { useAuthStore } from '@/stores/useAuthStore';
 import Card from '@/components/common/Card';
 import Button from '@/components/common/Button';
 import Header from '@/components/layout/Header';
@@ -47,11 +48,14 @@ function HomeView() {
   const navigate = useNavigate();
   const { showProgress, taskStatus, currentTaskId, initDemoTask } = useUploadStore();
   const { fetchReportList } = useReportStore();
+  const { isAuthenticated } = useAuthStore();
 
   useEffect(() => {
-    initDemoTask();
-    fetchReportList();
-  }, [initDemoTask, fetchReportList]);
+    if (isAuthenticated) {
+      initDemoTask();
+      fetchReportList();
+    }
+  }, [isAuthenticated, initDemoTask, fetchReportList]);
 
   return (
     <div className="min-h-full">
@@ -60,7 +64,7 @@ function HomeView() {
         actions={
           <button
             onClick={() => navigate('/chat')}
-            className="flex items-center gap-2 px-4 py-2 bg-primary-500 text-white rounded-lg hover:bg-primary-600 transition-colors text-sm font-medium"
+            className="flex items-center gap-2 px-4 py-2.5 bg-primary-500 text-white rounded-lg hover:bg-primary-600 transition-colors text-sm font-medium min-h-11"
           >
             <MessageSquare className="w-4 h-4" />
             智能对话

@@ -5,7 +5,11 @@ import { formatRelativeTime } from '@/utils/format';
 import clsx from 'clsx';
 import { useState } from 'react';
 
-function ChatSidebar() {
+interface ChatSidebarProps {
+  alwaysShow?: boolean;
+}
+
+function ChatSidebar({ alwaysShow = false }: ChatSidebarProps) {
   const { conversations, activeConversationId, createConversation, selectConversation, deleteConversation } = useChatStore();
   const { chatSidebarCollapsed } = useUIStore();
   const [searchQuery, setSearchQuery] = useState('');
@@ -18,6 +22,7 @@ function ChatSidebar() {
     <div
       className={clsx(
         'bg-white border-r border-slate-200 flex flex-col h-full transition-all duration-300 ease-in-out flex-shrink-0',
+        alwaysShow ? 'flex' : 'hidden md:flex',
         chatSidebarCollapsed ? 'w-16' : 'w-72'
       )}
     >

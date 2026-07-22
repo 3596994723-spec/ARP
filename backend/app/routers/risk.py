@@ -2,8 +2,9 @@ import json
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from app.database import get_db
-from app.models import RiskReport, RiskCategory, RiskItem, Report as ReportModel, UploadTask
+from app.models import RiskReport, RiskCategory, RiskItem, Report as ReportModel, UploadTask, User
 from app.utils.response import success_response
+from app.routers.auth import get_current_user
 
 router = APIRouter(prefix="/risk", tags=["风险报告"])
 
@@ -214,6 +215,7 @@ def get_risk_list_data(reports):
 async def list_risk_reports(
     page: int = 1,
     page_size: int = 20,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     query = db.query(RiskReport).filter(RiskReport.is_deleted == False)
@@ -246,7 +248,7 @@ async def list_risk_reports(
 
 
 @router.get("/{report_id}/overview")
-async def get_risk_overview(report_id: int, db: Session = Depends(get_db)):
+async def get_risk_overview(report_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     report = resolve_risk_report(db, report_id)
     
     if not report:
@@ -305,7 +307,7 @@ async def get_risk_overview(report_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/{report_id}")
-async def get_risk_report(report_id: int, db: Session = Depends(get_db)):
+async def get_risk_report(report_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     report = resolve_risk_report(db, report_id)
     
     if not report:

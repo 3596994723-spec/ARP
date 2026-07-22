@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "shenbaotong_mcp": {
+      "command": "d:/Codeproject/AuditReportPass/mcp-server/venv/Scripts/python.exe",
+      "args": [
+        "d:/Codeproject/AuditReportPass/mcp-server/server.py"
+      ],
+      "env": {
+        "DATABASE_PATH": "d:/Codeproject/AuditReportPass/backend/data/shenbaotong.db"
+      }
+    }
+  }
+}

@@ -2,8 +2,9 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from app.database import get_db
-from app.models import ConflictItem, UploadTask
+from app.models import ConflictItem, UploadTask, User
 from app.utils.response import success_response
+from app.routers.auth import get_current_user
 
 router = APIRouter(prefix="/conflict", tags=["冲突检测"])
 
@@ -15,6 +16,7 @@ async def get_conflicts(
     status: str = None,
     page: int = 1,
     page_size: int = 50,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
@@ -105,7 +107,7 @@ async def get_conflicts(
     })
 
 @router.post("/tasks/{task_id}/conflicts/{conflict_id}/resolve")
-async def resolve_conflict(task_id: int, conflict_id: int, resolution_note: str = "", db: Session = Depends(get_db)):
+async def resolve_conflict(task_id: int, conflict_id: int, resolution_note: str = "", current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return success_response({
         "conflict_id": conflict_id,
         "status": "resolved",

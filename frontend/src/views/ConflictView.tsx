@@ -118,27 +118,31 @@ function ConflictView() {
         {/* 筛选栏 */}
         <Card className="p-4 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <Tabs
-              tabs={severityTabs}
-              activeKey={severityFilter}
-              onChange={setSeverityFilter}
-              variant="pills"
-              size="sm"
-            />
+            <div className="overflow-x-auto -mx-1 px-1 sm:overflow-visible sm:mx-0 sm:px-0">
+              <Tabs
+                tabs={severityTabs}
+                activeKey={severityFilter}
+                onChange={setSeverityFilter}
+                variant="pills"
+                size="sm"
+              />
+            </div>
             <SearchInput
               value={searchKeyword}
               onChange={setSearchKeyword}
               placeholder="搜索冲突项..."
-              className="w-64"
+              className="w-full sm:w-64"
             />
           </div>
-          <Tabs
-            tabs={typeTabs}
-            activeKey={typeFilter}
-            onChange={setTypeFilter}
-            variant="underline"
-            size="sm"
-          />
+          <div className="overflow-x-auto -mx-1 px-1">
+            <Tabs
+              tabs={typeTabs}
+              activeKey={typeFilter}
+              onChange={setTypeFilter}
+              variant="underline"
+              size="sm"
+            />
+          </div>
         </Card>
 
         {/* 冲突列表 */}

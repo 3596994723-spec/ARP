@@ -26,8 +26,8 @@ function RiskDataTable({
   const hasUnit = rows.some((r) => r.unit !== undefined);
 
   return (
-    <div className={clsx('overflow-hidden rounded-lg border border-slate-200', className)}>
-      <table className="w-full text-sm">
+    <div className={clsx('overflow-x-auto rounded-lg border border-slate-200', className)}>
+      <table className="w-full text-sm min-w-[600px]">
         <thead>
           <tr className="bg-gradient-to-r from-emerald-50 to-teal-50">
             <th className="px-4 md:px-5 py-2.5 md:py-3 text-left font-medium text-emerald-700 w-1/3 border-b border-emerald-100">

@@ -9,6 +9,7 @@ interface UIState {
   modals: Record<string, boolean>;
   
   toggleSidebar: () => void;
+  setSidebarCollapsed: (collapsed: boolean) => void;
   toggleChatSidebar: () => void;
   setChatSidebarCollapsed: (collapsed: boolean) => void;
   openMobileSidebar: () => void;
@@ -31,6 +32,10 @@ export const useUIStore = create<UIState>()(
       
       toggleSidebar: () => {
         set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed }));
+      },
+      
+      setSidebarCollapsed: (collapsed) => {
+        set({ sidebarCollapsed: collapsed });
       },
       
       toggleChatSidebar: () => {

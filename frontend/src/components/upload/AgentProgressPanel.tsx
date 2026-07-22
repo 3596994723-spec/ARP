@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { CheckCircle2, Circle, Loader2, Sparkles, FileText, BarChart3, FileCheck, Zap, ArrowRight } from 'lucide-react';
+import { CheckCircle2, Circle, Loader2, Sparkles, FileText, BarChart3, FileCheck, Zap, ArrowRight, Check } from 'lucide-react';
 import { useUploadStore } from '@/stores/useUploadStore';
 import clsx from 'clsx';
 import Progress from '@/components/common/Progress';
+import Button from '@/components/common/Button';
 
 const stageConfig = [
   { key: 'parse', label: '报表解析', icon: FileText, description: '识别并解析财务报表数据' },
@@ -123,25 +124,35 @@ function AgentProgressPanel() {
         {/* 完成状态引导按钮 */}
         {isCompleted && (
           <div className="mt-6 pt-5 border-t border-slate-100">
-            <p className="text-center text-sm text-slate-600 mb-4">
-              🎉 分析已完成，您可以查看详细报告和指标分析
+            <div className="flex items-center justify-center gap-2 mb-4">
+              <div className="w-8 h-8 rounded-full bg-emerald-100 flex items-center justify-center">
+                <Check className="w-5 h-5 text-emerald-600" />
+              </div>
+              <p className="text-sm font-medium text-slate-700">
+                🎉 分析已完成！
+              </p>
+            </div>
+            <p className="text-center text-sm text-slate-500 mb-4">
+              您可以查看详细报告或浏览指标看板
             </p>
             <div className="flex flex-col sm:flex-row gap-3 justify-center">
-              <button
-                onClick={() => navigate('/reports/4001')}
-                className="flex items-center justify-center gap-2 px-5 py-2.5 bg-gradient-to-r from-primary-500 to-accent-500 text-white rounded-lg font-medium hover:shadow-lg hover:shadow-primary-500/25 transition-all text-sm"
+              <Button
+                variant="primary"
+                onClick={() => navigate('/reports')}
+                leftIcon={<FileText className="w-4 h-4" />}
+                rightIcon={<ArrowRight className="w-4 h-4" />}
+                className="w-full sm:w-auto"
               >
-                <FileText className="w-4 h-4" />
                 查看报告
-                <ArrowRight className="w-4 h-4" />
-              </button>
-              <button
+              </Button>
+              <Button
+                variant="secondary"
                 onClick={() => navigate('/dashboard')}
-                className="flex items-center justify-center gap-2 px-5 py-2.5 bg-white border border-slate-200 text-slate-700 rounded-lg font-medium hover:border-slate-300 hover:shadow-sm transition-all text-sm"
+                leftIcon={<BarChart3 className="w-4 h-4" />}
+                className="w-full sm:w-auto"
               >
-                <BarChart3 className="w-4 h-4" />
                 查看指标看板
-              </button>
+              </Button>
             </div>
           </div>
         )}

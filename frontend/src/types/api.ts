@@ -27,4 +27,4 @@ export type EvaluationLevel = 'excellent' | 'good' | 'normal' | 'warning' | 'dan
 export type TaskStatus = 'pending' | 'uploading' | 'parsing' | 'analyzing' | 'generating' | 'completed' | 'error' | 'draft' | 'generated' | 'failed';
 
 // 处理阶段
-export type ProcessStage = 'parse' | 'analyze' | 'report' | 'complete';
+export type ProcessStage = 'parse' | 'metrics' | 'generate' | 'verify' | 'analyze' | 'report' | 'complete';

@@ -5,10 +5,11 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, UploadFile, File, HTTPException
 from sqlalchemy.orm import Session
 from app.database import get_db
-from app.models import UploadTask, UploadFile as UploadFileModel
+from app.models import UploadTask, UploadFile as UploadFileModel, User
 from app.config import settings
 from app.utils.response import success_response
 from app.utils.helpers import generate_uuid, generate_task_no
+from app.routers.auth import get_current_user
 
 router = APIRouter(prefix="/upload", tags=["上传任务"])
 
@@ -95,6 +96,7 @@ async def create_task(
     report_period: str = "2025年度",
     company_name: str = "",
     industry_type: str = "",
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     task_no = f"SBT{datetime.now().strftime('%Y%m%d%H%M%S')}"
@@ -124,6 +126,7 @@ async def upload_file(
     task_id: int,
     file: UploadFile = File(...),
     statement_type_hint: str = None,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
@@ -173,7 +176,7 @@ async def upload_file(
     })
 
 @router.get("/tasks/{task_id}/files")
-async def get_task_files(task_id: int, db: Session = Depends(get_db)):
+async def get_task_files(task_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     files = db.query(UploadFileModel).filter(
         UploadFileModel.task_id == task_id,
         UploadFileModel.is_deleted == False
@@ -196,7 +199,7 @@ async def get_task_files(task_id: int, db: Session = Depends(get_db)):
     })
 
 @router.delete("/files/{file_id}")
-async def delete_file(file_id: int, db: Session = Depends(get_db)):
+async def delete_file(file_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     f = db.query(UploadFileModel).filter(UploadFileModel.id == file_id).first()
     if not f:
         raise HTTPException(status_code=404, detail="文件不存在")
@@ -207,7 +210,7 @@ async def delete_file(file_id: int, db: Session = Depends(get_db)):
     return success_response({"file_id": file_id, "deleted": True})
 
 @router.post("/tasks/{task_id}/process")
-async def process_task(task_id: int, db: Session = Depends(get_db)):
+async def process_task(task_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
@@ -229,6 +232,7 @@ async def process_task(task_id: int, db: Session = Depends(get_db)):
 async def list_tasks(
     page: int = 1,
     page_size: int = 20,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     query = db.query(UploadTask).filter(UploadTask.is_deleted == False)
@@ -254,7 +258,7 @@ async def list_tasks(
     })
 
 @router.get("/tasks/{task_id}")
-async def get_task(task_id: int, db: Session = Depends(get_db)):
+async def get_task(task_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")

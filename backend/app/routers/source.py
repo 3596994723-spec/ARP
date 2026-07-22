@@ -4,14 +4,15 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from sse_starlette.sse import EventSourceResponse
 from app.database import get_db
-from app.models import UploadTask
+from app.models import UploadTask, User
 from app.utils.response import success_response
 from app.routers.upload import processing_tasks
+from app.routers.auth import get_current_user
 
 router = APIRouter(prefix="/source", tags=["数据源/SSE"])
 
 @router.get("/tasks/{task_id}/progress")
-async def get_task_progress(task_id: int, db: Session = Depends(get_db)):
+async def get_task_progress(task_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")

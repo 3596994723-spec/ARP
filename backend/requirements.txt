@@ -7,3 +7,5 @@ mcp
 pydantic
 python-dotenv
 sse-starlette
+python-jose[cryptography]
+passlib[bcrypt]

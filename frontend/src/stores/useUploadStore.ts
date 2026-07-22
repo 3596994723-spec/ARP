@@ -135,8 +135,11 @@ export const useUploadStore = create<UploadState>((set, get) => ({
     try {
       await uploadApi.startProcess(taskId);
 
+      let completed = false;
+
       const { close } = createEventSource(taskId, {
         onProgress: (event) => {
+          if (completed) return;
           set({
             currentStage: event.stage,
             stageProgress: event.progress_percent,
@@ -144,20 +147,25 @@ export const useUploadStore = create<UploadState>((set, get) => ({
           });
         },
         onStageChange: (event) => {
+          if (completed) return;
           set({
             currentStage: event.new_stage,
-            progressMessage: event.new_stage_name,
+            progressMessage: event.new_stage_name || event.message || '',
           });
         },
         onComplete: (event) => {
+          if (completed) return;
+          completed = true;
           set({
             taskStatus: 'completed',
-            currentStage: 'complete',
+            currentStage: 'verify',
             stageProgress: 100,
             progressMessage: '处理完成',
+            showProgress: true,
           });
         },
         onError: (error) => {
+          if (completed) return;
           console.error('SSE error:', error);
           set({
             taskStatus: 'error',

@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { Outlet } from 'react-router-dom';
 import Sidebar from './Sidebar';
 import clsx from 'clsx';
@@ -5,12 +6,24 @@ import { X } from 'lucide-react';
 import { useUIStore } from '@/stores/useUIStore';
 
 function AppLayout() {
-  const { mobileSidebarOpen, closeMobileSidebar } = useUIStore();
+  const { mobileSidebarOpen, closeMobileSidebar, sidebarCollapsed, setSidebarCollapsed } = useUIStore();
+
+  useEffect(() => {
+    const handleResize = () => {
+      if (window.innerWidth < 768 && !sidebarCollapsed) {
+        setSidebarCollapsed(true);
+      }
+    };
+
+    handleResize();
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [sidebarCollapsed, setSidebarCollapsed]);
 
   return (
-    <div className="flex h-screen w-full bg-slate-50 overflow-hidden">
+    <div className="flex h-screen w-full bg-slate-50 overflow-hidden overflow-x-hidden">
       {/* 桌面端侧边栏 */}
-      <div className="hidden md:block h-full">
+      <div className="hidden md:block h-full flex-shrink-0">
         <Sidebar />
       </div>
 
@@ -25,14 +38,14 @@ function AppLayout() {
         />
         <div
           className={clsx(
-            'fixed top-0 left-0 z-50 h-full bg-white shadow-2xl transition-transform duration-300 ease-out md:hidden',
+            'fixed top-0 left-0 z-50 h-full w-72 max-w-[85vw] bg-white shadow-2xl transition-transform duration-300 ease-out md:hidden',
             mobileSidebarOpen ? 'translate-x-0' : '-translate-x-full'
           )}
         >
-          <div className="relative">
+          <div className="relative h-full">
             <button
               onClick={closeMobileSidebar}
-              className="absolute top-4 right-4 z-10 p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors"
+              className="absolute top-4 right-4 z-10 p-2 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors min-w-11 min-h-11 flex items-center justify-center"
             >
               <X className="w-5 h-5" />
             </button>
@@ -42,7 +55,7 @@ function AppLayout() {
       </>
 
       {/* 主内容区 */}
-      <main className="flex-1 overflow-y-auto">
+      <main className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 w-full">
         <Outlet />
       </main>
     </div>

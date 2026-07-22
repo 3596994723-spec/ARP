@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { User, UpdateProfileRequest } from '@/types';
 import * as authApi from '@/api/auth';
+import { setAuthToken } from '@/api/index';
 
 interface AuthState {
   user: User | null;
@@ -10,7 +11,7 @@ interface AuthState {
   loading: boolean;
   error: string | null;
 
-  login: (email: string, password: string) => Promise<boolean>;
+  login: (params: { email?: string; username?: string; password: string }) => Promise<boolean>;
   register: (data: RegisterData) => Promise<boolean>;
   logout: () => void;
   clearError: () => void;
@@ -36,13 +37,14 @@ export const useAuthStore = create<AuthState>()(
       loading: false,
       error: null,
 
-      login: async (email: string, password: string) => {
+      login: async (params: { email?: string; username?: string; password: string }) => {
         set({ loading: true, error: null });
         try {
-          const result = await authApi.login({ email, password });
+          const result = await authApi.login(params);
+          setAuthToken(result.access_token);
           set({
             user: result.user as unknown as User,
-            token: result.token,
+            token: result.access_token,
             isAuthenticated: true,
             loading: false,
           });
@@ -77,9 +79,10 @@ export const useAuthStore = create<AuthState>()(
             password: data.password,
             company: data.company,
           });
+          setAuthToken(result.access_token);
           set({
             user: result.user as unknown as User,
-            token: result.token,
+            token: result.access_token,
             isAuthenticated: true,
             loading: false,
           });
@@ -95,6 +98,7 @@ export const useAuthStore = create<AuthState>()(
       },
 
       logout: () => {
+        setAuthToken(null);
         set({
           user: null,
           token: null,

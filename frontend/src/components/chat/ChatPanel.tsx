@@ -7,7 +7,11 @@ import MessageBubble from './MessageBubble';
 import ChatInput from './ChatInput';
 import TypingIndicator from './TypingIndicator';
 
-function ChatPanel() {
+interface ChatPanelProps {
+  onOpenMobileSidebar?: () => void;
+}
+
+function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
   const { messages, isLoading, sendMessage, activeConversationId, conversations } = useChatStore();
   const { chatSidebarCollapsed, toggleChatSidebar } = useUIStore();
   const [inputValue, setInputValue] = useState('');
@@ -46,11 +50,12 @@ function ChatPanel() {
         title={activeConversation?.title}
         sidebarCollapsed={chatSidebarCollapsed}
         onToggleSidebar={toggleChatSidebar}
+        onOpenMobileSidebar={onOpenMobileSidebar}
       />
 
       {/* Messages area */}
       <div className="flex-1 overflow-y-auto">
-        <div className="max-w-3xl mx-auto py-8 px-6 space-y-5">
+        <div className="max-w-3xl mx-auto py-4 md:py-8 px-4 md:px-6 space-y-5">
           {messages.length === 0 ? (
             <WelcomeScreen onQuestionClick={handleQuestionClick} />
           ) : (

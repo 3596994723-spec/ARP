@@ -12,10 +12,23 @@
   }
 
   body {
-    @apply bg-slate-50 text-slate-900 font-sans antialiased;
+    @apply bg-slate-50 text-slate-900 font-sans antialiased overflow-x-hidden;
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
   }
 
+  /* 移动端优化：防止横向滚动 */
+  #root {
+    @apply min-h-screen overflow-x-hidden;
+  }
+
+  /* 移动端触摸优化 */
+  @media (max-width: 768px) {
+    button, a {
+      -webkit-tap-highlight-color: transparent;
+    }
+  }
+
+  /* 滚动条样式 */
   ::-webkit-scrollbar {
     width: 8px;
     height: 8px;
@@ -31,6 +44,14 @@
 
   ::-webkit-scrollbar-thumb:hover {
     @apply bg-slate-400;
+  }
+
+  /* 移动端滚动条更细 */
+  @media (max-width: 768px) {
+    ::-webkit-scrollbar {
+      width: 4px;
+      height: 4px;
+    }
   }
 }
 

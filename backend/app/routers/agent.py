@@ -5,14 +5,16 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from sse_starlette.sse import EventSourceResponse
 from app.database import get_db
+from app.models import User
 from app.utils.response import success_response
+from app.routers.auth import get_current_user
 
 router = APIRouter(prefix="/agent", tags=["Agent"])
 
 agent_tasks = {}
 
 @router.post("/tasks")
-async def submit_agent_task(task_type: str = "analysis", db: Session = Depends(get_db)):
+async def submit_agent_task(task_type: str = "analysis", current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     task_id = len(agent_tasks) + 1000
     agent_tasks[task_id] = {
         "task_id": task_id,
@@ -30,7 +32,7 @@ async def submit_agent_task(task_type: str = "analysis", db: Session = Depends(g
     })
 
 @router.get("/tasks/{task_id}/progress")
-async def get_agent_progress(task_id: int):
+async def get_agent_progress(task_id: int, current_user: User = Depends(get_current_user)):
     async def event_generator():
         stages = [
             ("thinking", 10, "正在理解任务需求..."),
@@ -64,7 +66,7 @@ async def get_agent_progress(task_id: int):
     return EventSourceResponse(event_generator())
 
 @router.get("/tasks/{task_id}/result")
-async def get_agent_result(task_id: int):
+async def get_agent_result(task_id: int, current_user: User = Depends(get_current_user)):
     return success_response({
         "task_id": task_id,
         "status": "completed",

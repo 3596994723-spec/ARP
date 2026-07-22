@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Download, Share2, BookOpen, ChevronRight, FileText, BarChart3, AlertTriangle, Sparkles, X, Menu } from 'lucide-react';
+import { ArrowLeft, Download, Share2, BookOpen, ChevronRight, FileText, BarChart3, AlertTriangle, Sparkles, X, Menu, List } from 'lucide-react';
 import { useReportStore } from '@/stores/useReportStore';
 import CitationDrawer from '@/components/report/CitationDrawer';
 import Badge from '@/components/common/Badge';
 import Skeleton from '@/components/common/Skeleton';
+import Button from '@/components/common/Button';
+import { unescapeText } from '@/utils/format';
 import clsx from 'clsx';
 
 function ReportDetailView() {
@@ -12,6 +14,9 @@ function ReportDetailView() {
   const navigate = useNavigate();
   const { currentReport, detailLoading, fetchReportDetail, activeChapter, setActiveChapter, openCitationDetail } = useReportStore();
   const [tocDrawerOpen, setTocDrawerOpen] = useState(false);
+  const mainRef = useRef<HTMLElement>(null);
+  const chapterRefs = useRef<Record<string, HTMLElement | null>>({});
+  const isScrollingRef = useRef(false);
 
   useEffect(() => {
     if (reportId) {
@@ -25,24 +30,74 @@ function ReportDetailView() {
     }
   }, [currentReport, activeChapter, setActiveChapter]);
 
-  const activeChapterData = currentReport?.chapters?.find(
-    (c) => c.chapter_no === activeChapter
-  );
-
-  const handleChapterClick = (chapterNo: string) => {
+  const handleChapterClick = useCallback((chapterNo: string) => {
     setActiveChapter(chapterNo);
     setTocDrawerOpen(false);
-  };
+    isScrollingRef.current = true;
+    const element = chapterRefs.current[chapterNo];
+    if (element && mainRef.current) {
+      const mainContainer = mainRef.current;
+      const elementTop = element.offsetTop;
+      mainContainer.scrollTo({
+        top: elementTop - 20,
+        behavior: 'smooth'
+      });
+      setTimeout(() => {
+        isScrollingRef.current = false;
+      }, 500);
+    } else {
+      isScrollingRef.current = false;
+    }
+  }, [setActiveChapter]);
+
+  useEffect(() => {
+    const mainContainer = mainRef.current;
+    if (!mainContainer || !currentReport?.chapters?.length) return;
+
+    const handleScroll = () => {
+      if (isScrollingRef.current) return;
+      
+      const chapters = currentReport.chapters;
+      const containerRect = mainContainer.getBoundingClientRect();
+      
+      let currentVisible = chapters[0]?.chapter_no;
+      
+      // 从后往前找第一个顶部在视口范围内的章节
+      for (let i = chapters.length - 1; i >= 0; i--) {
+        const chapter = chapters[i];
+        const element = chapterRefs.current[chapter.chapter_no];
+        if (element) {
+          const rect = element.getBoundingClientRect();
+          // 章节顶部相对于容器顶部的位置 <= 150px 时认为该章节可见
+          if (rect.top - containerRect.top <= 150) {
+            currentVisible = chapter.chapter_no;
+            break;
+          }
+        }
+      }
+      
+      if (currentVisible && currentVisible !== activeChapter) {
+        setActiveChapter(currentVisible);
+      }
+    };
+
+    mainContainer.addEventListener('scroll', handleScroll, { passive: true });
+    // 初始触发一次
+    handleScroll();
+    return () => mainContainer.removeEventListener('scroll', handleScroll);
+  }, [currentReport, activeChapter, setActiveChapter]);
 
   const renderContentWithCitations = (text: string) => {
-    if (!currentReport?.citations) return text;
+    if (!text) return null;
+    const processedText = unescapeText(text);
+    if (!currentReport?.citations) return processedText;
     
     const citationMap: Record<string, any> = {};
     currentReport.citations.forEach((c) => {
       citationMap[String(c.citation_no)] = c;
     });
 
-    const parts = text.split(/(\[\d+\])/g);
+    const parts = processedText.split(/(\[\d+\])/g);
     return parts.map((part, index) => {
       const match = part.match(/\[(\d+)\]/);
       if (match) {
@@ -63,6 +118,8 @@ function ReportDetailView() {
       return <span key={index}>{part}</span>;
     });
   };
+
+  const chapters = currentReport?.chapters || [];
 
   const TocContent = () => (
     <div className="h-full flex flex-col">
@@ -87,7 +144,7 @@ function ReportDetailView() {
           </div>
         ) : (
           <nav className="space-y-1">
-            {currentReport?.chapters?.map((chapter) => (
+            {chapters.map((chapter) => (
               <button
                 key={chapter.chapter_no}
                 onClick={() => handleChapterClick(chapter.chapter_no)}
@@ -101,7 +158,7 @@ function ReportDetailView() {
                 <span className="text-xs font-mono text-slate-400 w-6">
                   {chapter.chapter_no}
                 </span>
-                <span className="flex-1 truncate">{chapter.chapter_title}</span>
+                <span className="flex-1 truncate">{unescapeText(chapter.chapter_title)}</span>
                 <ChevronRight className={clsx(
                   'w-4 h-4 flex-shrink-0 transition-colors',
                   activeChapter === chapter.chapter_no ? 'text-primary-400' : 'text-slate-300'
@@ -120,7 +177,7 @@ function ReportDetailView() {
                   <FileText className="w-3.5 h-3.5" />
                   章节
                 </span>
-                <span className="font-medium text-slate-700">{currentReport.chapter_count}</span>
+                <span className="font-medium text-slate-700">{currentReport.chapter_count || chapters.length}</span>
               </div>
               <div className="flex items-center justify-between text-sm">
                 <span className="text-slate-500 flex items-center gap-1.5">
@@ -144,36 +201,49 @@ function ReportDetailView() {
   );
 
   return (
-    <div className="h-full flex flex-col">
-      {/* Header */}
-      <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
+    <div className="h-full flex flex-col overflow-hidden">
+      <header className="bg-white border-b border-slate-200 sticky top-0 z-30 flex-shrink-0">
         <div className="px-4 md:px-6 py-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 md:gap-4 min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 md:gap-4 min-w-0 flex-1">
               <button
                 onClick={() => navigate('/reports')}
-                className="p-2 -ml-2 rounded-lg text-slate-500 hover:text-slate-700 hover:bg-slate-100 transition-colors flex-shrink-0"
+                className="p-2 -ml-2 rounded-lg text-slate-500 hover:text-slate-700 hover:bg-slate-100 transition-colors flex-shrink-0 min-w-11 min-h-11 flex items-center justify-center"
+                title="返回报告列表"
               >
                 <ArrowLeft className="w-5 h-5" />
               </button>
               <button
                 onClick={() => setTocDrawerOpen(true)}
-                className="p-2 rounded-lg text-slate-500 hover:text-slate-700 hover:bg-slate-100 transition-colors md:hidden flex-shrink-0"
+                className="p-2 rounded-lg text-slate-500 hover:text-slate-700 hover:bg-slate-100 transition-colors md:hidden flex-shrink-0 min-w-11 min-h-11 flex items-center justify-center"
+                title="目录"
               >
-                <Menu className="w-5 h-5" />
+                <List className="w-5 h-5" />
               </button>
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <h1 className="text-lg md:text-xl font-semibold text-slate-900 truncate">
-                  {currentReport?.report_title || '加载中...'}
+                  {unescapeText(currentReport?.report_title || currentReport?.title || '加载中...')}
                 </h1>
                 <div className="flex items-center gap-2 mt-1 flex-wrap">
                   <span className="text-xs md:text-sm text-slate-500">
                     {currentReport?.report_type_name}
                   </span>
-                  <span className="text-slate-300 hidden sm:inline">•</span>
-                  <span className="text-xs md:text-sm text-slate-500 hidden sm:inline">
-                    {currentReport?.generated_at && new Date(currentReport.generated_at).toLocaleDateString()}
-                  </span>
+                  {currentReport?.company_name && (
+                    <>
+                      <span className="text-slate-300 hidden sm:inline">•</span>
+                      <span className="text-xs md:text-sm text-slate-500 hidden sm:inline">
+                        {currentReport.company_name}
+                      </span>
+                    </>
+                  )}
+                  {currentReport?.generated_at && (
+                    <>
+                      <span className="text-slate-300 hidden sm:inline">•</span>
+                      <span className="text-xs md:text-sm text-slate-500 hidden sm:inline">
+                        {new Date(currentReport.generated_at).toLocaleDateString()}
+                      </span>
+                    </>
+                  )}
                   <Badge variant="success" dot>
                     已生成
                   </Badge>
@@ -181,10 +251,10 @@ function ReportDetailView() {
               </div>
             </div>
             <div className="flex items-center gap-1 md:gap-2 flex-shrink-0">
-              <button className="p-2 text-slate-500 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors hidden sm:block">
+              <button className="p-2.5 text-slate-500 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors hidden sm:block min-w-11 min-h-11 flex items-center justify-center">
                 <Share2 className="w-5 h-5" />
               </button>
-              <button className="flex items-center gap-1 md:gap-2 px-3 md:px-4 py-2 bg-primary-500 text-white rounded-lg hover:bg-primary-600 transition-colors text-xs md:text-sm font-medium">
+              <button className="flex items-center gap-1 md:gap-2 px-3 md:px-4 py-2.5 bg-primary-500 text-white rounded-lg hover:bg-primary-600 transition-colors text-xs md:text-sm font-medium min-h-11">
                 <Download className="w-4 h-4" />
                 <span className="hidden sm:inline">导出报告</span>
                 <span className="sm:hidden">导出</span>
@@ -194,14 +264,11 @@ function ReportDetailView() {
         </div>
       </header>
 
-      {/* Content */}
-      <div className="flex-1 flex overflow-hidden relative">
-        {/* 目录侧边栏 - 桌面端 */}
+      <div className="flex-1 flex overflow-hidden relative min-h-0">
         <aside className="w-64 border-r border-slate-200 bg-slate-50 overflow-y-auto flex-shrink-0 hidden md:block">
           <TocContent />
         </aside>
 
-        {/* 移动端目录抽屉 */}
         <>
           <div
             className={clsx(
@@ -220,8 +287,7 @@ function ReportDetailView() {
           </div>
         </>
 
-        {/* 正文 */}
-        <main className="flex-1 overflow-y-auto bg-white">
+        <main ref={mainRef} className="flex-1 overflow-y-auto bg-white min-w-0">
           <div className="max-w-3xl mx-auto px-4 md:px-8 py-6 md:py-8">
             {detailLoading ? (
               <div className="space-y-6">
@@ -232,37 +298,71 @@ function ReportDetailView() {
                   ))}
                 </div>
               </div>
-            ) : activeChapterData ? (
-              <article>
-                <h2 className="text-xl md:text-2xl font-bold text-slate-900 mb-6">
-                  {activeChapterData.chapter_no} {activeChapterData.chapter_title}
-                </h2>
-                <div className="prose prose-slate max-w-none">
-                  {activeChapterData.sections?.map((section, idx) => (
-                    <section key={idx} className="mb-6 md:mb-8">
-                      {section.section_title && (
-                        <h3 className="text-base md:text-lg font-semibold text-slate-800 mb-3 flex items-center gap-2">
-                          <Sparkles className="w-4 h-4 text-primary-500 flex-shrink-0" />
-                          {section.section_title}
-                        </h3>
-                      )}
-                      <div className="text-slate-700 leading-relaxed space-y-4">
-                        {section.paragraphs?.map((para, pIdx) => (
-                          <p key={pIdx} className="text-sm leading-7">
-                            {renderContentWithCitations(para.content)}
-                          </p>
-                        ))}
-                      </div>
-                    </section>
-                  ))}
+            ) : chapters.length > 0 ? (
+              <div className="space-y-10 md:space-y-12">
+                {chapters.map((chapter) => (
+                  <article
+                    key={chapter.chapter_no}
+                    id={`chapter-${chapter.chapter_no}`}
+                    ref={(el) => { chapterRefs.current[chapter.chapter_no] = el; }}
+                    className="scroll-mt-24"
+                  >
+                    <h2 className="text-xl md:text-2xl font-bold text-slate-900 mb-6 pb-3 border-b border-slate-100">
+                      {chapter.chapter_no} {unescapeText(chapter.chapter_title)}
+                    </h2>
+                    <div className="prose prose-slate max-w-none">
+                      {chapter.sections?.map((section, idx) => (
+                        <section key={`${chapter.chapter_no}-${idx}`} className="mb-6 md:mb-8">
+                          {section.section_title && (
+                            <h3 className="text-base md:text-lg font-semibold text-slate-800 mb-3 flex items-center gap-2">
+                              <Sparkles className="w-4 h-4 text-primary-500 flex-shrink-0" />
+                              {unescapeText(section.section_title)}
+                            </h3>
+                          )}
+                          <div className="text-slate-700 leading-relaxed space-y-4">
+                            {section.paragraphs?.map((para, pIdx) => (
+                              <p key={`${chapter.chapter_no}-${idx}-${pIdx}`} className="text-sm md:text-base leading-7">
+                                {renderContentWithCitations(
+                                  typeof para === 'string' ? para : (para.content ?? (para as any).text ?? '')
+                                )}
+                              </p>
+                            ))}
+                          </div>
+                        </section>
+                      ))}
+                    </div>
+                  </article>
+                ))}
+                
+                <div className="pt-8 border-t border-slate-200">
+                  <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
+                    <Button
+                      variant="secondary"
+                      onClick={() => navigate('/reports')}
+                      leftIcon={<ArrowLeft className="w-4 h-4" />}
+                    >
+                      返回报告列表
+                    </Button>
+                  </div>
                 </div>
-              </article>
-            ) : null}
+              </div>
+            ) : (
+              <div className="text-center py-12">
+                <FileText className="w-16 h-16 text-slate-300 mx-auto mb-4" />
+                <p className="text-slate-500">暂无报告内容</p>
+                <Button
+                  variant="primary"
+                  className="mt-4"
+                  onClick={() => navigate('/reports')}
+                >
+                  返回报告列表
+                </Button>
+              </div>
+            )}
           </div>
         </main>
       </div>
 
-      {/* 溯源抽屉 */}
       <CitationDrawer />
     </div>
   );

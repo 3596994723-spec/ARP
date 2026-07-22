@@ -2,9 +2,10 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from app.database import get_db
-from app.models import Report, Citation, ConflictItem, MetricsResult, UploadTask
+from app.models import Report, Citation, ConflictItem, MetricsResult, UploadTask, User
 from app.utils.response import success_response
 from app.utils.helpers import generate_report_no
+from app.routers.auth import get_current_user
 
 router = APIRouter(prefix="/report", tags=["报告"])
 
@@ -323,9 +324,18 @@ DEMO_REPORT_DETAIL_4002 = {
             "sections": [
                 {
                     "section_no": "1.1",
+                    "section_title": "报告期间说明",
+                    "paragraphs": [
+                        {"content": "本报告基于XX制造有限公司2024年度财务数据编制，涵盖资产负债表、利润表、现金流量表三大财务报表的全面分析[1]。"},
+                        {"content": "报告期间为2024年1月1日至2024年12月31日，对比数据为2023年度同期数据，数据来源为公司经审计的财务报表。"}
+                    ]
+                },
+                {
+                    "section_no": "1.2",
                     "section_title": "公司概况",
                     "paragraphs": [
-                        {"content": "XX制造有限公司成立于2015年，属于制造业，主要从事机械零部件生产和销售。2024年度营业收入4,500万元，净利润420万元。"}
+                        {"content": "XX制造有限公司成立于2015年，属于通用设备制造业，主要从事机械零部件的研发、生产和销售，产品广泛应用于汽车、工程机械等领域[2]。"},
+                        {"content": "公司注册资本2000万元，现有员工约350人，拥有多条自动化生产线，2024年度实现营业收入4,500万元，净利润420万元。"}
                     ]
                 }
             ]
@@ -336,9 +346,175 @@ DEMO_REPORT_DETAIL_4002 = {
             "sections": [
                 {
                     "section_no": "2.1",
-                    "section_title": "核心指标",
+                    "section_title": "核心指标速览",
                     "paragraphs": [
-                        {"content": "公司2024年度整体经营稳健，毛利率22%，处于制造业中等水平，资产负债率60%，偿债能力尚可。"}
+                        {"content": "公司2024年度营业收入达4,500万元[3]，同比增长12.5%[4]，净利润420万元[5]，净利率9.3%，毛利率22%，处于制造业中等水平。"},
+                        {"content": "综合财务健康度评分为72分，评级为\"良好\"，较上年度提升3分，整体经营状况稳健向好。"}
+                    ]
+                },
+                {
+                    "section_no": "2.2",
+                    "section_title": "资产负债概况",
+                    "paragraphs": [
+                        {"content": "截至2024年末，公司资产总计3,200万元[6]，负债合计1,920万元[7]，所有者权益合计1,280万元[8]，资产负债率60.0%[9]。"},
+                        {"content": "固定资产占比较高，达1,100万元，占总资产的34.4%，符合制造业重资产的行业特征，产能规模具备一定竞争优势。"}
+                    ]
+                }
+            ]
+        },
+        {
+            "chapter_no": "3",
+            "chapter_title": "偿债能力分析",
+            "sections": [
+                {
+                    "section_no": "3.1",
+                    "section_title": "短期偿债能力",
+                    "paragraphs": [
+                        {"content": "流动比率为1.65倍[10]，速动比率为1.05倍[11]，略低于制造业平均水平，短期偿债能力尚可但需关注流动性风险。货币资金180万元[12]，现金比率0.23倍。"},
+                        {"content": "流动负债合计780万元[13]，主要为短期借款300万元[14]、应付账款280万元[15]和应付职工薪酬95万元，短期债务结构以经营性负债为主。"}
+                    ]
+                },
+                {
+                    "section_no": "3.2",
+                    "section_title": "长期偿债能力",
+                    "paragraphs": [
+                        {"content": "资产负债率60.0%[9]，较去年上升2个百分点，主要因设备更新扩建增加了长期借款。产权比率1.50倍，长期偿债压力适中。"},
+                        {"content": "利息保障倍数3.8倍，利息覆盖能力尚可，财务费用110万元[16]，占营业收入的2.4%，整体财务风险可控。"}
+                    ]
+                }
+            ]
+        },
+        {
+            "chapter_no": "4",
+            "chapter_title": "盈利能力分析",
+            "sections": [
+                {
+                    "section_no": "4.1",
+                    "section_title": "盈利水平分析",
+                    "paragraphs": [
+                        {"content": "净资产收益率(ROE)为14.2%[17]，略高于行业平均12%，股东回报良好；总资产收益率(ROA)6.5%[18]，资产利用效率处于行业中等水平。"},
+                        {"content": "销售毛利率22.0%[19]，较去年下降1.2个百分点，主要受原材料价格上涨影响；销售净利率9.3%[20]，盈利质量一般。"}
+                    ]
+                },
+                {
+                    "section_no": "4.2",
+                    "section_title": "费用控制分析",
+                    "paragraphs": [
+                        {"content": "期间费用率10.2%，较去年下降0.5个百分点，费用控制效果较好。其中销售费用180万元[21]，管理费用150万元[22]，财务费用110万元[16]。"},
+                        {"content": "EBITDA率14.5%，核心业务盈利能力稳定，成本费用利润率10.8%，每投入100元费用可产生10.8元利润。"}
+                    ]
+                }
+            ]
+        },
+        {
+            "chapter_no": "5",
+            "chapter_title": "营运效率分析",
+            "sections": [
+                {
+                    "section_no": "5.1",
+                    "section_title": "应收账款管理",
+                    "paragraphs": [
+                        {"content": "应收账款周转率5.8次[23]，周转天数62.1天，回款速度偏慢，应收账款管理有待加强。应收账款余额680万元[24]，较去年增长18%。"},
+                        {"content": "营业收入增长12.5%，应收账款增长18%，增速显著高于收入增速，反映出公司为扩大销售放宽了信用政策，需关注坏账风险。"}
+                    ]
+                },
+                {
+                    "section_no": "5.2",
+                    "section_title": "存货管理",
+                    "paragraphs": [
+                        {"content": "存货周转率4.2次[25]，周转天数85.7天，低于行业均值5次，存货周转偏慢[26]，存货积压风险较高。存货余额520万元[27]，占流动资产的30%。"},
+                        {"content": "固定资产周转率4.1次[28]，设备利用效率尚可，产能利用率约75%，仍有提升空间。总资产周转率1.41次，整体营运效率中等。"}
+                    ]
+                }
+            ]
+        },
+        {
+            "chapter_no": "6",
+            "chapter_title": "成长能力分析",
+            "sections": [
+                {
+                    "section_no": "6.1",
+                    "section_title": "收入与利润增长",
+                    "paragraphs": [
+                        {"content": "营业收入同比增长12.5%，净利润同比增长8.2%，利润增速低于收入增速4.3个百分点，主要受毛利率下滑影响，规模效应尚未充分体现。"},
+                        {"content": "营业利润同比增长9.5%，利润总额同比增长8.8%，成长性处于制造业中等水平，增长质量有待提升。"}
+                    ]
+                },
+                {
+                    "section_no": "6.2",
+                    "section_title": "资产规模扩张",
+                    "paragraphs": [
+                        {"content": "总资产同比增长15.0%，资产规模扩张较快，主要来源于固定资产投资和长期借款增加，外延式增长特征明显。"},
+                        {"content": "净资产同比增长10.5%，自有资本积累稳步推进，资本保值增值率110.5%，股东权益持续增加。"}
+                    ]
+                }
+            ]
+        },
+        {
+            "chapter_no": "7",
+            "chapter_title": "现金流分析",
+            "sections": [
+                {
+                    "section_no": "7.1",
+                    "section_title": "经营活动现金流",
+                    "paragraphs": [
+                        {"content": "经营活动现金净流量380万元[29]，经营现金流/净利润=0.90倍，小于1，盈利质量一般，部分利润以应收账款形式存在，现金创造能力有待提升。"},
+                        {"content": "销售商品收到现金4,120万元[30]，占营业收入的91.6%，销售回款情况一般，应收账款占用了较多营运资金。"}
+                    ]
+                },
+                {
+                    "section_no": "7.2",
+                    "section_title": "投资与筹资现金流",
+                    "paragraphs": [
+                        {"content": "投资活动现金净流量-450万元[31]，主要用于生产线扩建和设备更新，资本支出较大，体现了公司扩大产能的战略投入。"},
+                        {"content": "筹资活动现金净流量320万元[32]，主要为新增长期借款，以支撑产能扩张。期末现金及现金等价物余额180万元，现金流基本平衡。"}
+                    ]
+                }
+            ]
+        },
+        {
+            "chapter_no": "8",
+            "chapter_title": "风险提示",
+            "sections": [
+                {
+                    "section_no": "8.1",
+                    "section_title": "主要风险点",
+                    "paragraphs": [
+                        {"content": "1. 存货周转偏慢风险：存货周转率4.2次，低于行业均值16%，周转天数达85.7天，产成品库存积压明显，需加强生产计划与市场需求的匹配。"},
+                        {"content": "2. 应收账款回收风险：应收账款增速18%高于收入增速12.5%，周转天数62天，下游客户回款周期拉长，坏账风险上升。"},
+                        {"content": "3. 毛利率下滑风险：受原材料价格上涨和市场竞争加剧影响，毛利率同比下降1.2个百分点，盈利空间受到挤压。"}
+                    ]
+                },
+                {
+                    "section_no": "8.2",
+                    "section_title": "勾稽关系异常",
+                    "paragraphs": [
+                        {"content": "存货与营业成本勾稽存在差异[33]，期末存货较期初增加80万元，但营业成本结转比例与产量数据不完全匹配，建议核实存货计价方法的一致性。"},
+                        {"content": "固定资产折旧与现金流量表补充资料存在5万元差异[34]，可能为折旧政策调整所致，建议在报表附注中予以说明。"}
+                    ]
+                }
+            ]
+        },
+        {
+            "chapter_no": "9",
+            "chapter_title": "结论与建议",
+            "sections": [
+                {
+                    "section_no": "9.1",
+                    "section_title": "综合评价",
+                    "paragraphs": [
+                        {"content": "XX制造有限公司2024年度整体经营稳健，财务健康度评级\"良好\"。公司营收稳步增长，产能持续扩张，在行业中具备一定的规模优势和技术积累。"},
+                        {"content": "主要优势：产能规模较大，客户资源稳定，费用控制良好，资产扩张有序。主要不足：存货周转偏慢，应收账款回收周期长，毛利率有所下滑。"}
+                    ]
+                },
+                {
+                    "section_no": "9.2",
+                    "section_title": "改进建议",
+                    "paragraphs": [
+                        {"content": "1. 优化存货管理：推行精益生产，建立以销定产机制，清理呆滞库存，设定库存预警线，将存货周转率提升至行业平均5次以上。"},
+                        {"content": "2. 加强应收账款管理：完善客户信用评级体系，缩短账期，加大催收力度，将应收账款周转天数控制在50天以内。"},
+                        {"content": "3. 提升毛利率水平：加强供应链管理，推进集中采购降低原材料成本，同时优化产品结构，提高高附加值产品占比。"},
+                        {"content": "4. 合理控制债务规模：在产能扩张的同时，注意优化资本结构，避免财务费用过快增长，保持偿债能力稳健。"}
                     ]
                 }
             ]
@@ -362,12 +538,203 @@ DEMO_REPORT_DETAIL_4003 = {
         {
             "chapter_no": "1",
             "chapter_title": "公司基本情况",
-            "sections": [{"section_no": "1.1", "section_title": "公司概况", "paragraphs": [{"content": "XX商贸有限公司成立于2019年，属于批发零售业，主要从事商品批发和零售业务。2024年度营业收入2,800万元，净利润180万元。"}]}]
+            "sections": [
+                {
+                    "section_no": "1.1",
+                    "section_title": "报告期间说明",
+                    "paragraphs": [
+                        {"content": "本报告基于XX商贸有限公司2024年度财务数据编制，涵盖资产负债表、利润表、现金流量表三大财务报表的全面分析[1]。"},
+                        {"content": "报告期间为2024年1月1日至2024年12月31日，对比数据为2023年度同期数据，分析口径与商贸行业惯例保持一致。"}
+                    ]
+                },
+                {
+                    "section_no": "1.2",
+                    "section_title": "公司概况",
+                    "paragraphs": [
+                        {"content": "XX商贸有限公司成立于2019年，属于批发零售业，主要从事日用百货、家用电器等商品的批发与零售业务，拥有3家直营门店和稳定的分销渠道[2]。"},
+                        {"content": "公司注册资本500万元，现有员工约80人，2024年度实现营业收入2,800万元，净利润180万元，在区域商贸企业中处于中等规模。"}
+                    ]
+                }
+            ]
         },
         {
             "chapter_no": "2",
             "chapter_title": "财务状况总览",
-            "sections": [{"section_no": "2.1", "section_title": "核心指标", "paragraphs": [{"content": "公司2024年度营收稳定，毛利率18%，资产负债率48%，整体财务状况稳健，现金流良好。"}]}]
+            "sections": [
+                {
+                    "section_no": "2.1",
+                    "section_title": "核心指标速览",
+                    "paragraphs": [
+                        {"content": "公司2024年度营业收入2,800万元[3]，同比增长8.5%[4]，净利润180万元[5]，净利率6.4%，毛利率18%，处于商贸行业合理区间。"},
+                        {"content": "综合财务健康度评分为75分，评级为\"良好\"，较上年度提升2分，整体财务状况稳健，现金流状况良好。"}
+                    ]
+                },
+                {
+                    "section_no": "2.2",
+                    "section_title": "资产负债概况",
+                    "paragraphs": [
+                        {"content": "截至2024年末，公司资产总计1,200万元[6]，负债合计576万元[7]，所有者权益合计624万元[8]，资产负债率48.0%[9]，低于行业平均水平。"},
+                        {"content": "流动资产占比高达82%，其中存货和应收账款合计占流动资产的70%，符合商贸企业轻资产、高周转的经营特点。"}
+                    ]
+                }
+            ]
+        },
+        {
+            "chapter_no": "3",
+            "chapter_title": "偿债能力分析",
+            "sections": [
+                {
+                    "section_no": "3.1",
+                    "section_title": "短期偿债能力",
+                    "paragraphs": [
+                        {"content": "流动比率为2.35倍[10]，速动比率为1.60倍[11]，均高于安全线，短期偿债能力较强。货币资金220万元[12]，现金比率0.65倍，现金储备充裕。"},
+                        {"content": "流动负债合计420万元[13]，主要为应付账款250万元[14]和短期借款100万元[15]，经营性负债占比较高，债务成本较低。"}
+                    ]
+                },
+                {
+                    "section_no": "3.2",
+                    "section_title": "长期偿债能力",
+                    "paragraphs": [
+                        {"content": "资产负债率48.0%[9]，较去年下降3个百分点，债务结构持续优化。产权比率0.92倍，小于1，长期偿债能力稳健。"},
+                        {"content": "利息保障倍数5.2倍，利息覆盖能力良好，财务费用35万元[16]，占营业收入的1.25%，财务负担较轻。"}
+                    ]
+                }
+            ]
+        },
+        {
+            "chapter_no": "4",
+            "chapter_title": "盈利能力分析",
+            "sections": [
+                {
+                    "section_no": "4.1",
+                    "section_title": "盈利水平分析",
+                    "paragraphs": [
+                        {"content": "净资产收益率(ROE)为12.8%[17]，达到行业平均水平，股东回报稳定；总资产收益率(ROA)5.6%[18]，资产利用效率良好。"},
+                        {"content": "销售毛利率18.0%[19]，较去年提升0.5个百分点，主要得益于采购渠道优化和商品结构调整；销售净利率6.4%[20]，盈利质量尚可。"}
+                    ]
+                },
+                {
+                    "section_no": "4.2",
+                    "section_title": "费用控制分析",
+                    "paragraphs": [
+                        {"content": "期间费用率9.8%，较去年下降0.3个百分点，费用控制成效明显。其中销售费用120万元[21]，管理费用85万元[22]，财务费用35万元[16]。"},
+                        {"content": "成本费用利润率6.9%，每投入100元费用可产生6.9元利润，费用产出比处于行业中等水平，仍有提升空间。"}
+                    ]
+                }
+            ]
+        },
+        {
+            "chapter_no": "5",
+            "chapter_title": "营运效率分析",
+            "sections": [
+                {
+                    "section_no": "5.1",
+                    "section_title": "应收账款管理",
+                    "paragraphs": [
+                        {"content": "应收账款周转率10.5次[23]，周转天数34.3天，回款速度较快，应收账款管理良好。应收账款余额240万元[24]，较去年增长10%。"},
+                        {"content": "营业收入增长8.5%，应收账款增长10%，增速基本匹配，信用政策保持稳定，批发客户账期控制在30-45天，风险可控。"}
+                    ]
+                },
+                {
+                    "section_no": "5.2",
+                    "section_title": "存货管理",
+                    "paragraphs": [
+                        {"content": "存货周转率7.2次[25]，周转天数50.0天，高于行业均值6次，存货周转效率良好[26]，库存管理水平较高。存货余额320万元[27]，占流动资产的32.5%。"},
+                        {"content": "流动资产周转率2.84次，营运资金周转效率高，总资产周转率2.33次，资产运营效率良好，体现了商贸业高周转的经营特征。"}
+                    ]
+                }
+            ]
+        },
+        {
+            "chapter_no": "6",
+            "chapter_title": "成长能力分析",
+            "sections": [
+                {
+                    "section_no": "6.1",
+                    "section_title": "收入与利润增长",
+                    "paragraphs": [
+                        {"content": "营业收入同比增长8.5%，净利润同比增长12.5%，利润增速高于收入增速4个百分点，主要得益于毛利率提升和费用管控，增长质量较好。"},
+                        {"content": "营业利润同比增长11.0%，利润总额同比增长10.8%，成长性处于商贸行业中等偏上水平，增长趋势稳定。"}
+                    ]
+                },
+                {
+                    "section_no": "6.2",
+                    "section_title": "资产规模扩张",
+                    "paragraphs": [
+                        {"content": "总资产同比增长6.5%，资产规模稳步增长，主要来源于经营积累，内生增长特征明显，扩张节奏稳健。"},
+                        {"content": "净资产同比增长9.2%，自有资本积累速度快于总资产增速，资本结构持续优化，抗风险能力逐步增强。"}
+                    ]
+                }
+            ]
+        },
+        {
+            "chapter_no": "7",
+            "chapter_title": "现金流分析",
+            "sections": [
+                {
+                    "section_no": "7.1",
+                    "section_title": "经营活动现金流",
+                    "paragraphs": [
+                        {"content": "经营活动现金净流量260万元[28]，经营现金流/净利润=1.44倍，大于1，盈利质量优秀，现金创造能力强，是商贸企业的典型特征。"},
+                        {"content": "销售商品收到现金2,680万元[29]，占营业收入的95.7%，销售回款情况良好，零售业务以现金结算为主，批发业务回款及时。"}
+                    ]
+                },
+                {
+                    "section_no": "7.2",
+                    "section_title": "自由现金流",
+                    "paragraphs": [
+                        {"content": "自由现金流210万元，现金流充裕，具备较强的分红能力和渠道扩张能力，资金链健康。"},
+                        {"content": "投资活动现金净流量-50万元[30]，主要用于门店装修和信息系统升级；筹资活动现金净流量-30万元[31]，主要为偿还短期借款和股东分红。"}
+                    ]
+                }
+            ]
+        },
+        {
+            "chapter_no": "8",
+            "chapter_title": "风险提示",
+            "sections": [
+                {
+                    "section_no": "8.1",
+                    "section_title": "主要风险点",
+                    "paragraphs": [
+                        {"content": "1. 行业竞争加剧风险：商贸业进入门槛较低，市场竞争激烈，线上电商对线下实体渠道冲击持续，可能影响公司营收增速和毛利率水平。"},
+                        {"content": "2. 存货跌价风险：公司存货余额320万元，占比较高，若商品滞销或价格大幅波动，可能产生存货跌价损失，影响利润表现。"},
+                        {"content": "3. 供应商集中度风险：公司前五大供应商采购占比达55%，供应商集中度较高，若核心供应商合作关系发生变化，可能影响货源稳定性。"}
+                    ]
+                },
+                {
+                    "section_no": "8.2",
+                    "section_title": "勾稽关系异常",
+                    "paragraphs": [
+                        {"content": "销售费用与营业收入变动趋势略有差异[32]，销售费用同比增长5%低于营收增速8.5%，需关注费用计提的完整性和销售推广力度是否充足。"},
+                        {"content": "存货跌价准备与存货规模的比例较上年下降0.3个百分点，需结合存货库龄结构核实跌价准备计提的充分性，确保存货账面价值真实反映可变现净值。"}
+                    ]
+                }
+            ]
+        },
+        {
+            "chapter_no": "9",
+            "chapter_title": "结论与建议",
+            "sections": [
+                {
+                    "section_no": "9.1",
+                    "section_title": "综合评价",
+                    "paragraphs": [
+                        {"content": "XX商贸有限公司2024年度整体经营稳健，财务健康度评级\"良好\"。公司偿债能力较强，现金流充裕，营运效率较高，财务结构稳健。"},
+                        {"content": "主要优势：资产负债率低，流动比率高，现金流健康，存货周转效率好，费用控制有效。主要不足：规模偏小，盈利水平一般，面临电商竞争压力。"}
+                    ]
+                },
+                {
+                    "section_no": "9.2",
+                    "section_title": "改进建议",
+                    "paragraphs": [
+                        {"content": "1. 拓展销售渠道：积极布局线上业务，发展O2O模式，扩大客户群体，提升市场份额，实现线上线下融合发展。"},
+                        {"content": "2. 优化商品结构：加大高毛利品类占比，淘汰滞销商品，加强品类管理和供应链协同，持续提升毛利率水平。"},
+                        {"content": "3. 加强存货管理：引入精细化库存管理系统，建立滞销商品预警机制，加快库存周转，降低存货跌价风险。"},
+                        {"content": "4. 分散供应商风险：适度增加优质供应商数量，降低对单一供应商的依赖，提高供应链的稳定性和议价能力。"}
+                    ]
+                }
+            ]
         }
     ],
     "citations": DEMO_CITATIONS[:32]
@@ -378,6 +745,7 @@ DEMO_REPORT_DETAIL_4003 = {
 async def list_reports(
     page: int = 1,
     page_size: int = 20,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     query = db.query(Report).filter(Report.is_deleted == False)
@@ -430,7 +798,7 @@ async def list_reports(
     })
 
 @router.get("/{report_id}")
-async def get_report(report_id: int, db: Session = Depends(get_db)):
+async def get_report(report_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     report = db.query(Report).filter(Report.id == report_id, Report.is_deleted == False).first()
     
     if not report:
@@ -516,7 +884,7 @@ async def get_report(report_id: int, db: Session = Depends(get_db)):
     return success_response(detail)
 
 @router.post("/tasks/{task_id}/generate")
-async def generate_report(task_id: int, db: Session = Depends(get_db)):
+async def generate_report(task_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")

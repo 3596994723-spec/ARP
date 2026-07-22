@@ -1,8 +1,9 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from app.database import get_db
-from app.models import UploadTask, MetricsResult, AuditResult
+from app.models import UploadTask, MetricsResult, AuditResult, User
 from app.utils.response import success_response
+from app.routers.auth import get_current_user
 
 router = APIRouter(prefix="/analyze", tags=["分析"])
 
@@ -98,7 +99,7 @@ CATEGORY_KEY_MAP = {
 }
 
 @router.get("/tasks/{task_id}/metrics")
-async def get_metrics(task_id: int, db: Session = Depends(get_db)):
+async def get_metrics(task_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
     
     metrics = db.query(MetricsResult).filter(
@@ -218,7 +219,7 @@ async def get_metrics(task_id: int, db: Session = Depends(get_db)):
     return success_response(data)
 
 @router.get("/tasks/{task_id}/metrics/{metric_code}")
-async def get_metric_detail(task_id: int, metric_code: str, db: Session = Depends(get_db)):
+async def get_metric_detail(task_id: int, metric_code: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     metric = db.query(MetricsResult).filter(
         MetricsResult.task_id == task_id,
         MetricsResult.metric_code == metric_code,
@@ -277,7 +278,7 @@ async def get_metric_detail(task_id: int, metric_code: str, db: Session = Depend
 
 @router.get("/tasks/{task_id}/audits")
 @router.get("/tasks/{task_id}/audit")
-async def get_audits(task_id: int, db: Session = Depends(get_db)):
+async def get_audits(task_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     audits = db.query(AuditResult).filter(
         AuditResult.task_id == task_id,
         AuditResult.is_deleted == False

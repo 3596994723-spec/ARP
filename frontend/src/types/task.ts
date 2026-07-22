@@ -52,4 +52,5 @@ export interface StageChangeEvent {
   previous_stage: ProcessStage;
   new_stage: ProcessStage;
   new_stage_name: string;
+  message?: string;
 }

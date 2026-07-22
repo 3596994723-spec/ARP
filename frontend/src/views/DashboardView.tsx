@@ -133,7 +133,7 @@ function DashboardView() {
         )}
 
         {/* 类别筛选 */}
-        <Card className="p-4">
+        <Card className="p-3 md:p-4 overflow-x-auto">
           <Tabs
             tabs={categoryTabs}
             activeKey={activeCategory}
@@ -162,7 +162,7 @@ function DashboardView() {
                       了解更多
                     </button>
                   </div>
-                  <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
                     {catMetrics.map((metric) => (
                       <MetricCard
                         key={metric.metric_id}
@@ -177,7 +177,7 @@ function DashboardView() {
           </div>
         ) : (
           // 单类别展示
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
             {filteredMetrics.map((metric) => (
               <MetricCard
                 key={metric.metric_id}

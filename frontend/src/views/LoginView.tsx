@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
-import { Eye, EyeOff, Mail, Lock, Sparkles, Building2, User } from 'lucide-react';
+import { Eye, EyeOff, User, Lock, Sparkles, Building2 } from 'lucide-react';
 import { useAuthStore } from '@/stores/useAuthStore';
 import Button from '@/components/common/Button';
 
@@ -8,8 +8,8 @@ function LoginView() {
   const navigate = useNavigate();
   const location = useLocation();
   const { login } = useAuthStore();
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
+  const [account, setAccount] = useState('demo');
+  const [password, setPassword] = useState('123456');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -20,8 +20,8 @@ function LoginView() {
     e.preventDefault();
     setError('');
 
-    if (!email || !password) {
-      setError('请填写邮箱和密码');
+    if (!account || !password) {
+      setError('请填写用户名/邮箱和密码');
       return;
     }
 
@@ -32,11 +32,16 @@ function LoginView() {
 
     setLoading(true);
     try {
-      const success = await login(email, password);
+      const isEmail = account.includes('@');
+      const success = await login({
+        username: isEmail ? undefined : account,
+        email: isEmail ? account : undefined,
+        password
+      });
       if (success) {
         navigate(from, { replace: true });
       } else {
-        setError('登录失败，请检查邮箱和密码');
+        setError('登录失败，请检查用户名/邮箱和密码');
       }
     } catch {
       setError('登录失败，请稍后重试');
@@ -142,16 +147,16 @@ function LoginView() {
 
             {/* 表单 */}
             <form onSubmit={handleSubmit} className="space-y-5">
-              {/* 邮箱 */}
+              {/* 用户名/邮箱 */}
               <div className="space-y-2">
-                <label className="text-sm font-medium text-slate-700">邮箱地址</label>
+                <label className="text-sm font-medium text-slate-700">用户名/邮箱</label>
                 <div className="relative">
-                  <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-400" />
+                  <User className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-400" />
                   <input
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="请输入邮箱地址"
+                    type="text"
+                    value={account}
+                    onChange={(e) => setAccount(e.target.value)}
+                    placeholder="请输入用户名或邮箱"
                     className="w-full pl-10 pr-4 py-3 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-primary-300 focus:ring-4 focus:ring-primary-500/10 transition-all placeholder:text-slate-400"
                   />
                 </div>
