@@ -36,18 +36,23 @@ yarn-error.log*
 *.sln
 *.suo
 
-# npm cache
+# npm cache (root + frontend)
 .npm-cache/
 
 # TRAE internal
 .trae/
 
+# Archive directory - do not track or push
+_archive_to_review/
+
 # Python
 venv/
 .venv/
 backend/.venv/
+mcp-server/venv/
 __pycache__/
 *.pyc
+.pytest_cache/
 backend/data/*.db
 backend/uploads/
 backend/output/

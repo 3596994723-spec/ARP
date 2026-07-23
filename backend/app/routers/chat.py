@@ -1,11 +1,14 @@
 import asyncio
 import json
+import logging
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 from sse_starlette.sse import EventSourceResponse
 from pydantic import BaseModel, Field
+
+logger = logging.getLogger(__name__)
 
 from app.database import get_db
 from app.models import Conversation, ChatMessage, User
@@ -157,24 +160,11 @@ async def send_message(
                 user_id=current_user.id,
                 db=db
             ):
-                # 解析事件
-                lines = event.strip().split("\n")
-                event_type = ""
-                event_data = ""
-                
-                for line in lines:
-                    if line.startswith("event: "):
-                        event_type = line[7:]
-                    elif line.startswith("data: "):
-                        event_data = line[6:]
-                
-                if not event_type:
+                if not isinstance(event, dict):
                     continue
 
-                try:
-                    data = json.loads(event_data) if event_data else {}
-                except json.JSONDecodeError:
-                    data = {"raw": event_data}
+                event_type = event.get("type", "")
+                data = event.get("data", {})
 
                 if event_type == "message":
                     # 文本内容
@@ -247,6 +237,9 @@ async def send_message(
 
                 elif event_type == "done":
                     # 对话结束
+                    # 如果done事件中有tool_calls信息，使用它
+                    if "tool_calls" in data and data["tool_calls"]:
+                        tool_calls_info = data["tool_calls"]
                     yield {
                         "event": "done",
                         "data": json.dumps({
@@ -284,10 +277,10 @@ async def send_message(
                     conv.last_message_at = datetime.now()
 
                 db.commit()
-                
-                # Agent完成后，可以选择失效缓存（保持一致性，这里不失效，因为刚写入缓存是最新的）
 
         except Exception as e:
+            import traceback
+            logger.error(f"SSE事件生成异常: {e}\n{traceback.format_exc()}")
             yield {
                 "event": "error",
                 "data": json.dumps({"message": f"处理消息时发生错误: {str(e)}"}, ensure_ascii=False)

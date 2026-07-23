@@ -2,25 +2,31 @@
 审报通 Agent 引擎
 
 核心对话引擎，负责：
-1. 管理对话上下文
-2. 调用 LLM 生成回复
-3. 调度 MCP 工具
+1. 管理对话上下文（LRU缓存+数据库持久化，并发安全）
+2. 调用 LLM 生成回复（带重试和超时）
+3. 调度 MCP 工具（带熔断和降级）
 4. SSE 流式输出
+5. httpx连接池复用
 """
 
 import json
 import asyncio
+import logging
 from typing import AsyncGenerator, Dict, Any, List, Optional, TYPE_CHECKING
 from collections import OrderedDict
 from datetime import datetime
 
+import httpx
+
 from app.config import settings
 from app.agents.prompts import get_system_prompt
-from app.services.mcp_client import call_mcp_tool, get_mcp_client
+from app.services.mcp_client import call_mcp_tool, get_mcp_client_async, cleanup_mcp_client, CircuitBreakerOpenError
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
     from app.models import ChatMessage
+
+logger = logging.getLogger(__name__)
 
 # 最大工具调用次数（防止无限循环）
 MAX_TOOL_CALLS = 5
@@ -38,21 +44,53 @@ class AgentEngine:
     
     处理用户消息，调用 LLM 和工具，生成流式回复。
     采用 LRU 内存缓存 + 数据库持久化架构。
+    可靠性增强：
+    - 缓存并发安全（asyncio.Lock正确使用）
+    - LLM调用自动重试
+    - 工具调用失败降级（不中断对话，错误信息返回给LLM）
+    - 全局httpx连接池复用
+    - 工具熔断保护
     """
 
     def __init__(self):
         # LRU 缓存：最近访问的会话在末尾，OrderedDict 实现
         self._conversations: OrderedDict[str, List[Dict[str, Any]]] = OrderedDict()
-        # 缓存锁，防止并发问题
+        # 缓存锁，防止并发问题（正确使用async with）
         self._cache_lock = asyncio.Lock()
         # 工具 schema 缓存
         self._tools_schema_cache: Optional[List[Dict[str, Any]]] = None
         self._tools_cache_time: float = 0
         self._tools_cache_ttl: float = 300  # 工具列表缓存 5 分钟
+        self._tools_cache_lock = asyncio.Lock()
         # 当前模型模式（可运行时切换）
         self._model_mode: str = settings.LLM_MODEL_MODE
         # 提示词版本（None 表示自动选择）
         self._prompt_version: Optional[str] = None
+        # httpx 客户端连接池
+        self._http_client: Optional[httpx.AsyncClient] = None
+        self._http_client_lock = asyncio.Lock()
+
+    async def _get_http_client(self) -> httpx.AsyncClient:
+        """获取或创建httpx客户端（连接池复用）"""
+        if self._http_client is None or self._http_client.is_closed:
+            async with self._http_client_lock:
+                if self._http_client is None or self._http_client.is_closed:
+                    self._http_client = httpx.AsyncClient(
+                        timeout=settings.LLM_TIMEOUT,
+                        limits=httpx.Limits(
+                            max_connections=50,
+                            max_keepalive_connections=10,
+                            keepalive_expiry=30
+                        )
+                    )
+        return self._http_client
+
+    async def close(self):
+        """关闭引擎，释放资源"""
+        logger.info("[AgentEngine] 关闭Agent引擎")
+        if self._http_client and not self._http_client.is_closed:
+            await self._http_client.aclose()
+        await cleanup_mcp_client()
 
     def switch_model(self, mode: str) -> dict:
         """
@@ -138,7 +176,7 @@ class AgentEngine:
 
     async def _load_conversation_from_db(self, conversation_id: str, db: "Session") -> List[Dict[str, Any]]:
         """
-        从数据库加载会话历史到缓存
+        从数据库加载会话历史到缓存（并发安全）
         
         Args:
             conversation_id: 会话ID（字符串格式）
@@ -148,161 +186,226 @@ class AgentEngine:
             完整的消息历史列表（包含system prompt）
         """
         from app.models import ChatMessage
+        import time
+        
+        start_time = time.time()
         
         async with self._cache_lock:
-            # 如果已在缓存中，移到末尾（LRU热点访问）
+            # 双重检查：缓存中已有则直接返回
             if conversation_id in self._conversations:
                 self._conversations.move_to_end(conversation_id)
                 return self._conversations[conversation_id]
             
-            try:
-                conv_id_int = int(conversation_id)
-                messages = db.query(ChatMessage).filter(
-                    ChatMessage.conversation_id == conv_id_int
-                ).order_by(ChatMessage.created_at.asc()).all()
-            except (ValueError, Exception) as e:
-                print(f"[AgentEngine] 加载会话 {conversation_id} 失败: {e}")
-                messages = []
-            
-            # 根据模型模式自动选择提示词版本
             prompt_version = self._get_default_prompt_version()
             history = [{"role": "system", "content": get_system_prompt(prompt_version)}]
             
-            for msg in messages:
-                if msg.is_deleted:
-                    continue
-                    
-                msg_dict: Dict[str, Any] = {"role": msg.role, "content": msg.content or ""}
+            # 查询数据库消息
+            db_messages = (
+                db.query(ChatMessage)
+                .filter(
+                    ChatMessage.conversation_id == int(conversation_id),
+                    ChatMessage.is_deleted == False
+                )
+                .order_by(ChatMessage.created_at.asc())
+                .all()
+            )
+            
+            for msg in db_messages:
+                msg_dict = {"role": msg.role, "content": msg.content or ""}
                 
-                # 解析元数据（工具调用信息等）
+                # 解析元数据（工具调用信息）
                 if msg.msg_metadata:
                     try:
                         meta = json.loads(msg.msg_metadata)
-                        if msg.role == "assistant" and "tool_calls" in meta:
+                        if "tool_calls" in meta and msg.role == "assistant":
                             msg_dict["tool_calls"] = meta["tool_calls"]
-                        if msg.role == "tool":
-                            if "tool_call_id" in meta:
-                                msg_dict["tool_call_id"] = meta["tool_call_id"]
-                            if "tool_name" in meta:
-                                msg_dict["name"] = meta["tool_name"]
+                        if "tool_call_id" in meta and msg.role == "tool":
+                            msg_dict["tool_call_id"] = meta["tool_call_id"]
+                            msg_dict["name"] = meta.get("tool_name", "")
                     except (json.JSONDecodeError, TypeError):
                         pass
                 
                 history.append(msg_dict)
             
-            # 加入缓存
+            # 限制历史消息数量
+            if len(history) > MAX_HISTORY_MESSAGES + 1:
+                system_msg = history[0]
+                recent_messages = history[-(MAX_HISTORY_MESSAGES):]
+                history = [system_msg] + recent_messages
+            
             self._conversations[conversation_id] = history
             
-            # LRU 淘汰：超过最大缓存数时移除最久未使用的
+            # LRU 淘汰：超出最大缓存数时移除最久未使用的
             while len(self._conversations) > MAX_CACHED_CONVERSATIONS:
                 removed_id, _ = self._conversations.popitem(last=False)
-                print(f"[AgentEngine] LRU 淘汰会话: {removed_id}")
+                logger.debug(f"[AgentEngine] LRU 淘汰会话: {removed_id}")
             
+            logger.debug(f"[AgentEngine] 从数据库加载会话 {conversation_id}，共 {len(history)-1} 条消息，耗时 {(time.time()-start_time)*1000:.1f}ms")
             return history
 
-    def _get_messages_from_cache(self, conversation_id: str) -> List[Dict[str, Any]]:
-        """仅从缓存获取消息（不访问数据库，初始化空会话）"""
-        if conversation_id not in self._conversations:
-            prompt_version = self._get_default_prompt_version()
-            self._conversations[conversation_id] = [
-                {"role": "system", "content": get_system_prompt(prompt_version)}
-            ]
-        else:
-            self._conversations.move_to_end(conversation_id)
-        return self._conversations[conversation_id]
+    async def _get_messages_from_cache(self, conversation_id: str) -> List[Dict[str, Any]]:
+        """仅从缓存获取消息（不访问数据库，初始化空会话），并发安全"""
+        async with self._cache_lock:
+            if conversation_id not in self._conversations:
+                prompt_version = self._get_default_prompt_version()
+                self._conversations[conversation_id] = [
+                    {"role": "system", "content": get_system_prompt(prompt_version)}
+                ]
+            else:
+                self._conversations.move_to_end(conversation_id)
+            return self._conversations[conversation_id]
 
-    def _add_message_to_cache(self, conversation_id: str, role: str, content: str, **kwargs):
-        """添加消息到缓存（仅内存，不直接持久化）"""
-        messages = self._get_messages_from_cache(conversation_id)
-        message: Dict[str, Any] = {"role": role, "content": content}
-        
-        # 提取需要持久化的元数据
-        persist_meta = {}
-        if role == "assistant" and "tool_calls" in kwargs:
-            message["tool_calls"] = kwargs["tool_calls"]
-            persist_meta["tool_calls"] = kwargs["tool_calls"]
-        if role == "tool" and "tool_call_id" in kwargs:
-            message["tool_call_id"] = kwargs["tool_call_id"]
-            message["name"] = kwargs.get("name", "")
-            persist_meta["tool_call_id"] = kwargs["tool_call_id"]
-            persist_meta["tool_name"] = kwargs.get("name", "")
-        
-        # 保存元数据用于后续持久化
-        if persist_meta:
-            message["_persist_meta"] = persist_meta
-        
-        # 添加其他kwargs
-        for k, v in kwargs.items():
-            if k not in ("tool_calls", "tool_call_id", "name"):
-                message[k] = v
-        
-        messages.append(message)
+    async def _add_message_to_cache(self, conversation_id: str, role: str, content: str, **kwargs):
+        """添加消息到缓存（并发安全，仅内存）"""
+        async with self._cache_lock:
+            if conversation_id not in self._conversations:
+                prompt_version = self._get_default_prompt_version()
+                self._conversations[conversation_id] = [
+                    {"role": "system", "content": get_system_prompt(prompt_version)}
+                ]
+            
+            messages = self._conversations[conversation_id]
+            message: Dict[str, Any] = {"role": role, "content": content}
+            
+            # 提取需要持久化的元数据
+            persist_meta = {}
+            if role == "assistant" and "tool_calls" in kwargs:
+                message["tool_calls"] = kwargs["tool_calls"]
+                persist_meta["tool_calls"] = kwargs["tool_calls"]
+            if role == "tool" and "tool_call_id" in kwargs:
+                message["tool_call_id"] = kwargs["tool_call_id"]
+                message["name"] = kwargs.get("name", "")
+                persist_meta["tool_call_id"] = kwargs["tool_call_id"]
+                persist_meta["tool_name"] = kwargs.get("name", "")
+            
+            # 保存元数据用于后续持久化
+            if persist_meta:
+                message["_persist_meta"] = persist_meta
+            
+            # 添加其他kwargs
+            for k, v in kwargs.items():
+                if k not in ("tool_calls", "tool_call_id", "name"):
+                    message[k] = v
+            
+            messages.append(message)
 
-        # 限制历史消息数量（保留 system + 最近 N 条）
-        if len(messages) > MAX_HISTORY_MESSAGES + 1:
-            system_msg = messages[0]
-            recent_messages = messages[-(MAX_HISTORY_MESSAGES):]
-            self._conversations[conversation_id] = [system_msg] + recent_messages
+            # 限制历史消息数量（保留 system + 最近 N 条）
+            if len(messages) > MAX_HISTORY_MESSAGES + 1:
+                system_msg = messages[0]
+                recent_messages = messages[-(MAX_HISTORY_MESSAGES):]
+                self._conversations[conversation_id] = [system_msg] + recent_messages
 
-    def invalidate_cache(self, conversation_id: Optional[str] = None):
+    async def invalidate_cache(self, conversation_id: Optional[str] = None):
         """
-        失效缓存
+        失效缓存（并发安全）
         
         Args:
             conversation_id: 指定会话ID，None 表示清空所有缓存
         """
-        if conversation_id:
-            if conversation_id in self._conversations:
-                del self._conversations[conversation_id]
-        else:
-            self._conversations.clear()
-            self._tools_schema_cache = None
+        async with self._cache_lock:
+            if conversation_id:
+                if conversation_id in self._conversations:
+                    del self._conversations[conversation_id]
+            else:
+                self._conversations.clear()
+                self._tools_schema_cache = None
 
     async def _get_tools_schema(self, force_refresh: bool = False) -> List[Dict[str, Any]]:
         """
         获取工具定义 schema（供 LLM function calling 使用）
-        带缓存机制，默认5分钟刷新一次
-        
-        Args:
-            force_refresh: 是否强制刷新缓存
+        带缓存机制，默认5分钟刷新一次，并发安全
         """
         import time
         
-        # 检查缓存
-        now = time.time()
-        if (not force_refresh 
-            and self._tools_schema_cache is not None 
-            and now - self._tools_cache_time < self._tools_cache_ttl):
-            return self._tools_schema_cache
-        
-        try:
-            client = get_mcp_client()
-            tools = await client.list_tools()
-
-            # 转换为 OpenAI function calling 格式
-            function_tools = []
-            for tool in tools:
-                function_tools.append({
-                    "type": "function",
-                    "function": {
-                        "name": tool.get("name", ""),
-                        "description": tool.get("description", ""),
-                        "parameters": tool.get("inputSchema", {
-                            "type": "object",
-                            "properties": {}
-                        })
-                    }
-                })
-
-            self._tools_schema_cache = function_tools
-            self._tools_cache_time = now
-            return function_tools
-        except Exception as e:
-            print(f"获取工具列表失败: {e}")
-            # 如果有缓存，失败时返回缓存
-            if self._tools_schema_cache is not None:
+        async with self._tools_cache_lock:
+            # 检查缓存
+            now = time.time()
+            if (not force_refresh 
+                and self._tools_schema_cache is not None 
+                and now - self._tools_cache_time < self._tools_cache_ttl):
                 return self._tools_schema_cache
-            return []
+            
+            try:
+                if settings.MCP_DISABLED:
+                    logger.info("[AgentEngine] MCP已禁用，使用无工具模式")
+                    return []
+                client = await get_mcp_client_async()
+                tools = await client.list_tools()
+
+                # 转换为 OpenAI function calling 格式
+                function_tools = []
+                for tool in tools:
+                    function_tools.append({
+                        "type": "function",
+                        "function": {
+                            "name": tool.get("name", ""),
+                            "description": tool.get("description", ""),
+                            "parameters": tool.get("inputSchema", {
+                                "type": "object",
+                                "properties": {}
+                            })
+                        }
+                    })
+
+                self._tools_schema_cache = function_tools
+                self._tools_cache_time = now
+                logger.debug(f"[AgentEngine] 刷新工具schema缓存，共 {len(function_tools)} 个工具")
+                return function_tools
+            except Exception as e:
+                logger.warning(f"[AgentEngine] 获取工具列表失败: {e}")
+                # 如果有缓存，失败时返回缓存
+                if self._tools_schema_cache is not None:
+                    logger.info("[AgentEngine] 使用缓存的工具schema")
+                    return self._tools_schema_cache
+                return []
+
+    async def _call_llm_with_retry(self, request_body: Dict[str, Any]) -> httpx.Response:
+        """
+        调用LLM，带自动重试（网络错误/5xx重试，4xx不重试）
+        """
+        client = await self._get_http_client()
+        last_exception = None
+        
+        for attempt in range(settings.LLM_MAX_RETRIES + 1):
+            try:
+                response = await client.post(
+                    f"{settings.LLM_BASE_URL}/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {settings.LLM_API_KEY}",
+                        "Content-Type": "application/json"
+                    },
+                    json=request_body
+                )
+                
+                # 4xx错误（除了429限流）不重试
+                if 400 <= response.status_code < 500 and response.status_code != 429:
+                    return response
+                
+                # 5xx或429错误重试
+                if response.status_code >= 500 or response.status_code == 429:
+                    last_exception = Exception(f"LLM返回错误状态码: {response.status_code}")
+                    if attempt < settings.LLM_MAX_RETRIES:
+                        delay = 1.0 * (2 ** attempt)
+                        if response.status_code == 429:
+                            retry_after = response.headers.get("Retry-After")
+                            if retry_after:
+                                delay = float(retry_after)
+                        logger.warning(f"[AgentEngine] LLM调用失败 (尝试 {attempt+1}), {delay}秒后重试: HTTP {response.status_code}")
+                        await asyncio.sleep(delay)
+                        continue
+                
+                return response
+                
+            except (httpx.TransportError, asyncio.TimeoutError) as e:
+                last_exception = e
+                if attempt < settings.LLM_MAX_RETRIES:
+                    delay = 1.0 * (2 ** attempt)
+                    logger.warning(f"[AgentEngine] LLM网络错误 (尝试 {attempt+1}), {delay}秒后重试: {e}")
+                    await asyncio.sleep(delay)
+                    continue
+                raise
+        
+        raise last_exception or Exception("LLM调用失败")
 
     async def chat_stream(
         self,
@@ -323,15 +426,26 @@ class AgentEngine:
         Yields:
             SSE 事件流字符串
         """
+        request_id = f"chat_{datetime.now().strftime('%Y%m%d%H%M%S')}_{id(asyncio.current_task())}"
+        logger.info(f"[{request_id}] 开始处理用户消息，conversation_id={conversation_id}, 输入长度={len(user_input)}")
+        
         # 如果提供了db，先从数据库加载会话
         if db is not None:
-            await self._load_conversation_from_db(conversation_id, db)
+            try:
+                await self._load_conversation_from_db(conversation_id, db)
+            except Exception as e:
+                logger.error(f"[{request_id}] 从数据库加载会话失败: {e}")
+                yield {
+                    "type": "error",
+                    "data": {"message": f"加载会话历史失败: {str(e)}"}
+                }
+                return
 
         # 添加用户消息到缓存
-        self._add_message_to_cache(conversation_id, "user", user_input)
+        await self._add_message_to_cache(conversation_id, "user", user_input)
 
         # 获取当前消息列表（从缓存）
-        messages = self._get_messages_from_cache(conversation_id).copy()
+        messages = (await self._get_messages_from_cache(conversation_id)).copy()
 
         tool_calls_count = 0
         full_assistant_content = ""
@@ -339,171 +453,219 @@ class AgentEngine:
 
         while tool_calls_count < MAX_TOOL_CALLS:
             try:
-                import httpx
-
                 model_config = self.get_model_config()
+                logger.debug(f"[{request_id}] 使用模型: {model_config['name']}, 工具调用次数: {tool_calls_count}/{MAX_TOOL_CALLS}")
 
-                async with httpx.AsyncClient(timeout=120.0) as client:
-                    request_body = {
-                        "model": model_config["model"],
-                        "messages": messages,
-                        "stream": True,
-                        "temperature": model_config["temperature"],
-                        "max_tokens": model_config["max_tokens"],
+                request_body = {
+                    "model": model_config["model"],
+                    "messages": messages,
+                    "stream": True,
+                    "temperature": model_config["temperature"],
+                    "max_tokens": model_config["max_tokens"],
+                }
+
+                tools_schema = await self._get_tools_schema()
+                if tools_schema:
+                    request_body["tools"] = tools_schema
+                    request_body["tool_choice"] = "auto"
+
+                response = await self._call_llm_with_retry(request_body)
+                
+                if response.status_code != 200:
+                    error_text = await response.aread()
+                    error_msg = error_text.decode("utf-8", errors="replace")[:500]
+                    logger.error(f"[{request_id}] LLM调用失败: HTTP {response.status_code}, {error_msg}")
+                    yield {
+                        "type": "error",
+                        "data": {"message": f"LLM调用失败: {error_msg}"}
                     }
+                    return
 
-                    tools_schema = await self._get_tools_schema()
-                    if tools_schema:
-                        request_body["tools"] = tools_schema
-                        request_body["tool_choice"] = "auto"
+                current_content = ""
+                tool_call_arguments = ""
+                tool_call_name = ""
+                tool_call_id = ""
+                tool_start_emitted = False
 
-                    async with client.stream(
-                        "POST",
-                        f"{settings.LLM_BASE_URL}/chat/completions",
-                        headers={
-                            "Authorization": f"Bearer {settings.LLM_API_KEY}",
-                            "Content-Type": "application/json"
-                        },
-                        json=request_body
-                    ) as response:
-                        if response.status_code != 200:
-                            error_text = await response.aread()
-                            yield f"event: error\ndata: {json.dumps({'message': f'LLM调用失败: {error_text}'}, ensure_ascii=False)}\n\n"
-                            return
+                async for line in response.aiter_lines():
+                    if not line or not line.startswith("data: "):
+                        continue
 
-                        current_content = ""
-                        tool_call_arguments = ""
-                        tool_call_name = ""
-                        tool_start_emitted = False
+                    data = line[6:]
+                    if data == "[DONE]":
+                        break
 
-                        async for line in response.aiter_lines():
-                            if not line or not line.startswith("data: "):
-                                continue
+                    try:
+                        chunk = json.loads(data)
+                        delta = chunk["choices"][0].get("delta", {})
 
-                            data = line[6:]
-                            if data == "[DONE]":
-                                break
+                        if "content" in delta and delta["content"]:
+                            content_piece = delta["content"]
+                            current_content += content_piece
+                            yield {
+                                "type": "message",
+                                "data": {"content": content_piece}
+                            }
 
-                            try:
-                                chunk = json.loads(data)
-                                delta = chunk["choices"][0].get("delta", {})
+                        if "tool_calls" in delta and delta["tool_calls"]:
+                            tool_call_delta = delta["tool_calls"][0]
+                            if "id" in tool_call_delta and tool_call_delta["id"]:
+                                tool_call_id = tool_call_delta["id"]
+                            if "function" in tool_call_delta:
+                                func = tool_call_delta["function"]
+                                if "name" in func and func["name"]:
+                                    if not tool_start_emitted:
+                                        tool_call_name = func["name"]
+                                        yield {
+                                            "type": "tool_start",
+                                            "data": {"tool": tool_call_name}
+                                        }
+                                        tool_start_emitted = True
+                                    elif not tool_call_name:
+                                        tool_call_name = func["name"]
+                                if "arguments" in func:
+                                    tool_call_arguments += func["arguments"]
 
-                                if "content" in delta and delta["content"]:
-                                    content_piece = delta["content"]
-                                    current_content += content_piece
-                                    yield f"event: message\ndata: {json.dumps({'content': content_piece}, ensure_ascii=False)}\n\n"
+                    except json.JSONDecodeError:
+                        continue
 
-                                if "tool_calls" in delta and delta["tool_calls"]:
-                                    tool_call_delta = delta["tool_calls"][0]
-                                    if "function" in tool_call_delta:
-                                        func = tool_call_delta["function"]
-                                        if "name" in func and func["name"]:
-                                            if not tool_start_emitted:
-                                                tool_call_name = func["name"]
-                                                yield f"event: tool_start\ndata: {json.dumps({'tool': tool_call_name}, ensure_ascii=False)}\n\n"
-                                                tool_start_emitted = True
-                                            elif not tool_call_name:
-                                                tool_call_name = func["name"]
-                                        if "arguments" in func:
-                                            tool_call_arguments += func["arguments"]
+                full_assistant_content += current_content
 
-                            except json.JSONDecodeError:
-                                continue
+                if tool_call_name:
+                    tool_calls_count += 1
+                    if not tool_call_id:
+                        tool_call_id = f"call_{tool_calls_count}"
 
-                        full_assistant_content += current_content
+                    try:
+                        tool_args = json.loads(tool_call_arguments) if tool_call_arguments else {}
+                    except json.JSONDecodeError:
+                        logger.warning(f"[{request_id}] 工具参数解析失败，使用空参数: {tool_call_arguments[:200]}")
+                        tool_args = {}
 
-                        if tool_call_name:
-                            tool_calls_count += 1
-
-                            try:
-                                tool_args = json.loads(tool_call_arguments) if tool_call_arguments else {}
-                            except json.JSONDecodeError:
-                                tool_args = {}
-
-                            try:
-                                yield f"event: tool_running\ndata: {json.dumps({'tool': tool_call_name}, ensure_ascii=False)}\n\n"
-
-                                tool_result = await call_mcp_tool(tool_call_name, tool_args)
-                                tool_result_str = json.dumps(tool_result, ensure_ascii=False)
-
-                                yield f"event: tool_end\ndata: {json.dumps({'tool': tool_call_name, 'result': tool_result_str}, ensure_ascii=False)}\n\n"
-                                
-                                tool_calls_info.append({
-                                    "id": f"call_{tool_calls_count}",
-                                    "name": tool_call_name,
-                                    "arguments": tool_args,
-                                    "status": "success"
-                                })
-
-                            except Exception as e:
-                                tool_result_str = json.dumps({"error": str(e)}, ensure_ascii=False)
-                                yield f"event: tool_error\ndata: {json.dumps({'tool': tool_call_name, 'error': str(e)}, ensure_ascii=False)}\n\n"
-                                tool_calls_info.append({
-                                    "id": f"call_{tool_calls_count}",
-                                    "name": tool_call_name,
-                                    "arguments": tool_args,
-                                    "status": "failed",
-                                    "error": str(e)
-                                })
-
-                            tool_calls_for_msg = [
-                                {
-                                    "id": f"call_{tool_calls_count}",
-                                    "type": "function",
-                                    "function": {
-                                        "name": tool_call_name,
-                                        "arguments": tool_call_arguments
-                                    }
-                                }
-                            ]
-                            
-                            # 添加到本地messages列表用于下一轮LLM调用
-                            messages.append({
-                                "role": "assistant",
-                                "content": current_content if current_content else None,
-                                "tool_calls": tool_calls_for_msg
-                            })
-                            messages.append({
-                                "role": "tool",
-                                "tool_call_id": f"call_{tool_calls_count}",
-                                "content": tool_result_str,
-                                "name": tool_call_name
-                            })
-                            
-                            # 添加到缓存（带元数据）
-                            self._add_message_to_cache(
-                                conversation_id, "assistant",
-                                current_content if current_content else "",
-                                tool_calls=tool_calls_for_msg
-                            )
-                            self._add_message_to_cache(
-                                conversation_id, "tool",
-                                tool_result_str,
-                                tool_call_id=f"call_{tool_calls_count}",
-                                name=tool_call_name
-                            )
-
-                            continue
-
-                        # 没有工具调用，添加最终助手消息到缓存
-                        if current_content:
-                            self._add_message_to_cache(conversation_id, "assistant", current_content)
-
-                        done_data = {
-                            "message_id": datetime.now().isoformat(),
-                            "tool_calls": tool_calls_info
+                    try:
+                        yield {
+                            "type": "tool_running",
+                            "data": {"tool": tool_call_name}
                         }
-                        yield f"event: done\ndata: {json.dumps(done_data, ensure_ascii=False)}\n\n"
-                        return
+
+                        logger.debug(f"[{request_id}] 调用工具: {tool_call_name}, 参数: {json.dumps(tool_args, ensure_ascii=False)[:200]}")
+                        tool_result = await call_mcp_tool(tool_call_name, tool_args)
+                        tool_result_str = json.dumps(tool_result, ensure_ascii=False)
+
+                        yield {
+                            "type": "tool_end",
+                            "data": {"tool": tool_call_name, "result": tool_result_str[:2000]}
+                        }
+                        
+                        tool_calls_info.append({
+                            "id": tool_call_id,
+                            "name": tool_call_name,
+                            "arguments": tool_args,
+                            "status": "success"
+                        })
+                        logger.debug(f"[{request_id}] 工具 {tool_call_name} 调用成功")
+
+                    except CircuitBreakerOpenError as e:
+                        logger.warning(f"[{request_id}] 工具熔断器打开: {e}")
+                        error_msg = "工具服务暂时不可用，请稍后重试"
+                        tool_result_str = json.dumps({"error": error_msg}, ensure_ascii=False)
+                        yield {
+                            "type": "tool_error",
+                            "data": {"tool": tool_call_name, "error": error_msg}
+                        }
+                        tool_calls_info.append({
+                            "id": tool_call_id,
+                            "name": tool_call_name,
+                            "arguments": tool_args,
+                            "status": "circuit_open",
+                            "error": error_msg
+                        })
+                    except Exception as e:
+                        logger.error(f"[{request_id}] 工具 {tool_call_name} 调用失败: {e}", exc_info=True)
+                        error_msg = str(e)[:300]
+                        tool_result_str = json.dumps({"error": error_msg}, ensure_ascii=False)
+                        yield {
+                            "type": "tool_error",
+                            "data": {"tool": tool_call_name, "error": error_msg}
+                        }
+                        tool_calls_info.append({
+                            "id": tool_call_id,
+                            "name": tool_call_name,
+                            "arguments": tool_args,
+                            "status": "failed",
+                            "error": error_msg
+                        })
+
+                    tool_calls_for_msg = [
+                        {
+                            "id": tool_call_id,
+                            "type": "function",
+                            "function": {
+                                "name": tool_call_name,
+                                "arguments": tool_call_arguments
+                            }
+                        }
+                    ]
+                    
+                    # 添加到本地messages列表用于下一轮LLM调用（即使失败也继续，让LLM知道失败）
+                    messages.append({
+                        "role": "assistant",
+                        "content": current_content if current_content else None,
+                        "tool_calls": tool_calls_for_msg
+                    })
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tool_call_id,
+                        "content": tool_result_str,
+                        "name": tool_call_name
+                    })
+                    
+                    # 添加到缓存（带元数据）
+                    await self._add_message_to_cache(
+                        conversation_id, "assistant",
+                        current_content if current_content else "",
+                        tool_calls=tool_calls_for_msg
+                    )
+                    await self._add_message_to_cache(
+                        conversation_id, "tool",
+                        tool_result_str,
+                        tool_call_id=tool_call_id,
+                        name=tool_call_name
+                    )
+
+                    continue
+
+                # 没有工具调用，添加最终助手消息到缓存
+                if current_content:
+                    await self._add_message_to_cache(conversation_id, "assistant", current_content)
+
+                done_data = {
+                    "message_id": datetime.now().isoformat(),
+                    "tool_calls": tool_calls_info,
+                    "request_id": request_id
+                }
+                yield {
+                    "type": "done",
+                    "data": done_data
+                }
+                logger.info(f"[{request_id}] 对话处理完成，回复长度={len(current_content)}, 工具调用次数={tool_calls_count}")
+                return
 
             except Exception as e:
                 import traceback
-                print(f"[AgentEngine] 对话异常: {e}\n{traceback.format_exc()}")
-                yield f"event: error\ndata: {json.dumps({'message': f'对话处理异常: {str(e)}'}, ensure_ascii=False)}\n\n"
+                logger.error(f"[{request_id}] 对话异常: {e}\n{traceback.format_exc()}")
+                yield {
+                    "type": "error",
+                    "data": {"message": f'对话处理异常: {str(e)}', "request_id": request_id}
+                }
                 return
 
         # 达到最大工具调用次数
-        yield f"event: done\ndata: {json.dumps({'message': '已达到最大工具调用次数', 'tool_calls': tool_calls_info}, ensure_ascii=False)}\n\n"
+        logger.warning(f"[{request_id}] 达到最大工具调用次数 {MAX_TOOL_CALLS}")
+        yield {
+            "type": "done",
+            "data": {"message": "已达到最大工具调用次数", "tool_calls": tool_calls_info, "request_id": request_id}
+        }
 
     async def chat(
         self,
@@ -526,23 +688,20 @@ class AgentEngine:
         """
         full_response = ""
         async for event in self.chat_stream(conversation_id, user_input, user_id, db):
-            if event.startswith("event: message"):
-                data_str = event.split("data: ", 1)[1].strip()
-                try:
-                    data = json.loads(data_str)
-                    full_response += data.get("content", "")
-                except json.JSONDecodeError:
-                    pass
+            if isinstance(event, dict) and event.get("type") == "message":
+                full_response += event.get("data", {}).get("content", "")
 
         return full_response
 
-    def clear_conversation(self, conversation_id: str):
+    async def clear_conversation(self, conversation_id: str):
         """清空会话缓存"""
-        self.invalidate_cache(conversation_id)
+        await self.invalidate_cache(conversation_id)
 
-    def get_conversation_history(self, conversation_id: str) -> List[Dict[str, Any]]:
-        """获取会话历史（仅从缓存）"""
-        return self._get_messages_from_cache(conversation_id)
+    async def get_conversation_history(self, conversation_id: str, db: Optional["Session"] = None) -> List[Dict[str, Any]]:
+        """获取会话历史"""
+        if db is not None:
+            return await self._load_conversation_from_db(conversation_id, db)
+        return await self._get_messages_from_cache(conversation_id)
     
     def get_cached_conversation_ids(self) -> List[str]:
         """获取当前缓存中的所有会话ID"""
@@ -550,24 +709,60 @@ class AgentEngine:
     
     def get_cache_stats(self) -> Dict[str, Any]:
         """获取缓存统计信息"""
+        import time
         return {
             "cached_count": len(self._conversations),
             "max_cached": MAX_CACHED_CONVERSATIONS,
             "tools_cached": self._tools_schema_cache is not None,
             "tools_cache_age_seconds": (
-                datetime.now().timestamp() - self._tools_cache_time 
+                time.time() - self._tools_cache_time 
                 if self._tools_cache_time else 0
-            )
+            ),
+            "http_client_initialized": self._http_client is not None and not self._http_client.is_closed
         }
 
 
 # 全局 Agent 引擎实例
 _agent_engine: Optional[AgentEngine] = None
+_agent_engine_lock = asyncio.Lock()
+
+
+async def get_agent_engine_async() -> AgentEngine:
+    """获取 Agent 引擎单例（异步版本）"""
+    global _agent_engine
+    
+    if _agent_engine is None:
+        async with _agent_engine_lock:
+            if _agent_engine is None:
+                _agent_engine = AgentEngine()
+    
+    return _agent_engine
 
 
 def get_agent_engine() -> AgentEngine:
-    """获取 Agent 引擎单例"""
+    """
+    获取 Agent 引擎单例（同步版本，不保证初始化HTTP客户端）
+    注意：首次使用前建议调用 get_agent_engine_async() 确保完整初始化
+    """
     global _agent_engine
     if _agent_engine is None:
-        _agent_engine = AgentEngine()
+        # 同步创建（在异步上下文中实际会由get_agent_engine_async处理）
+        import asyncio
+        try:
+            loop = asyncio.get_event_loop()
+            if loop.is_running():
+                # 在事件循环中，直接创建，异步方法会处理初始化
+                _agent_engine = AgentEngine()
+            else:
+                _agent_engine = loop.run_until_complete(get_agent_engine_async())
+        except RuntimeError:
+            _agent_engine = AgentEngine()
     return _agent_engine
+
+
+async def cleanup_agent_engine():
+    """清理Agent引擎资源（应用关闭时调用）"""
+    global _agent_engine
+    if _agent_engine is not None:
+        await _agent_engine.close()
+        _agent_engine = None

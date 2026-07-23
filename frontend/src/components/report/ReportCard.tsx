@@ -109,17 +109,20 @@ function ReportCard({ report, onClickPath, accent = 'default' }: ReportCardProps
   const handleClick = () => {
     // 兼容多种字段名：report_id / id
     const reportId = report.report_id ?? (report as any).id;
-    const path = onClickPath || `/reports/${reportId}`;
-    if (reportId != null) {
+    const path = onClickPath ? onClickPath.replace(/\{id\}/g, String(reportId)) : `/reports/${reportId}`;
+    
+    if (reportId != null && reportId !== undefined && String(reportId) !== '') {
+      console.log('[ReportCard] 跳转到报告详情:', { reportId, path, report_title: report.report_title });
       navigate(path);
     } else {
-      console.warn('[ReportCard] 报告ID不存在，无法跳转', report);
+      console.warn('[ReportCard] 报告ID不存在，无法跳转', { report, reportId, onClickPath });
     }
   };
 
   const handleButtonClick = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    console.log('[ReportCard] 查看按钮被点击');
     handleClick();
   };
 

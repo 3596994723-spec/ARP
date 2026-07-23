@@ -1,7 +1,99 @@
 import { create } from 'zustand';
-import type { Conversation, ChatMessage } from '@/types';
+import type { Conversation, ChatMessage, SuggestedAction } from '@/types';
 import * as chatApi from '@/api/chat';
 import type { ToolCallInfo } from '@/api/chat';
+
+// 根据工具调用生成建议操作
+function generateSuggestedActions(toolCalls?: ToolCallInfo[]): SuggestedAction[] {
+  if (!toolCalls || toolCalls.length === 0) return [];
+  
+  const actions: SuggestedAction[] = [];
+  
+  toolCalls.forEach((tc) => {
+    if (tc.status !== 'success') return;
+    
+    const toolName = tc.name.toLowerCase();
+    
+    // 生成报告相关的工具
+    if (toolName.includes('report') || toolName.includes('generate_report') || toolName.includes('生成报告')) {
+      // 尝试从 result 中解析 report_id
+      let reportId: number | null = null;
+      if (tc.result) {
+        try {
+          const parsed = JSON.parse(tc.result);
+          reportId = parsed.report_id || parsed.id || null;
+        } catch {
+          // 尝试从文本中提取数字
+          const match = tc.result.match(/report_id["\s:]+(\d+)/i);
+          if (match) reportId = parseInt(match[1], 10);
+        }
+      }
+      
+      if (reportId) {
+        actions.push({
+          id: `view-report-${reportId}`,
+          label: '查看完整报告',
+          type: 'navigate',
+          path: `/reports/${reportId}`,
+          icon: 'report',
+          variant: 'primary',
+        });
+      }
+    }
+    
+    // 指标分析相关的工具
+    if (toolName.includes('metric') || toolName.includes('analyze_metric') || toolName.includes('指标分析')) {
+      let taskId: number | null = null;
+      if (tc.result) {
+        try {
+          const parsed = JSON.parse(tc.result);
+          taskId = parsed.task_id || parsed.id || null;
+        } catch {
+          const match = tc.result.match(/task_id["\s:]+(\d+)/i);
+          if (match) taskId = parseInt(match[1], 10);
+        }
+      }
+      
+      if (taskId) {
+        actions.push({
+          id: `view-metrics-${taskId}`,
+          label: '查看指标看板',
+          type: 'navigate',
+          path: `/dashboard/${taskId}`,
+          icon: 'chart',
+          variant: 'secondary',
+        });
+      }
+    }
+    
+    // 风险分析相关的工具
+    if (toolName.includes('risk') || toolName.includes('风险')) {
+      let reportId: number | null = null;
+      if (tc.result) {
+        try {
+          const parsed = JSON.parse(tc.result);
+          reportId = parsed.report_id || parsed.id || null;
+        } catch {
+          const match = tc.result.match(/report_id["\s:]+(\d+)/i);
+          if (match) reportId = parseInt(match[1], 10);
+        }
+      }
+      
+      if (reportId) {
+        actions.push({
+          id: `view-risk-${reportId}`,
+          label: '查看风险报告',
+          type: 'navigate',
+          path: `/reports/${reportId}/risk`,
+          icon: 'alert',
+          variant: 'secondary',
+        });
+      }
+    }
+  });
+  
+  return actions;
+}
 
 interface ChatState {
   conversations: Conversation[];
@@ -175,20 +267,28 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   sendMessage: async (content: string) => {
     if (!content.trim()) return;
+    
+    // 双重检查：模块级变量 + Zustand state，确保同一时间只有一个发送请求
     if (isSendingMessage) {
-      console.warn('Already sending a message, skipping');
+      console.warn('[ChatStore] isSendingMessage is true, skipping sendMessage');
       return;
     }
 
     const state = get();
     if (state.isLoading) {
-      console.warn('Store is loading, skipping');
+      console.warn('[ChatStore] isLoading is true, skipping sendMessage');
+      // 同步状态：如果 state.isLoading 为 true 但 isSendingMessage 为 false，说明状态不同步，修正一下
+      if (!isSendingMessage) {
+        isSendingMessage = true;
+        activeRequestId = `msg_sync_${Date.now()}`;
+      }
       return;
     }
 
     const currentRequestId = `msg_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
     activeRequestId = currentRequestId;
     isSendingMessage = true;
+    console.debug(`[ChatStore ${currentRequestId}] Starting send message, content length: ${content.length}`);
 
     const userMsg: ChatMessage = {
       id: ++messageIdCounter,
@@ -307,24 +407,33 @@ export const useChatStore = create<ChatState>((set, get) => ({
           console.debug(`[Store ${currentRequestId}] Completing message, content length: ${fullContent?.length || 0}`);
           
           set((currentState) => {
-            const msgExists = currentState.messages.some((m) => m.id === assistantMsgId);
-            if (!msgExists) {
+            const msgIndex = currentState.messages.findIndex((m) => m.id === assistantMsgId);
+            if (msgIndex === -1) {
               console.warn(`[Store ${currentRequestId}] Assistant message ${assistantMsgId} not found in state`);
+              return {};
+            }
+            
+            const existingMsg = currentState.messages[msgIndex];
+            
+            // 去重保护：如果消息已经是非流式状态，说明已经完成过了，跳过更新
+            if (existingMsg && existingMsg.isStreaming === false) {
+              console.warn(`[Store ${currentRequestId}] Assistant message already completed (isStreaming=false), skipping duplicate onComplete`);
+              return {};
             }
 
             return {
-              messages: msgExists
-                ? currentState.messages.map((m) =>
-                    m.id === assistantMsgId
-                      ? {
-                          ...m,
-                          content: fullContent || m.content,
-                          isStreaming: false,
-                          tool_calls: toolCalls && toolCalls.length > 0 ? toolCalls : (m.tool_calls || []),
-                        }
-                      : m
-                  )
-                : currentState.messages,
+              messages: currentState.messages.map((m) =>
+                m.id === assistantMsgId
+                  ? {
+                      ...m,
+                      content: fullContent || m.content,
+                      isStreaming: false,
+                      requestId: currentRequestId,
+                      tool_calls: toolCalls && toolCalls.length > 0 ? toolCalls : (m.tool_calls || []),
+                      suggested_actions: generateSuggestedActions(toolCalls || m.tool_calls || []),
+                    }
+                  : m
+              ),
               isLoading: false,
               currentToolCalls: [],
               conversations: currentState.conversations.map((c) =>

@@ -106,19 +106,47 @@ export function getThemeColors(themeConfig?: ThemeConfig | null): ThemeColors {
   }
 
   try {
-    const { exportedColors } = themeConfig;
+    // 安全地获取 exportedColors，避免使用解构可能导致的问题
+    const exportedColors = themeConfig?.exportedColors;
     
     // 同样对 exportedColors 做完善的空值保护
     if (exportedColors == null || typeof exportedColors !== 'object' || Array.isArray(exportedColors)) {
       return { ...defaultExportedColors };
     }
 
+    // 过滤掉无效的值（undefined、null、非字符串）
+    const validColors: ThemeColors = {};
+    Object.keys(exportedColors).forEach((key) => {
+      const value = exportedColors[key];
+      if (typeof value === 'string' && value.trim() !== '') {
+        validColors[key] = value;
+      }
+    });
+
     return {
       ...defaultExportedColors,
-      ...exportedColors,
+      ...validColors,
     };
   } catch (error) {
     console.warn('[getThemeColors] 解析主题配置出错:', error);
-    return { ...defaultExportedColors };
+    // 出错时返回默认值，确保不会导致页面崩溃
+    try {
+      return { ...defaultExportedColors };
+    } catch {
+      // 终极兜底：直接返回一个新对象
+      return {
+        primary: '#0ea5e9',
+        secondary: '#06b6d4',
+        success: '#10b981',
+        warning: '#f59e0b',
+        danger: '#ef4444',
+        info: '#3b82f6',
+        background: '#ffffff',
+        surface: '#f8fafc',
+        text: '#0f172a',
+        textSecondary: '#64748b',
+        border: '#e2e8f0',
+      };
+    }
   }
 }

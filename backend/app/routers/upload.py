@@ -231,7 +231,7 @@ async def process_task(task_id: int, current_user: User = Depends(get_current_us
 @router.get("/tasks")
 async def list_tasks(
     page: int = 1,
-    page_size: int = 20,
+    page_size: int = 100,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -239,23 +239,19 @@ async def list_tasks(
     total = query.count()
     tasks = query.order_by(UploadTask.created_at.desc()).offset((page-1)*page_size).limit(page_size).all()
     
-    return success_response({
-        "items": [{
-            "task_id": t.id,
-            "task_no": t.task_no,
-            "task_name": t.task_name,
-            "report_period": t.report_period,
-            "company_name": t.company_name,
-            "task_status": t.task_status,
-            "current_stage": t.current_stage,
-            "progress_percent": t.progress_percent,
-            "created_at": t.created_at.isoformat() if t.created_at else ""
-        } for t in tasks],
-        "total": total,
-        "page": page,
-        "page_size": page_size,
-        "total_pages": (total + page_size - 1) // page_size
-    })
+    task_list = [{
+        "task_id": t.id,
+        "task_no": t.task_no,
+        "task_name": t.task_name,
+        "report_period": t.report_period,
+        "company_name": t.company_name,
+        "task_status": t.task_status,
+        "current_stage": t.current_stage,
+        "progress_percent": t.progress_percent,
+        "created_at": t.created_at.isoformat() if t.created_at else ""
+    } for t in tasks]
+    
+    return success_response(task_list)
 
 @router.get("/tasks/{task_id}")
 async def get_task(task_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):

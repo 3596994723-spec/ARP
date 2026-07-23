@@ -79,18 +79,43 @@ export const useReportStore = create<ReportState>((set, get) => ({
     try {
       const report = await reportApi.getReportDetail(reportId);
       
+      console.debug(`[ReportStore] fetchReportDetail raw data for report ${reportId}:`, {
+        hasChapters: !!report.chapters,
+        chaptersLength: report.chapters?.length || 0,
+        chapterCount: report.chapter_count,
+        reportStatus: report.report_status || report.generation_status || report.status,
+        keys: Object.keys(report),
+      });
+      
       // 确保 chapters 数据格式正确，兼容多种后端返回格式
-      let chapters = report.chapters || [];
+      let chapters: any[] = report.chapters || [];
       
       // 兼容：chapters 可能嵌套在其他字段中
       if (!chapters.length && (report as any).content?.chapters) {
         chapters = (report as any).content.chapters;
+        console.debug('[ReportStore] Using chapters from content.chapters');
       }
       if (!chapters.length && (report as any).report_content?.chapters) {
         chapters = (report as any).report_content.chapters;
+        console.debug('[ReportStore] Using chapters from report_content.chapters');
       }
       if (!chapters.length && Array.isArray((report as any).content)) {
         chapters = (report as any).content;
+        console.debug('[ReportStore] Using chapters from content (array)');
+      }
+      if (!chapters.length && (report as any).data?.chapters) {
+        chapters = (report as any).data.chapters;
+        console.debug('[ReportStore] Using chapters from data.chapters');
+      }
+      if (!chapters.length && (report as any).result?.chapters) {
+        chapters = (report as any).result.chapters;
+        console.debug('[ReportStore] Using chapters from result.chapters');
+      }
+      
+      if (chapters.length === 0) {
+        console.warn(`[ReportStore] No chapters found for report ${reportId}, report data keys:`, Object.keys(report));
+      } else {
+        console.debug(`[ReportStore] Found ${chapters.length} chapters for report ${reportId}`);
       }
       
       // 规范化章节数据：确保 chapter_no 是字符串，sections 存在

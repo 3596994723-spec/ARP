@@ -234,7 +234,7 @@ async def list_risk_reports(
         "high_risk_count": 2,
         "overall_level": "medium",
         "category_count": 3,
-        "summary": "经综合分析，XX科技有限公司2025年度财务风险等级为\"中等\"。",
+        "summary": "经综合分析，XX科技有限公司2025年度财务风险等级为“中等”。",
         "generated_at": "2025-01-15T11:00:00Z"
     }]
     

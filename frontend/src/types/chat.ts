@@ -9,6 +9,16 @@ export interface MessageCitation {
   end_index: number;
 }
 
+// 建议操作（分析完成后的引导按钮）
+export interface SuggestedAction {
+  id: string;
+  label: string;
+  type: 'navigate' | 'action';
+  path?: string;
+  icon?: string;
+  variant?: 'primary' | 'secondary';
+}
+
 // 单条消息
 export interface ChatMessage {
   id: number;
@@ -27,6 +37,7 @@ export interface ChatMessage {
     result?: string;
     error?: string;
   }>;
+  suggested_actions?: SuggestedAction[];
 }
 
 // 对话会话

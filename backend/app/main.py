@@ -1,16 +1,45 @@
 import time
 import uuid
+import logging
+import sys
+from typing import Dict, Any
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse, JSONResponse
+from sqlalchemy import text
 from app.config import settings
 from app.init_db import init_db
+from app.database import SessionLocal
 from app.routers import (
     system_router, upload_router, source_router, parse_router,
     analyze_router, conflict_router, report_router, risk_router,
     chat_router, auth_router, agent_router
 )
 from app.utils.response import error_response
+from app.services.mcp_client import get_mcp_client_async
+from app.agents.engine import get_agent_engine_async, cleanup_agent_engine
+
+
+def setup_logging():
+    """配置日志系统"""
+    log_level = logging.INFO
+    log_format = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+    
+    logging.basicConfig(
+        level=log_level,
+        format=log_format,
+        handlers=[
+            logging.StreamHandler(sys.stdout)
+        ]
+    )
+    
+    logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+
+
+setup_logging()
+logger = logging.getLogger(__name__)
 
 app = FastAPI(title="审报通API", version="1.0.0")
 
@@ -20,13 +49,25 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Accept", "X-Request-ID"],
+    expose_headers=["X-Request-ID", "X-Process-Time", "Content-Type"],
 )
 
 @app.middleware("http")
 async def add_request_info(request: Request, call_next):
-    request.state.request_id = str(uuid.uuid4())
+    request_id = str(uuid.uuid4())
+    request.state.request_id = request_id
     request.state.timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    start_time = time.time()
+    
     response = await call_next(request)
+    
+    process_time = (time.time() - start_time) * 1000
+    response.headers["X-Request-ID"] = request_id
+    response.headers["X-Process-Time"] = f"{process_time:.2f}ms"
+    
+    if process_time > 3000:
+        logger.warning(f"[{request_id}] 慢请求: {request.method} {request.url.path} 耗时 {process_time:.2f}ms")
+    
     return response
 
 app.include_router(system_router, prefix=settings.API_PREFIX)
@@ -44,23 +85,104 @@ app.include_router(agent_router, prefix=settings.API_PREFIX)
 @app.on_event("startup")
 async def startup_event():
     init_db()
+    settings.init_dirs()
+    
+    if settings.LLM_ENABLED:
+        try:
+            await get_agent_engine_async()
+            logger.info("Agent引擎初始化成功")
+        except Exception as e:
+            logger.warning(f"Agent引擎初始化失败（不影响启动）: {e}")
+    
+    logger.info("审报通API服务启动成功！")
     print("审报通API服务启动成功！")
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    logger.info("正在关闭审报通API服务...")
+    await cleanup_agent_engine()
+    logger.info("审报通API服务已关闭")
 
 @app.get("/", include_in_schema=False)
 async def root():
     return RedirectResponse(url="/docs")
 
 @app.get("/health")
-async def health():
-    return {"status": "ok"}
+async def health() -> Dict[str, Any]:
+    """基础健康检查"""
+    return {
+        "status": "ok",
+        "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "version": settings.VERSION
+    }
+
+@app.get("/health/detailed")
+async def health_detailed() -> Dict[str, Any]:
+    """详细健康检查（包含各组件状态）"""
+    health_status = {
+        "status": "ok",
+        "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "version": settings.VERSION,
+        "components": {}
+    }
+    
+    db_status = {"status": "unknown"}
+    try:
+        db = SessionLocal()
+        db.execute(text("SELECT 1"))
+        db.close()
+        db_status = {"status": "ok"}
+    except Exception as e:
+        db_status = {"status": "error", "message": str(e)[:200]}
+        health_status["status"] = "degraded"
+    health_status["components"]["database"] = db_status
+    
+    mcp_status = {"status": "unknown"}
+    if settings.MCP_DISABLED:
+        mcp_status = {"status": "disabled", "message": "MCP已临时禁用"}
+    elif settings.LLM_ENABLED:
+        try:
+            import asyncio
+            client = await asyncio.wait_for(get_mcp_client_async(), timeout=3.0)
+            mcp_healthy = await asyncio.wait_for(client.health_check(), timeout=3.0)
+            if mcp_healthy:
+                mcp_status = {"status": "ok"}
+            else:
+                mcp_status = {"status": "error", "message": "MCP健康检查失败"}
+                health_status["status"] = "degraded"
+        except asyncio.TimeoutError:
+            mcp_status = {"status": "timeout", "message": "MCP连接超时"}
+            health_status["status"] = "degraded"
+        except Exception as e:
+            mcp_status = {"status": "error", "message": str(e)[:200]}
+            health_status["status"] = "degraded"
+    else:
+        mcp_status = {"status": "disabled", "message": "LLM未启用"}
+    health_status["components"]["mcp"] = mcp_status
+    
+    engine_status = {"status": "unknown"}
+    try:
+        engine = await get_agent_engine_async()
+        cache_stats = engine.get_cache_stats()
+        engine_status = {
+            "status": "ok",
+            "cache_stats": cache_stats
+        }
+    except Exception as e:
+        engine_status = {"status": "error", "message": str(e)[:200]}
+    health_status["components"]["agent_engine"] = engine_status
+    
+    return health_status
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
+    request_id = getattr(request.state, "request_id", "unknown")
+    logger.error(f"[{request_id}] 未捕获异常: {exc}", exc_info=True)
     return JSONResponse(
         status_code=500,
         content=error_response(
             code=500,
             message=str(exc) or "Internal Server Error",
-            data=None
+            data={"request_id": request_id}
         )
     )

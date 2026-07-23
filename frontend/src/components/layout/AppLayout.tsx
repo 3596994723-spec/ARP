@@ -38,7 +38,7 @@ function AppLayout() {
         />
         <div
           className={clsx(
-            'fixed top-0 left-0 z-50 h-full w-72 max-w-[85vw] bg-white shadow-2xl transition-transform duration-300 ease-out md:hidden',
+            'fixed top-0 left-0 z-50 h-full w-70 max-w-[85vw] bg-white/95 backdrop-blur-md shadow-2xl transition-transform duration-300 ease-out md:hidden',
             mobileSidebarOpen ? 'translate-x-0' : '-translate-x-full'
           )}
         >

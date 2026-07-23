@@ -66,6 +66,9 @@ export interface ReportDetail {
   company_name: string;
   report_type_name: string;
   report_period: string;
+  report_status?: 'generated' | 'generating' | 'draft' | 'failed';
+  generation_status?: string;
+  status?: string;
   chapter_count: number;
   metric_count: number;
   conflict_count: number;

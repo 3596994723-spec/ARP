@@ -130,11 +130,24 @@ class Settings:
         return self.current_llm_model["name"]
 
     # MCP 配置
+    MCP_DISABLED: bool = os.getenv("MCP_DISABLED", "false").lower() == "true"
     MCP_TRANSPORT: str = os.getenv("MCP_TRANSPORT", "stdio")  # stdio 或 http
     MCP_COMMAND: str = os.getenv("MCP_COMMAND", "python")
     MCP_ARGS: str = os.getenv("MCP_ARGS", "../mcp-server/server.py")
     MCP_HTTP_URL: str = os.getenv("MCP_HTTP_URL", "http://localhost:8080/sse")
-
+    
+    # MCP 可靠性配置
+    MCP_TIMEOUT: int = int(os.getenv("MCP_TIMEOUT", "30"))  # 单次请求超时秒数
+    MCP_MAX_RETRIES: int = int(os.getenv("MCP_MAX_RETRIES", "2"))  # 最大重试次数
+    MCP_RECONNECT_DELAY: float = float(os.getenv("MCP_RECONNECT_DELAY", "1.0"))  # 重连延迟秒数
+    MCP_MAX_RECONNECT_ATTEMPTS: int = int(os.getenv("MCP_MAX_RECONNECT_ATTEMPTS", "3"))  # 最大重连次数
+    MCP_CIRCUIT_BREAKER_THRESHOLD: int = int(os.getenv("MCP_CIRCUIT_BREAKER_THRESHOLD", "5"))  # 熔断阈值（连续失败次数）
+    MCP_CIRCUIT_BREAKER_TIMEOUT: int = int(os.getenv("MCP_CIRCUIT_BREAKER_TIMEOUT", "30"))  # 熔断恢复时间秒数
+    
+    # LLM 可靠性配置
+    LLM_TIMEOUT: int = int(os.getenv("LLM_TIMEOUT", "120"))  # LLM请求超时秒数
+    LLM_MAX_RETRIES: int = int(os.getenv("LLM_MAX_RETRIES", "2"))  # LLM最大重试次数
+    
     AUTH_ENABLED: bool = os.getenv("AUTH_ENABLED", "true").lower() == "true"
     SECRET_KEY: str = os.getenv("SECRET_KEY", secrets.token_urlsafe(32))
     ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "1440"))

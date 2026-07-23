@@ -1,6 +1,6 @@
-import { Bot, User } from 'lucide-react';
+import { Bot, User, FileText, BarChart3, AlertTriangle, ArrowRight } from 'lucide-react';
 import { formatDateTime, unescapeText } from '@/utils/format';
-import type { MessageCitation as MessageCitationType } from '@/types/chat';
+import type { MessageCitation as MessageCitationType, SuggestedAction } from '@/types/chat';
 import MessageCitation from './MessageCitation';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -11,12 +11,23 @@ interface MessageBubbleProps {
   content: string;
   timestamp: string;
   citations?: MessageCitationType[];
+  suggestedActions?: SuggestedAction[];
   onCitationClick?: (citationId: number) => void;
+  onActionClick?: (action: SuggestedAction) => void;
 }
 
-function MessageBubble({ role, content, timestamp, citations, onCitationClick }: MessageBubbleProps) {
+function MessageBubble({ role, content, timestamp, citations, suggestedActions, onCitationClick, onActionClick }: MessageBubbleProps) {
   const isUser = role === 'user';
   const displayContent = unescapeText(content);
+
+  const getActionIcon = (iconName?: string) => {
+    switch (iconName) {
+      case 'report': return <FileText className="w-4 h-4" />;
+      case 'chart': return <BarChart3 className="w-4 h-4" />;
+      case 'alert': return <AlertTriangle className="w-4 h-4" />;
+      default: return <ArrowRight className="w-4 h-4" />;
+    }
+  };
 
   return (
     <div
@@ -119,6 +130,27 @@ function MessageBubble({ role, content, timestamp, citations, onCitationClick }:
                     citationNo={c.citation_no}
                     onClick={() => onCitationClick?.(c.citation_id)}
                   />
+                ))}
+              </div>
+            )}
+
+            {/* 建议操作按钮 */}
+            {suggestedActions && suggestedActions.length > 0 && (
+              <div className="mt-4 flex flex-wrap gap-2">
+                {suggestedActions.map((action) => (
+                  <button
+                    key={action.id}
+                    onClick={() => onActionClick?.(action)}
+                    className={clsx(
+                      'inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 min-h-10',
+                      action.variant === 'primary'
+                        ? 'bg-primary-500 text-white hover:bg-primary-600 shadow-sm hover:shadow'
+                        : 'bg-white text-primary-600 border border-primary-200 hover:bg-primary-50'
+                    )}
+                  >
+                    {getActionIcon(action.icon)}
+                    <span>{action.label}</span>
+                  </button>
                 ))}
               </div>
             )}

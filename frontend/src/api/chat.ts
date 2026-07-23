@@ -86,15 +86,15 @@ export const sendMessage = (
       }, COMPLETION_TIMEOUT);
     };
 
-    const complete = () => {
+    const complete = (source: string = 'unknown') => {
+      // 先设置标志，再检查，确保幂等性
       if (hasCompleted || hasError) {
-        console.debug(`[SSE ${requestId}] complete() called but already completed/error, skipping`);
+        console.debug(`[SSE ${requestId}] complete() called from [${source}] but already completed/error, skipping`);
         return;
       }
-
-      doneEventReceived = true;
       hasCompleted = true;
-      console.debug(`[SSE ${requestId}] Completing successfully, content length: ${fullContent.length}, tool calls: ${toolCalls.length}`);
+      doneEventReceived = true;
+      console.debug(`[SSE ${requestId}] Completing from [${source}], content length: ${fullContent.length}, tool calls: ${toolCalls.length}`);
 
       if (completionTimer) {
         clearTimeout(completionTimer);
@@ -192,7 +192,7 @@ export const sendMessage = (
               if (data.tool_calls) {
                 toolCalls = data.tool_calls;
               }
-              complete();
+              complete('done_event');
             } else if (eventType === 'error') {
               handleError(new Error(data.message || '未知错误'));
             }
@@ -211,12 +211,30 @@ export const sendMessage = (
             .read()
             .then(({ done, value }) => {
               if (done) {
+                // 处理缓冲区中剩余的数据
+                if (buffer.trim()) {
+                  const lines = buffer.split('\n');
+                  let currentEvent = '';
+                  let currentData = '';
+                  for (const line of lines) {
+                    const trimmedLine = line.replace(/\r$/, '');
+                    if (trimmedLine.startsWith('event: ')) {
+                      currentEvent = trimmedLine.slice(7).trim();
+                    } else if (trimmedLine.startsWith('data: ')) {
+                      currentData = trimmedLine.slice(6);
+                    }
+                  }
+                  if (currentEvent && currentData) {
+                    processEvent(currentEvent, currentData);
+                  }
+                }
+
                 if (!hasCompleted && !hasError) {
                   if (doneEventReceived) {
                     console.debug(`[SSE ${requestId}] Stream ended after done event, normal close`);
                   } else if (fullContent.length > 0) {
                     console.warn(`[SSE ${requestId}] Stream ended without 'done' event, but has partial content (${fullContent.length} chars), treating as complete`);
-                    complete();
+                    complete('stream_end_fallback');
                   } else {
                     console.warn(`[SSE ${requestId}] Stream ended without 'done' event and no content`);
                     handleError(new Error('连接已断开，请重试'));
@@ -231,27 +249,39 @@ export const sendMessage = (
               buffer = lines.pop() || '';
 
               let currentEvent = '';
-              let currentData = '';
+              let currentDataLines: string[] = [];
+
+              const dispatchEvent = () => {
+                if (currentEvent && currentDataLines.length > 0) {
+                  const dataStr = currentDataLines.join('\n');
+                  processEvent(currentEvent, dataStr);
+                }
+                currentEvent = '';
+                currentDataLines = [];
+              };
 
               for (const line of lines) {
                 if (hasCompleted || hasError) break;
+                
+                // 去掉行尾的 \r
+                const trimmedLine = line.replace(/\r$/, '');
 
-                if (line.startsWith('event: ')) {
-                  currentEvent = line.slice(7).trim();
-                } else if (line.startsWith('data: ')) {
-                  currentData = line.slice(6).trim();
-                  if (currentEvent) {
-                    processEvent(currentEvent, currentData);
-                    currentEvent = '';
-                    currentData = '';
+                if (trimmedLine === '') {
+                  // 空行表示事件结束
+                  dispatchEvent();
+                } else if (trimmedLine.startsWith('event: ')) {
+                  // 新的事件类型，如果之前有未分发的事件先分发
+                  if (currentEvent || currentDataLines.length > 0) {
+                    dispatchEvent();
                   }
-                } else if (line === '') {
-                  if (currentEvent && currentData) {
-                    processEvent(currentEvent, currentData);
-                  }
-                  currentEvent = '';
-                  currentData = '';
+                  currentEvent = trimmedLine.slice(7).trim();
+                } else if (trimmedLine.startsWith('data: ')) {
+                  currentDataLines.push(trimmedLine.slice(6));
+                } else if (trimmedLine.startsWith('data')) {
+                  // 处理data后面直接跟内容的情况（无空格）
+                  currentDataLines.push(trimmedLine.slice(4));
                 }
+                // 忽略注释行（以:开头）和其他行
               }
 
               if (!hasCompleted && !hasError) {

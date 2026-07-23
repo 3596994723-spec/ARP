@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useChatStore } from '@/stores/useChatStore';
 import { useUIStore } from '@/stores/useUIStore';
 import ChatHeader from './ChatHeader';
@@ -6,6 +7,7 @@ import WelcomeScreen from './WelcomeScreen';
 import MessageBubble from './MessageBubble';
 import ChatInput from './ChatInput';
 import TypingIndicator from './TypingIndicator';
+import type { SuggestedAction } from '@/types/chat';
 
 interface ChatPanelProps {
   onOpenMobileSidebar?: () => void;
@@ -14,6 +16,7 @@ interface ChatPanelProps {
 function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
   const { messages, isLoading, sendMessage, activeConversationId, conversations } = useChatStore();
   const { chatSidebarCollapsed, toggleChatSidebar } = useUIStore();
+  const navigate = useNavigate();
   const [inputValue, setInputValue] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -43,6 +46,13 @@ function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
     console.log('Citation clicked:', citationId);
   };
 
+  const handleActionClick = (action: SuggestedAction) => {
+    console.log('[ChatPanel] 建议操作被点击:', action);
+    if (action.type === 'navigate' && action.path) {
+      navigate(action.path);
+    }
+  };
+
   return (
     <div className="flex flex-col h-full bg-white flex-1 overflow-hidden">
       {/* Header */}
@@ -67,7 +77,9 @@ function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
                   content={message.content}
                   timestamp={message.timestamp}
                   citations={message.citations}
+                  suggestedActions={message.suggested_actions}
                   onCitationClick={handleCitationClick}
+                  onActionClick={handleActionClick}
                 />
               ))}
 

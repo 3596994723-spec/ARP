@@ -67,50 +67,90 @@ export function formatRelativeTime(dateStr: string | null | undefined): string {
 }
 
 // 处理文本转义字符
-export function unescapeText(text: string): string {
-  if (!text) return '';
-  let result = text
+export function unescapeText(text: string | null | undefined): string {
+  if (text == null || text === '') return '';
+  let result = String(text)
     .replace(/&quot;/g, '"')
     .replace(/&#34;/g, '"')
     .replace(/&apos;/g, "'")
     .replace(/&#39;/g, "'")
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>');
-  let output = '';
-  let i = 0;
-  while (i < result.length) {
-    if (result[i] === '\\' && i + 1 < result.length) {
-      const nextChar = result[i + 1];
-      switch (nextChar) {
-        case '"':
-          output += '"';
-          i += 2;
-          break;
-        case "'":
-          output += "'";
-          i += 2;
-          break;
-        case 'n':
-          output += '\n';
-          i += 2;
-          break;
-        case 't':
-          output += '\t';
-          i += 2;
-          break;
-        case '\\':
-          output += '\\';
-          i += 2;
-          break;
-        default:
-          output += result[i];
-          i += 1;
+    .replace(/&gt;/g, '>')
+    .replace(/&ldquo;/g, '\u201c')
+    .replace(/&rdquo;/g, '\u201d')
+    .replace(/&lsquo;/g, '\u2018')
+    .replace(/&rsquo;/g, '\u2019')
+    .replace(/&#8220;/g, '\u201c')
+    .replace(/&#8221;/g, '\u201d')
+    .replace(/&#8216;/g, '\u2018')
+    .replace(/&#8217;/g, '\u2019');
+  
+  let prevResult = '';
+  let maxIterations = 10;
+  while (prevResult !== result && maxIterations > 0) {
+    prevResult = result;
+    let output = '';
+    let i = 0;
+    while (i < result.length) {
+      if (result[i] === '\\' && i + 1 < result.length) {
+        const nextChar = result[i + 1];
+        switch (nextChar) {
+          case '"':
+            output += '"';
+            i += 2;
+            break;
+          case "'":
+            output += "'";
+            i += 2;
+            break;
+          case 'n':
+            output += '\n';
+            i += 2;
+            break;
+          case 't':
+            output += '\t';
+            i += 2;
+            break;
+          case 'r':
+            output += '\r';
+            i += 2;
+            break;
+          case '\\':
+            output += '\\';
+            i += 2;
+            break;
+          case '/':
+            output += '/';
+            i += 2;
+            break;
+          case '\u201c':
+            output += '\u201c';
+            i += 2;
+            break;
+          case '\u201d':
+            output += '\u201d';
+            i += 2;
+            break;
+          case '\u2018':
+            output += '\u2018';
+            i += 2;
+            break;
+          case '\u2019':
+            output += '\u2019';
+            i += 2;
+            break;
+          default:
+            output += nextChar;
+            i += 2;
+        }
+      } else {
+        output += result[i];
+        i += 1;
       }
-    } else {
-      output += result[i];
-      i += 1;
     }
+    result = output;
+    maxIterations--;
   }
-  return output;
+  return result;
 }

@@ -57,23 +57,41 @@
 
 @layer components {
   .page-container {
-    @apply p-4 md:p-6 max-w-7xl mx-auto;
+    @apply p-4 md:p-6 max-w-7xl mx-auto w-full;
   }
 
   .card-padding {
-    @apply p-5 md:p-6;
+    @apply p-4 md:p-5 lg:p-6;
   }
 
   .sidebar-nav-item {
-    @apply relative flex items-center gap-3 px-3 py-2.5 text-sm font-medium transition-all duration-200 rounded-lg;
+    @apply relative flex items-center gap-4 px-5 py-3.5 text-sm font-medium transition-all duration-200 rounded-xl group;
   }
 
   .sidebar-nav-item-active {
-    @apply bg-primary-50 text-primary-700;
+    @apply bg-primary-50 text-primary-700 shadow-inner-soft;
   }
 
   .sidebar-nav-item-inactive {
-    @apply text-slate-600 hover:bg-slate-50 hover:text-slate-900;
+    @apply text-slate-600 hover:bg-slate-100/60 hover:text-slate-900;
+  }
+
+  /* 响应式表格容器 */
+  .table-responsive {
+    @apply overflow-x-auto -mx-4 px-4 sm:mx-0 sm:px-0;
+  }
+
+  /* 响应式文字截断 */
+  .truncate-2 {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  /* 移动端安全区域 */
+  .safe-bottom {
+    padding-bottom: env(safe-area-inset-bottom, 0);
   }
 }
 
@@ -197,5 +215,18 @@
     100% {
       background-position: -200% 0;
     }
+  }
+
+  /* 侧边栏滚动条更细更柔和 */
+  .scrollbar-thin::-webkit-scrollbar {
+    width: 4px;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-thumb {
+    @apply bg-slate-300/60 rounded-full;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-thumb:hover {
+    @apply bg-slate-400/70;
   }
 }

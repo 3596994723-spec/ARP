@@ -349,10 +349,19 @@ function ReportDetailView() {
             ) : (
               <div className="text-center py-12">
                 <FileText className="w-16 h-16 text-slate-300 mx-auto mb-4" />
-                <p className="text-slate-500">暂无报告内容</p>
+                {(currentReport as any)?.generating || currentReport?.report_status === 'generating' ? (
+                  <>
+                    <p className="text-slate-700 font-medium mb-1">报告生成中</p>
+                    <p className="text-slate-500 text-sm mb-4">AI 正在撰写分析报告，请稍候...</p>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-slate-700 font-medium mb-1">暂无报告内容</p>
+                    <p className="text-slate-500 text-sm mb-4">该报告暂无章节内容</p>
+                  </>
+                )}
                 <Button
                   variant="primary"
-                  className="mt-4"
                   onClick={() => navigate('/reports')}
                 >
                   返回报告列表
