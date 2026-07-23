@@ -1,5 +1,16 @@
-import axios, { AxiosInstance, AxiosRequestConfig } from 'axios';
+import axios, { AxiosInstance, AxiosRequestConfig, AxiosResponse } from 'axios';
 import type { ApiResponse } from '@/types';
+import { parseError, isAuthError, isRetryable, getErrorSuggestion } from '@/utils/errors';
+
+// 扩展 AxiosError 类型以支持业务错误码
+declare module 'axios' {
+  interface AxiosError {
+    bizCode?: number;
+    friendlyMessage?: string;
+    suggestion?: string;
+    isRetryable?: boolean;
+  }
+}
 
 const request: AxiosInstance = axios.create({
   baseURL: '/api/v1',
@@ -68,15 +79,43 @@ request.interceptors.request.use(
 );
 
 request.interceptors.response.use(
-  (response) => {
+  (response: AxiosResponse) => {
     const res: ApiResponse = response.data;
-    if (res.code !== 0) {
-      return Promise.reject(new Error(res.message || '请求失败'));
+    // 业务成功：code === 0
+    if (res.code === 0) {
+      return res.data;
     }
-    return res.data;
+    // 业务错误：使用统一错误处理
+    const errorInfo = parseError(res);
+    const error = new Error(errorInfo.message) as any;
+    error.bizCode = errorInfo.code;
+    error.friendlyMessage = errorInfo.message;
+    error.suggestion = errorInfo.suggestion;
+    error.isRetryable = errorInfo.category === 'retryable';
+    error.data = res.data;
+    error.requestId = res.request_id;
+
+    // 认证错误：清除登录状态并跳转
+    if (isAuthError(res.code)) {
+      const isAuthRequest = response.config?.url?.includes('/auth/login') || response.config?.url?.includes('/auth/register');
+      if (!isAuthRequest) {
+        const token = getToken();
+        if (token) {
+          clearAuth();
+          if (window.location.pathname !== '/login') {
+            window.location.href = '/login';
+          }
+        }
+      }
+    }
+
+    return Promise.reject(error);
   },
   (error) => {
+    // HTTP 错误 / 网络错误
     const isAuthRequest = error.config?.url?.includes('/auth/login') || error.config?.url?.includes('/auth/register');
+
+    // 401 未授权处理
     if (error.response?.status === 401 && !isAuthRequest) {
       const token = getToken();
       if (token) {
@@ -86,6 +125,29 @@ request.interceptors.response.use(
         }
       }
     }
+
+    // 解析后端返回的业务错误（如果有）
+    if (error.response?.data?.code) {
+      const errorInfo = parseError(error.response.data);
+      error.bizCode = errorInfo.code;
+      error.friendlyMessage = errorInfo.message;
+      error.suggestion = errorInfo.suggestion;
+      error.isRetryable = errorInfo.category === 'retryable';
+      error.requestId = error.response.data.request_id;
+    } else {
+      // 网络错误或其他错误
+      const errorInfo = parseError(error);
+      error.bizCode = errorInfo.code;
+      error.friendlyMessage = errorInfo.message;
+      error.suggestion = errorInfo.suggestion;
+      error.isRetryable = errorInfo.category === 'retryable';
+    }
+
+    // 确保 message 是友好的
+    if (error.friendlyMessage && error.friendlyMessage !== error.message) {
+      error.message = error.friendlyMessage;
+    }
+
     return Promise.reject(error);
   }
 );
@@ -107,3 +169,6 @@ export const del = <T = any>(url: string, config?: AxiosRequestConfig): Promise<
 };
 
 export default request;
+
+// 导出错误处理工具，方便业务代码使用
+export { parseError, isRetryable, getErrorSuggestion, isAuthError };

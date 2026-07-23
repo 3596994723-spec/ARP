@@ -21,6 +21,7 @@ import httpx
 from app.config import settings
 from app.agents.prompts import get_system_prompt
 from app.services.mcp_client import call_mcp_tool, get_mcp_client_async, cleanup_mcp_client, CircuitBreakerOpenError
+from app.services.rag_service import get_knowledge_base_async
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -231,6 +232,17 @@ class AgentEngine:
             if len(history) > MAX_HISTORY_MESSAGES + 1:
                 system_msg = history[0]
                 recent_messages = history[-(MAX_HISTORY_MESSAGES):]
+                
+                # 确保截断后消息格式完整：如果第一条是tool role，说明被截断了对应的assistant消息
+                # 需要跳过这个不完整的tool消息
+                while recent_messages and recent_messages[0]["role"] == "tool":
+                    recent_messages = recent_messages[1:]
+                
+                # 同样检查：如果最后一条是assistant with tool_calls但没有对应的tool消息
+                # 也需要移除（因为可能还没完成工具调用）
+                while recent_messages and recent_messages[-1]["role"] == "assistant" and "tool_calls" in recent_messages[-1]:
+                    recent_messages = recent_messages[:-1]
+                
                 history = [system_msg] + recent_messages
             
             self._conversations[conversation_id] = history
@@ -293,6 +305,13 @@ class AgentEngine:
             if len(messages) > MAX_HISTORY_MESSAGES + 1:
                 system_msg = messages[0]
                 recent_messages = messages[-(MAX_HISTORY_MESSAGES):]
+                
+                # 确保截断后消息格式完整
+                while recent_messages and recent_messages[0]["role"] == "tool":
+                    recent_messages = recent_messages[1:]
+                while recent_messages and recent_messages[-1]["role"] == "assistant" and "tool_calls" in recent_messages[-1]:
+                    recent_messages = recent_messages[:-1]
+                
                 self._conversations[conversation_id] = [system_msg] + recent_messages
 
     async def invalidate_cache(self, conversation_id: Optional[str] = None):
@@ -444,8 +463,56 @@ class AgentEngine:
         # 添加用户消息到缓存
         await self._add_message_to_cache(conversation_id, "user", user_input)
 
+        # ========== RAG 知识库检索 ==========
+        rag_results = []
+        rag_context = ""
+        if settings.RAG_ENABLED:
+            try:
+                kb = await get_knowledge_base_async()
+                if kb.is_ready:
+                    # 执行语义搜索
+                    rag_results = await kb.search(user_input, top_k=settings.RAG_TOP_K)
+                    if rag_results:
+                        # 格式化为上下文字符串
+                        rag_context = kb.format_context(rag_results)
+                        logger.info(f"[{request_id}] RAG检索完成，命中 {len(rag_results)} 条知识")
+                        # 发送 rag_result 事件给前端
+                        yield {
+                            "type": "rag_result",
+                            "data": {
+                                "results": [
+                                    {
+                                        "title": r["title"],
+                                        "content": r["content"],
+                                        "source": r["source"],
+                                        "similarity": r["similarity"],
+                                        "category": r["category"],
+                                    }
+                                    for r in rag_results
+                                ]
+                            }
+                        }
+                else:
+                    logger.debug(f"[{request_id}] RAG索引尚未准备好，跳过检索")
+            except Exception as e:
+                logger.warning(f"[{request_id}] RAG检索异常: {e}")
+                # RAG失败不影响主流程
+        # ====================================
+
         # 获取当前消息列表（从缓存）
         messages = (await self._get_messages_from_cache(conversation_id)).copy()
+
+        # 如果有RAG上下文，注入到system prompt中
+        if rag_context:
+            # 找到system消息，在其后追加RAG上下文
+            for i, msg in enumerate(messages):
+                if msg.get("role") == "system":
+                    original_system = msg["content"]
+                    messages[i] = {
+                        "role": "system",
+                        "content": original_system + "\n\n" + rag_context
+                    }
+                    break
 
         tool_calls_count = 0
         full_assistant_content = ""
@@ -482,10 +549,16 @@ class AgentEngine:
                     return
 
                 current_content = ""
+                current_thinking = ""
                 tool_call_arguments = ""
                 tool_call_name = ""
                 tool_call_id = ""
                 tool_start_emitted = False
+
+                # 思维链解析状态
+                in_thinking = False
+                thinking_buffer = ""
+                message_buffer = ""
 
                 async for line in response.aiter_lines():
                     if not line or not line.startswith("data: "):
@@ -501,11 +574,103 @@ class AgentEngine:
 
                         if "content" in delta and delta["content"]:
                             content_piece = delta["content"]
-                            current_content += content_piece
-                            yield {
-                                "type": "message",
-                                "data": {"content": content_piece}
-                            }
+
+                            # ---- 思维链解析：逐块处理 thinking 标签 ----
+                            # 将新内容追加到对应缓冲区
+                            if in_thinking:
+                                thinking_buffer += content_piece
+                            else:
+                                message_buffer += content_piece
+
+                            # 循环检测标签（可能跨多个chunk）
+                            while True:
+                                if in_thinking:
+                                    # 在思考模式中，查找结束标签
+                                    end_idx = thinking_buffer.find("</thinking>")
+                                    if end_idx != -1:
+                                        # 找到结束标签，输出之前的思考内容
+                                        thinking_before_end = thinking_buffer[:end_idx]
+                                        if thinking_before_end:
+                                            current_thinking += thinking_before_end
+                                            yield {
+                                                "type": "thinking",
+                                                "data": {"content": thinking_before_end}
+                                            }
+                                        # 切换到消息模式，剩余内容移到message_buffer
+                                        in_thinking = False
+                                        message_buffer = thinking_buffer[end_idx + len("</thinking>"):]
+                                        thinking_buffer = ""
+                                    else:
+                                        # 没有找到结束标签，但可能有部分匹配
+                                        # 检查缓冲区末尾是否有不完整的结束标签
+                                        partial_end = ""
+                                        for i in range(min(len(thinking_buffer), len("</thinking>") - 1), 0, -1):
+                                            if "</thinking>".startswith(thinking_buffer[-i:]):
+                                                partial_end = thinking_buffer[-i:]
+                                                break
+                                        if partial_end and len(partial_end) < len("</thinking>"):
+                                            # 保留可能的部分匹配，发送前面的内容
+                                            send_part = thinking_buffer[:-len(partial_end)]
+                                            if send_part:
+                                                current_thinking += send_part
+                                                yield {
+                                                    "type": "thinking",
+                                                    "data": {"content": send_part}
+                                                }
+                                            thinking_buffer = partial_end
+                                        else:
+                                            # 没有部分匹配，全部发送
+                                            if thinking_buffer:
+                                                current_thinking += thinking_buffer
+                                                yield {
+                                                    "type": "thinking",
+                                                    "data": {"content": thinking_buffer}
+                                                }
+                                                thinking_buffer = ""
+                                        break
+                                else:
+                                    # 在消息模式中，查找开始标签
+                                    start_idx = message_buffer.find("<thinking>")
+                                    if start_idx != -1:
+                                        # 找到开始标签，先输出之前的消息内容
+                                        msg_before_start = message_buffer[:start_idx]
+                                        if msg_before_start:
+                                            current_content += msg_before_start
+                                            yield {
+                                                "type": "message",
+                                                "data": {"content": msg_before_start}
+                                            }
+                                        # 切换到思考模式，剩余内容移到thinking_buffer
+                                        in_thinking = True
+                                        thinking_buffer = message_buffer[start_idx + len("<thinking>"):]
+                                        message_buffer = ""
+                                    else:
+                                        # 没有找到开始标签，检查是否有部分匹配
+                                        partial_start = ""
+                                        for i in range(min(len(message_buffer), len("<thinking>") - 1), 0, -1):
+                                            if "<thinking>".startswith(message_buffer[-i:]):
+                                                partial_start = message_buffer[-i:]
+                                                break
+                                        if partial_start and len(partial_start) < len("<thinking>"):
+                                            # 保留可能的部分匹配，发送前面的内容
+                                            send_part = message_buffer[:-len(partial_start)]
+                                            if send_part:
+                                                current_content += send_part
+                                                yield {
+                                                    "type": "message",
+                                                    "data": {"content": send_part}
+                                                }
+                                            message_buffer = partial_start
+                                        else:
+                                            # 没有部分匹配，全部作为消息发送
+                                            if message_buffer:
+                                                current_content += message_buffer
+                                                yield {
+                                                    "type": "message",
+                                                    "data": {"content": message_buffer}
+                                                }
+                                                message_buffer = ""
+                                        break
 
                         if "tool_calls" in delta and delta["tool_calls"]:
                             tool_call_delta = delta["tool_calls"][0]
@@ -528,6 +693,20 @@ class AgentEngine:
 
                     except json.JSONDecodeError:
                         continue
+
+                # 流结束，flush残留的缓冲区
+                if in_thinking and thinking_buffer:
+                    current_thinking += thinking_buffer
+                    yield {
+                        "type": "thinking",
+                        "data": {"content": thinking_buffer}
+                    }
+                elif not in_thinking and message_buffer:
+                    current_content += message_buffer
+                    yield {
+                        "type": "message",
+                        "data": {"content": message_buffer}
+                    }
 
                 full_assistant_content += current_content
 

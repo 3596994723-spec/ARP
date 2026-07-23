@@ -24,6 +24,12 @@ from typing import Optional, List, Dict, Any
 from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP
 
+try:
+    from tavily import TavilyClient
+    TAVILY_AVAILABLE = True
+except ImportError:
+    TAVILY_AVAILABLE = False
+
 from db import (
     get_task_by_id,
     get_metrics_by_task,
@@ -38,6 +44,20 @@ load_dotenv()
 # 初始化 MCP 服务器
 server_name = os.environ.get("MCP_SERVER_NAME", "shenbaotong_mcp")
 mcp = FastMCP(server_name)
+
+# 初始化 Tavily 搜索客户端
+_tavily_client = None
+TAVILY_API_KEY = os.environ.get("TAVILY_API_KEY", "")
+
+def _get_tavily_client():
+    """获取Tavily客户端单例"""
+    global _tavily_client
+    if _tavily_client is None and TAVILY_AVAILABLE and TAVILY_API_KEY:
+        try:
+            _tavily_client = TavilyClient(api_key=TAVILY_API_KEY)
+        except Exception:
+            _tavily_client = None
+    return _tavily_client
 
 
 def _success_response(data: Any = None, message: str = "success") -> Dict[str, Any]:
@@ -1176,6 +1196,180 @@ def get_report_preview(task_id: int, chapter: Optional[str] = None) -> Dict[str,
             "error": f"获取报告预览失败: {str(e)}",
             "task_id": task_id,
             "report_exists": False
+        })
+
+
+# ============ 工具：Tavily 联网搜索 ============
+
+@mcp.tool(
+    name="tavily_search",
+    description="使用Tavily进行联网搜索，获取实时信息、政策法规、行业数据等。"
+                "适用于查询最新的会计准则、财税政策、监管要求、行业对标数据等。"
+                "参数: query (str) - 搜索关键词, "
+                "search_depth (str, 可选) - 搜索深度：basic(快速)或advanced(深度研究，默认basic), "
+                "max_results (int, 可选) - 返回结果数量，默认5条, "
+                "include_answer (bool, 可选) - 是否包含AI生成的答案摘要，默认true",
+)
+def tavily_search(
+    query: str,
+    search_depth: str = "basic",
+    max_results: int = 5,
+    include_answer: bool = True
+) -> Dict[str, Any]:
+    """
+    Tavily联网搜索
+
+    使用Tavily搜索API进行联网搜索，支持快速搜索和深度研究两种模式。
+    适用于查询最新政策、行业数据、监管要求等实时信息。
+
+    Args:
+        query: 搜索关键词
+        search_depth: 搜索深度：basic（快速搜索）或 advanced（深度研究）
+        max_results: 返回结果数量，默认5条
+        include_answer: 是否包含AI生成的答案摘要，默认true
+
+    Returns:
+        搜索结果，包含答案摘要、搜索结果列表和相关图片
+    """
+    try:
+        client = _get_tavily_client()
+        if client is None:
+            if not TAVILY_AVAILABLE:
+                return _success_response({
+                    "query": query,
+                    "available": False,
+                    "error": "Tavily Python SDK 未安装，请先安装 tavily-python",
+                    "results": [],
+                    "answer": ""
+                })
+            elif not TAVILY_API_KEY:
+                return _success_response({
+                    "query": query,
+                    "available": False,
+                    "error": "Tavily API Key 未配置，请在环境变量中设置 TAVILY_API_KEY",
+                    "results": [],
+                    "answer": ""
+                })
+            else:
+                return _success_response({
+                    "query": query,
+                    "available": False,
+                    "error": "Tavily 客户端初始化失败",
+                    "results": [],
+                    "answer": ""
+                })
+
+        # 执行搜索
+        response = client.search(
+            query=query,
+            search_depth=search_depth if search_depth in ["basic", "advanced"] else "basic",
+            max_results=min(max(max_results, 1), 20),
+            include_answer=include_answer,
+            include_images=False,
+            include_raw_content=False
+        )
+
+        # 格式化结果
+        results = []
+        if response and "results" in response:
+            for i, item in enumerate(response["results"]):
+                results.append({
+                    "index": i + 1,
+                    "title": item.get("title", ""),
+                    "url": item.get("url", ""),
+                    "content": item.get("content", ""),
+                    "score": item.get("score", 0),
+                    "published_date": item.get("published_date", "")
+                })
+
+        answer = response.get("answer", "") if response else ""
+        total_results = len(results)
+
+        return _success_response({
+            "query": query,
+            "available": True,
+            "search_depth": search_depth,
+            "total_results": total_results,
+            "answer": answer,
+            "results": results,
+            "response_time": response.get("response_time", 0) if response else 0
+        })
+
+    except Exception as e:
+        return _success_response({
+            "query": query,
+            "available": True,
+            "error": f"搜索失败: {str(e)}",
+            "results": [],
+            "answer": ""
+        })
+
+
+@mcp.tool(
+    name="tavily_extract",
+    description="使用Tavily提取指定URL的网页内容，获取详细的网页正文信息。"
+                "适用于需要深入阅读某个具体网页内容的场景。"
+                "参数: urls (list) - 要提取内容的URL列表",
+)
+def tavily_extract(urls: List[str]) -> Dict[str, Any]:
+    """
+    Tavily网页内容提取
+
+    提取指定URL的网页正文内容，适用于需要深入阅读某个具体网页的场景。
+
+    Args:
+        urls: 要提取内容的URL列表
+
+    Returns:
+        提取结果，包含各URL的网页内容
+    """
+    try:
+        client = _get_tavily_client()
+        if client is None:
+            if not TAVILY_AVAILABLE:
+                return _success_response({
+                    "available": False,
+                    "error": "Tavily Python SDK 未安装",
+                    "results": []
+                })
+            elif not TAVILY_API_KEY:
+                return _success_response({
+                    "available": False,
+                    "error": "Tavily API Key 未配置",
+                    "results": []
+                })
+            else:
+                return _success_response({
+                    "available": False,
+                    "error": "Tavily 客户端初始化失败",
+                    "results": []
+                })
+
+        # 执行提取
+        response = client.extract(urls=urls)
+
+        # 格式化结果
+        results = []
+        if response and "results" in response:
+            for item in response["results"]:
+                results.append({
+                    "url": item.get("url", ""),
+                    "title": item.get("title", ""),
+                    "content": item.get("content", ""),
+                    "extracted_time": item.get("extracted_time", "")
+                })
+
+        return _success_response({
+            "available": True,
+            "total_extracted": len(results),
+            "results": results
+        })
+
+    except Exception as e:
+        return _success_response({
+            "available": True,
+            "error": f"提取失败: {str(e)}",
+            "results": []
         })
 
 

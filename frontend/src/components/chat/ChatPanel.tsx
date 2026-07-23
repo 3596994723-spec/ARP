@@ -2,11 +2,13 @@ import { useState, useRef, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useChatStore } from '@/stores/useChatStore';
 import { useUIStore } from '@/stores/useUIStore';
+import { useReportStore } from '@/stores/useReportStore';
 import ChatHeader from './ChatHeader';
 import WelcomeScreen from './WelcomeScreen';
 import MessageBubble from './MessageBubble';
 import ChatInput from './ChatInput';
 import TypingIndicator from './TypingIndicator';
+import CitationDrawer from '@/components/report/CitationDrawer';
 import type { SuggestedAction } from '@/types/chat';
 
 interface ChatPanelProps {
@@ -14,8 +16,9 @@ interface ChatPanelProps {
 }
 
 function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
-  const { messages, isLoading, sendMessage, activeConversationId, conversations } = useChatStore();
+  const { messages, isLoading, sendMessage, activeConversationId, conversations, currentThinking, isThinking, currentRagResults, retryLastMessage } = useChatStore();
   const { chatSidebarCollapsed, toggleChatSidebar } = useUIStore();
+  const { openCitationDetail } = useReportStore();
   const navigate = useNavigate();
   const [inputValue, setInputValue] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -43,7 +46,7 @@ function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
   };
 
   const handleCitationClick = (citationId: number) => {
-    console.log('Citation clicked:', citationId);
+    openCitationDetail(citationId);
   };
 
   const handleActionClick = (action: SuggestedAction) => {
@@ -70,18 +73,33 @@ function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
             <WelcomeScreen onQuestionClick={handleQuestionClick} />
           ) : (
             <>
-              {messages.map((message) => (
-                <MessageBubble
-                  key={message.id}
-                  role={message.role as 'user' | 'assistant'}
-                  content={message.content}
-                  timestamp={message.timestamp}
-                  citations={message.citations}
-                  suggestedActions={message.suggested_actions}
-                  onCitationClick={handleCitationClick}
-                  onActionClick={handleActionClick}
-                />
-              ))}
+              {messages.map((message, index) => {
+                // 只有最后一条AI消息且正在流式输出时显示思考面板
+                const isLastAIMessage = message.role === 'assistant' && index === messages.length - 1;
+                const showThinking = isLastAIMessage && currentThinking;
+                const showRag = isLastAIMessage && currentRagResults.length > 0;
+                const isError = !!message.error_message;
+                return (
+                  <MessageBubble
+                    key={message.id}
+                    role={message.role as 'user' | 'assistant'}
+                    content={message.content}
+                    timestamp={message.timestamp}
+                    citations={message.citations}
+                    suggestedActions={message.suggested_actions}
+                    thinkingContent={showThinking ? currentThinking : undefined}
+                    isThinking={showThinking ? isThinking : false}
+                    ragResults={showRag ? currentRagResults : undefined}
+                    isError={isError}
+                    errorCode={message.error_code}
+                    errorSuggestion={message.error_suggestion}
+                    errorRetryable={message.error_retryable}
+                    onCitationClick={handleCitationClick}
+                    onActionClick={handleActionClick}
+                    onRetry={isError && message.error_retryable ? retryLastMessage : undefined}
+                  />
+                );
+              })}
 
               {isLoading && <TypingIndicator />}
 
@@ -99,6 +117,9 @@ function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
         isLoading={isLoading}
         placeholder="输入您的问题，按 Enter 发送，Shift+Enter 换行..."
       />
+
+      {/* 溯源抽屉 */}
+      <CitationDrawer />
     </div>
   );
 }

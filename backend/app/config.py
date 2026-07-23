@@ -29,6 +29,9 @@ class Settings:
     ALLOWED_EXTENSIONS: list = ["xlsx", "xls", "pdf"]
     MAX_FILES_PER_TASK: int = int(os.getenv("MAX_FILES_PER_TASK", "10"))
 
+    # 是否使用真实财务分析引擎（否则使用模拟模式）
+    USE_REAL_ENGINE: bool = os.getenv("USE_REAL_ENGINE", "true").lower() == "true"
+
     UPLOAD_DIR: Path = BASE_DIR / "uploads"
     OUTPUT_DIR: Path = BASE_DIR / "output"
     DATA_DIR: Path = BASE_DIR / "data"
@@ -148,6 +151,41 @@ class Settings:
     LLM_TIMEOUT: int = int(os.getenv("LLM_TIMEOUT", "120"))  # LLM请求超时秒数
     LLM_MAX_RETRIES: int = int(os.getenv("LLM_MAX_RETRIES", "2"))  # LLM最大重试次数
     
+    # ========== RAG 知识库配置 ==========
+    RAG_ENABLED: bool = os.getenv("RAG_ENABLED", "true").lower() == "true"
+    EMBEDDING_MODEL: str = os.getenv("EMBEDDING_MODEL", "BAAI/bge-large-zh-v1.5")
+    EMBEDDING_BASE_URL: str = os.getenv("EMBEDDING_BASE_URL", "")  # 为空则复用 LLM_BASE_URL
+    EMBEDDING_API_KEY: str = os.getenv("EMBEDDING_API_KEY", "")  # 为空则复用 LLM_API_KEY
+    RAG_TOP_K: int = int(os.getenv("RAG_TOP_K", "3"))
+    FAISS_INDEX_PATH: str = os.getenv("FAISS_INDEX_PATH", "data/faiss/index.faiss")
+    KNOWLEDGE_BASE_PATH: str = os.getenv("KNOWLEDGE_BASE_PATH", "data/knowledge_base.json")
+
+    @property
+    def embedding_base_url(self) -> str:
+        """获取Embedding API Base URL，优先使用EMBEDDING_BASE_URL，否则复用LLM_BASE_URL"""
+        return self.EMBEDDING_BASE_URL or self.LLM_BASE_URL
+
+    @property
+    def embedding_api_key(self) -> str:
+        """获取Embedding API Key，优先使用EMBEDDING_API_KEY，否则复用LLM_API_KEY"""
+        return self.EMBEDDING_API_KEY or self.LLM_API_KEY
+
+    @property
+    def faiss_index_path_abs(self) -> Path:
+        """获取FAISS索引文件的绝对路径"""
+        p = Path(self.FAISS_INDEX_PATH)
+        if p.is_absolute():
+            return p
+        return BASE_DIR / self.FAISS_INDEX_PATH
+
+    @property
+    def knowledge_base_path_abs(self) -> Path:
+        """获取知识库JSON文件的绝对路径"""
+        p = Path(self.KNOWLEDGE_BASE_PATH)
+        if p.is_absolute():
+            return p
+        return BASE_DIR / self.KNOWLEDGE_BASE_PATH
+
     AUTH_ENABLED: bool = os.getenv("AUTH_ENABLED", "true").lower() == "true"
     SECRET_KEY: str = os.getenv("SECRET_KEY", secrets.token_urlsafe(32))
     ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "1440"))
@@ -156,6 +194,9 @@ class Settings:
     def init_dirs(cls):
         for d in [cls.UPLOAD_DIR, cls.OUTPUT_DIR, cls.DATA_DIR]:
             d.mkdir(parents=True, exist_ok=True)
+        # 创建 FAISS 索引目录
+        faiss_dir = settings.faiss_index_path_abs.parent
+        faiss_dir.mkdir(parents=True, exist_ok=True)
 
 
 settings = Settings()

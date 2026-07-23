@@ -112,8 +112,21 @@ function LoginView() {
           </div>
 
           {/* 底部信息 */}
-          <div className="text-white/50 text-sm">
-            © 2025 审报通 · 财务分析报告智能生成系统
+          <div className="space-y-3">
+            <div className="text-white/50 text-sm">
+              © 2025 审报通 · 财务分析报告智能生成系统
+            </div>
+            {/* Powered by TRAE */}
+            <div className="flex items-center gap-2">
+              <div className="w-5 h-5 rounded-md bg-white/15 flex items-center justify-center">
+                <svg viewBox="0 0 24 24" className="w-3 h-3 text-white/80" fill="currentColor">
+                  <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round" strokeLinejoin="round"/>
+                </svg>
+              </div>
+              <span className="text-white/60 text-xs">
+                Powered by <span className="text-white/80 font-medium">TRAE</span> 智能体平台
+              </span>
+            </div>
           </div>
         </div>
       </div>
@@ -237,6 +250,16 @@ function LoginView() {
                 立即注册
               </Link>
             </p>
+
+            {/* Powered by TRAE - 移动端可见 */}
+            <div className="pt-4 flex items-center justify-center gap-1.5 lg:hidden">
+              <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 text-primary-400" fill="currentColor">
+                <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round" strokeLinejoin="round"/>
+              </svg>
+              <span className="text-xs text-slate-400">
+                Powered by <span className="text-slate-500 font-medium">TRAE</span>
+              </span>
+            </div>
           </div>
         </div>
       </div>

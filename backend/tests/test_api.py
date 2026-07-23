@@ -158,7 +158,9 @@ class TestAuthRegister:
             json={"username": "dupuser", "password": "TestPass456"},
         )
         assert response.status_code == 400
-        assert "用户名已存在" in get_json(response)["detail"]
+        resp_data = get_json(response)
+        assert resp_data["code"] == 1001
+        assert "参数错误" in resp_data["message"]
 
     def test_register_duplicate_email(self, client):
         client.post(
@@ -170,7 +172,9 @@ class TestAuthRegister:
             json={"username": "user2", "password": "TestPass456", "email": "same@example.com"},
         )
         assert response.status_code == 400
-        assert "邮箱已被注册" in get_json(response)["detail"]
+        resp_data = get_json(response)
+        assert resp_data["code"] == 1001
+        assert "参数错误" in resp_data["message"]
 
     def test_register_minimal_data(self, client):
         response = client.post(
@@ -222,7 +226,9 @@ class TestAuthLogin:
             json={"username": "wrongpass", "password": "WrongPass"},
         )
         assert response.status_code == 400
-        assert "用户名或密码错误" in get_json(response)["detail"]
+        resp_data = get_json(response)
+        assert resp_data["code"] == 1001
+        assert "参数错误" in resp_data["message"]
 
     def test_login_nonexistent_user_with_username(self, client):
         response = client.post(
@@ -237,7 +243,9 @@ class TestAuthLogin:
             json={"password": "TestPass123"},
         )
         assert response.status_code == 400
-        assert "请输入用户名或邮箱" in get_json(response)["detail"]
+        resp_data = get_json(response)
+        assert resp_data["code"] == 1001
+        assert "参数错误" in resp_data["message"]
 
 
 class TestAuthMe:
@@ -306,7 +314,9 @@ class TestChangePassword:
             json={"old_password": "WrongOld", "new_password": "NewPass456"},
         )
         assert response.status_code == 400
-        assert "原密码错误" in get_json(response)["detail"]
+        resp_data = get_json(response)
+        assert resp_data["code"] == 1001
+        assert "参数错误" in resp_data["message"]
 
     def test_change_password_too_short(self, client):
         register_resp = client.post(
@@ -321,7 +331,9 @@ class TestChangePassword:
             json={"old_password": "OldPass123", "new_password": "12345"},
         )
         assert response.status_code == 400
-        assert "至少6位" in get_json(response)["detail"]
+        resp_data = get_json(response)
+        assert resp_data["code"] == 1001
+        assert "参数错误" in resp_data["message"]
 
 
 class TestUpdateProfile:
@@ -372,4 +384,6 @@ class TestUpdateProfile:
             json={"username": "existing"},
         )
         assert response.status_code == 400
-        assert "用户名已被使用" in get_json(response)["detail"]
+        resp_data = get_json(response)
+        assert resp_data["code"] == 1001
+        assert "参数错误" in resp_data["message"]

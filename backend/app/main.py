@@ -3,7 +3,7 @@ import uuid
 import logging
 import sys
 from typing import Dict, Any
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse, JSONResponse
 from sqlalchemy import text
@@ -13,9 +13,11 @@ from app.database import SessionLocal
 from app.routers import (
     system_router, upload_router, source_router, parse_router,
     analyze_router, conflict_router, report_router, risk_router,
-    chat_router, auth_router, agent_router
+    chat_router, auth_router, agent_router, citation_router,
+    statement_router
 )
 from app.utils.response import error_response
+from app.exceptions import AppError, get_http_status, ERROR_CODES
 from app.services.mcp_client import get_mcp_client_async
 from app.agents.engine import get_agent_engine_async, cleanup_agent_engine
 
@@ -81,6 +83,8 @@ app.include_router(risk_router, prefix=settings.API_PREFIX)
 app.include_router(chat_router, prefix=settings.API_PREFIX)
 app.include_router(auth_router, prefix=settings.API_PREFIX)
 app.include_router(agent_router, prefix=settings.API_PREFIX)
+app.include_router(citation_router, prefix=settings.API_PREFIX)
+app.include_router(statement_router, prefix=settings.API_PREFIX)
 
 @app.on_event("startup")
 async def startup_event():
@@ -174,15 +178,77 @@ async def health_detailed() -> Dict[str, Any]:
     
     return health_status
 
+@app.exception_handler(AppError)
+async def app_error_handler(request: Request, exc: AppError):
+    """统一处理应用层自定义异常"""
+    request_id = getattr(request.state, "request_id", "unknown")
+    http_status = get_http_status(exc.code)
+
+    # 日志中记录完整信息（包含技术细节）
+    if exc.detail:
+        logger.warning(f"[{request_id}] AppError [{exc.code}] {exc.message} | detail: {exc.detail}")
+    else:
+        logger.info(f"[{request_id}] AppError [{exc.code}] {exc.message}")
+
+    return JSONResponse(
+        status_code=http_status,
+        content=error_response(
+            code=exc.code,
+            message=exc.message,
+            data={"request_id": request_id}
+        )
+    )
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException):
+    """
+    处理 FastAPI 内置的 HTTPException，转换为统一格式
+    保留向后兼容：现有路由中使用的 HTTPException 仍然有效
+    """
+    request_id = getattr(request.state, "request_id", "unknown")
+    status_code = exc.status_code
+    detail = exc.detail
+
+    # 将 HTTP 状态码映射到业务错误码，提供友好提示
+    code_map = {
+        400: (1001, "参数错误，请检查输入"),
+        401: (1002, "未授权，请先登录"),
+        403: (1003, "权限不足，无法执行此操作"),
+        404: (1004, "资源不存在"),
+        422: (1001, "参数错误，请检查输入"),
+        429: (1005, "操作过于频繁，请稍后再试"),
+    }
+
+    biz_code, friendly_msg = code_map.get(status_code, (6001, ERROR_CODES[6001]))
+
+    # 日志中记录原始 detail 以便排查
+    logger.info(f"[{request_id}] HTTPException [{status_code}] detail={detail} -> biz_code={biz_code}")
+
+    return JSONResponse(
+        status_code=status_code,
+        content=error_response(
+            code=biz_code,
+            message=friendly_msg,
+            data={"request_id": request_id}
+        )
+    )
+
+
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
+    """全局异常兜底处理器，隐藏技术细节，返回友好提示"""
     request_id = getattr(request.state, "request_id", "unknown")
+
+    # 日志中记录完整错误堆栈（便于排查）
     logger.error(f"[{request_id}] 未捕获异常: {exc}", exc_info=True)
+
+    # 返回给前端的是友好的错误信息，不暴露技术细节
     return JSONResponse(
         status_code=500,
         content=error_response(
-            code=500,
-            message=str(exc) or "Internal Server Error",
+            code=6001,
+            message=ERROR_CODES[6001],  # "服务器开小差了，请稍后重试"
             data={"request_id": request_id}
         )
     )

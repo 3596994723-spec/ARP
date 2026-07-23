@@ -1,5 +1,6 @@
 import { get, post } from './index';
 import type { Conversation, ChatMessage } from '@/types';
+import { parseError } from '@/utils/errors';
 
 export interface ToolCallInfo {
   name: string;
@@ -9,8 +10,18 @@ export interface ToolCallInfo {
   error?: string;
 }
 
+export interface RagResultItem {
+  title: string;
+  content: string;
+  source: string;
+  similarity: number;
+  category?: string;
+}
+
 interface SendMessageCallbacks {
   onMessage?: (content: string, isDone?: boolean) => void;
+  onThinking?: (content: string, isDone?: boolean) => void;
+  onRagResult?: (results: RagResultItem[]) => void;
   onToolStart?: (toolName: string) => void;
   onToolEnd?: (toolName: string, result?: string) => void;
   onToolError?: (toolName: string, error?: string) => void;
@@ -70,6 +81,7 @@ export const sendMessage = (
     let hasCompleted = false;
     let hasError = false;
     let fullContent = '';
+    let fullThinking = '';
     let toolCalls: ToolCallInfo[] = [];
     let completionTimer: number | null = null;
     let doneEventReceived = false;
@@ -81,7 +93,14 @@ export const sendMessage = (
       completionTimer = window.setTimeout(() => {
         if (!hasCompleted && !hasError) {
           console.warn(`[SSE ${requestId}] Completion timeout after ${COMPLETION_TIMEOUT}ms`);
-          handleError(new Error('响应超时，请稍后重试'));
+          // 使用友好的超时错误
+          const errorInfo = parseError({ code: 5002 });
+          const err = new Error(errorInfo.message) as any;
+          err.bizCode = errorInfo.code;
+          err.friendlyMessage = errorInfo.message;
+          err.suggestion = errorInfo.suggestion;
+          err.isRetryable = errorInfo.category === 'retryable';
+          handleError(err);
         }
       }, COMPLETION_TIMEOUT);
     };
@@ -99,6 +118,11 @@ export const sendMessage = (
       if (completionTimer) {
         clearTimeout(completionTimer);
         completionTimer = null;
+      }
+
+      // 标记思考完成
+      if (fullThinking) {
+        callbacks.onThinking?.(fullThinking, true);
       }
 
       callbacks.onComplete?.(fullContent, toolCalls);
@@ -137,7 +161,26 @@ export const sendMessage = (
     })
       .then((response) => {
         if (!response.ok) {
-          throw new Error(`请求失败: ${response.status}`);
+          // 尝试从响应中解析错误信息
+          response.json().then((data) => {
+            const errorInfo = parseError(data);
+            const err = new Error(errorInfo.message) as any;
+            err.bizCode = errorInfo.code;
+            err.friendlyMessage = errorInfo.message;
+            err.suggestion = errorInfo.suggestion;
+            err.isRetryable = errorInfo.category === 'retryable';
+            handleError(err);
+          }).catch(() => {
+            // 无法解析响应体，使用状态码生成友好错误
+            const errorInfo = parseError({ code: response.status === 401 ? 1002 : 6001 });
+            const err = new Error(errorInfo.message) as any;
+            err.bizCode = errorInfo.code;
+            err.friendlyMessage = errorInfo.message;
+            err.suggestion = errorInfo.suggestion;
+            err.isRetryable = errorInfo.category === 'retryable';
+            handleError(err);
+          });
+          return;
         }
 
         const reader = response.body?.getReader();
@@ -161,6 +204,13 @@ export const sendMessage = (
               const contentPiece = data.content || '';
               fullContent += contentPiece;
               callbacks.onMessage?.(fullContent, false);
+            } else if (eventType === 'thinking') {
+              const thinkingPiece = data.content || '';
+              fullThinking += thinkingPiece;
+              callbacks.onThinking?.(fullThinking, false);
+            } else if (eventType === 'rag_result') {
+              const results = data.results || [];
+              callbacks.onRagResult?.(results);
             } else if (eventType === 'tool_start') {
               const toolName = data.tool || '';
               toolCalls.push({
@@ -194,7 +244,14 @@ export const sendMessage = (
               }
               complete('done_event');
             } else if (eventType === 'error') {
-              handleError(new Error(data.message || '未知错误'));
+              // 使用统一错误处理
+              const errorInfo = parseError(data);
+              const err = new Error(errorInfo.message) as any;
+              err.bizCode = errorInfo.code;
+              err.friendlyMessage = errorInfo.message;
+              err.suggestion = errorInfo.suggestion;
+              err.isRetryable = errorInfo.category === 'retryable';
+              handleError(err);
             }
           } catch (e) {
             console.warn(`[SSE ${requestId}] 解析 SSE 事件失败:`, e, dataStr);
@@ -237,7 +294,14 @@ export const sendMessage = (
                     complete('stream_end_fallback');
                   } else {
                     console.warn(`[SSE ${requestId}] Stream ended without 'done' event and no content`);
-                    handleError(new Error('连接已断开，请重试'));
+                    // 对话已断开，使用友好错误
+                    const errorInfo = parseError({ code: 5006 });
+                    const err = new Error(errorInfo.message) as any;
+                    err.bizCode = errorInfo.code;
+                    err.friendlyMessage = errorInfo.message;
+                    err.suggestion = errorInfo.suggestion;
+                    err.isRetryable = errorInfo.category === 'retryable';
+                    handleError(err);
                   }
                 }
                 return;

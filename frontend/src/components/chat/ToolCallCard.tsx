@@ -89,9 +89,18 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = ({
         onClick={() => setExpanded(!expanded)}
       >
         <Icon className={`w-4 h-4 ${config.color} ${config.spin ? 'animate-spin' : ''} flex-shrink-0`} />
-        <span className="text-sm font-medium text-gray-700 flex-1 truncate">
-          {statusText[status]}：{displayName}
-        </span>
+        <div className="flex items-center gap-1.5 flex-1 min-w-0">
+          <span className="text-sm font-medium text-gray-700 truncate">
+            {statusText[status]}：{displayName}
+          </span>
+          {/* MCP协议标识 */}
+          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-medium text-slate-500 flex-shrink-0">
+            <svg viewBox="0 0 24 24" className="w-2.5 h-2.5" fill="currentColor">
+              <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round" strokeLinejoin="round"/>
+            </svg>
+            MCP
+          </span>
+        </div>
         {expanded ? (
           <ChevronDown className="w-4 h-4 text-gray-400 flex-shrink-0" />
         ) : (

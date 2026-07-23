@@ -15,6 +15,7 @@ from app.models import Conversation, ChatMessage, User
 from app.utils.response import success_response
 from app.routers.auth import get_current_user
 from app.agents.engine import get_agent_engine
+from app.exceptions import ERROR_CODES
 
 router = APIRouter(prefix="/chat", tags=["聊天"])
 
@@ -123,6 +124,46 @@ async def get_messages(conversation_id: int, current_user: User = Depends(get_cu
     
     return success_response(items)
 
+
+def _save_assistant_message(db: Session, conversation_id: int, content: str, tool_calls_info: list = None):
+    """
+    保存助手消息到数据库（辅助函数，确保消息持久化）
+    
+    Args:
+        db: 数据库会话
+        conversation_id: 会话ID
+        content: 消息内容
+        tool_calls_info: 工具调用信息
+    """
+    if not content:
+        return
+    
+    try:
+        msg_metadata = json.dumps({"tool_calls": tool_calls_info}, ensure_ascii=False) if tool_calls_info else None
+        ai_msg = ChatMessage(
+            conversation_id=conversation_id,
+            role="assistant",
+            content=content,
+            message_type="text",
+            msg_metadata=msg_metadata
+        )
+        db.add(ai_msg)
+        
+        # 更新会话最后消息时间
+        conv = db.query(Conversation).filter(
+            Conversation.id == conversation_id
+        ).first()
+        if conv:
+            conv.last_message_at = datetime.now()
+        
+        db.commit()
+        logger.debug(f"[Chat] 助手消息已保存，长度={len(content)}")
+    except Exception as e:
+        logger.error(f"[Chat] 保存助手消息失败: {e}")
+        db.rollback()
+        raise
+
+
 @router.post("/conversations/{conversation_id}/messages")
 async def send_message(
     conversation_id: int,
@@ -149,6 +190,7 @@ async def send_message(
         """SSE 事件生成器"""
         full_response = ""
         tool_calls_info = []
+        saved = False
 
         try:
             agent_engine = get_agent_engine()
@@ -176,6 +218,27 @@ async def send_message(
                             "role": "assistant",
                             "content": content,
                             "done": False
+                        }, ensure_ascii=False)
+                    }
+
+                elif event_type == "thinking":
+                    # 思考内容（思维链）
+                    content = data.get("content", "")
+                    yield {
+                        "event": "thinking",
+                        "data": json.dumps({
+                            "content": content,
+                            "done": False
+                        }, ensure_ascii=False)
+                    }
+
+                elif event_type == "rag_result":
+                    # RAG 检索结果
+                    results = data.get("results", [])
+                    yield {
+                        "event": "rag_result",
+                        "data": json.dumps({
+                            "results": results
                         }, ensure_ascii=False)
                     }
 
@@ -247,43 +310,47 @@ async def send_message(
                             "tool_calls": tool_calls_info
                         }, ensure_ascii=False)
                     }
+                    # 正常结束时保存消息
+                    if full_response and not saved:
+                        _save_assistant_message(db, conversation_id, full_response, tool_calls_info)
+                        saved = True
 
                 elif event_type == "error":
-                    # 错误
+                    # 错误事件：将原始错误信息记录到日志，返回友好提示
+                    raw_error = data.get("message", "未知错误")
+                    logger.warning(f"[Chat SSE] Agent error event: {raw_error}")
                     yield {
                         "event": "error",
                         "data": json.dumps({
-                            "message": data.get("message", "未知错误")
+                            "code": 5001,
+                            "message": ERROR_CODES.get(5001, "AI服务暂时不可用，请稍后重试")
                         }, ensure_ascii=False)
                     }
 
-            # 保存助手消息到数据库
-            if full_response:
-                msg_metadata = json.dumps({"tool_calls": tool_calls_info}, ensure_ascii=False) if tool_calls_info else None
-                ai_msg = ChatMessage(
-                    conversation_id=conversation_id,
-                    role="assistant",
-                    content=full_response,
-                    message_type="text",
-                    msg_metadata=msg_metadata
-                )
-                db.add(ai_msg)
-
-                # 更新会话最后消息时间
-                conv = db.query(Conversation).filter(
-                    Conversation.id == conversation_id
-                ).first()
-                if conv:
-                    conv.last_message_at = datetime.now()
-
-                db.commit()
-
+        except asyncio.CancelledError:
+            # 客户端断开连接，保存已生成的内容
+            logger.info(f"[Chat] 客户端断开连接，保存已生成内容（{len(full_response)}字）")
+            if full_response and not saved:
+                _save_assistant_message(db, conversation_id, full_response, tool_calls_info)
+                saved = True
+            raise
         except Exception as e:
             import traceback
             logger.error(f"SSE事件生成异常: {e}\n{traceback.format_exc()}")
+            # 返回友好的错误信息，不暴露技术细节
             yield {
                 "event": "error",
-                "data": json.dumps({"message": f"处理消息时发生错误: {str(e)}"}, ensure_ascii=False)
+                "data": json.dumps({
+                    "code": 5001,
+                    "message": ERROR_CODES.get(5001, "AI服务暂时不可用，请稍后重试")
+                }, ensure_ascii=False)
             }
+        finally:
+            # 最终确保：如果有内容且还没保存，就保存
+            if full_response and not saved:
+                try:
+                    _save_assistant_message(db, conversation_id, full_response, tool_calls_info)
+                except Exception as save_err:
+                    logger.error(f"保存助手消息失败: {save_err}")
 
     return EventSourceResponse(event_generator())

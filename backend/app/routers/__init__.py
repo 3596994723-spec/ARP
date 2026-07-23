@@ -9,6 +9,8 @@ from app.routers.risk import router as risk_router
 from app.routers.chat import router as chat_router
 from app.routers.auth import router as auth_router
 from app.routers.agent import router as agent_router
+from app.routers.citation import router as citation_router
+from app.routers.statement import router as statement_router
 
 __all__ = [
     "system_router",
@@ -22,4 +24,6 @@ __all__ = [
     "chat_router",
     "auth_router",
     "agent_router",
+    "citation_router",
+    "statement_router",
 ]

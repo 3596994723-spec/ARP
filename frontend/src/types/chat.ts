@@ -30,6 +30,9 @@ export interface ChatMessage {
   tokens_used?: number;
   response_time_ms?: number;
   error_message?: string;
+  error_code?: number;
+  error_suggestion?: string;
+  error_retryable?: boolean;
   tool_calls?: Array<{
     name: string;
     status: 'pending' | 'running' | 'success' | 'failed';

@@ -130,11 +130,19 @@ function AgentChatView() {
             <span className="text-white text-sm font-bold">审</span>
           </div>
           <div>
-            <h1 className="text-base font-semibold text-slate-800">
-              审报通 · 财务分析助手
-            </h1>
+            <div className="flex items-center gap-2">
+              <h1 className="text-base font-semibold text-slate-800">
+                审报通 · 财务分析助手
+              </h1>
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-gradient-to-r from-primary-50 to-accent-50 border border-primary-100">
+                <svg viewBox="0 0 24 24" className="w-2.5 h-2.5 text-primary-500" fill="currentColor">
+                  <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round" strokeLinejoin="round"/>
+                </svg>
+                <span className="text-[10px] font-medium text-primary-600">TRAE智能体</span>
+              </span>
+            </div>
             <p className="text-xs text-slate-400">
-              基于 TRAE 智能体 · 专业财务报表分析
+              基于 TRAE 智能体平台 · MCP 协议 · 多 Agent 协作
             </p>
           </div>
         </div>

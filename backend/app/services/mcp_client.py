@@ -179,24 +179,57 @@ class StdioMCPClient(BaseMCPClient):
             # 启动异步读取任务
             self._start_reader_tasks()
 
-            # 发送 initialize 请求
-            init_response = await self._send_request_internal("initialize", {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {},
-                "clientInfo": {
-                    "name": "shenbaotong-backend",
-                    "version": "1.0.0"
+            # 发送 initialize 请求（注意：这里已持有锁，直接发送，不调用 _send_request_internal）
+            self._request_id += 1
+            request_id = self._request_id
+            
+            future = asyncio.get_event_loop().create_future()
+            self._pending_requests[request_id] = future
+            
+            request = {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {
+                        "name": "shenbaotong-backend",
+                        "version": "1.0.0"
+                    }
                 }
-            }, timeout=settings.MCP_TIMEOUT)
+            }
 
-            # 发送 initialized 通知
-            await self._send_notification("notifications/initialized", {})
+            request_str = json.dumps(request, ensure_ascii=False) + "\n"
+            
+            if not self.process or not self.process.stdin:
+                del self._pending_requests[request_id]
+                raise ConnectionError("MCP进程未启动或已断开")
+            
+            try:
+                self.process.stdin.write(request_str.encode("utf-8"))
+                await self.process.stdin.drain()
+            except (BrokenPipeError, ConnectionResetError) as e:
+                del self._pending_requests[request_id]
+                raise ConnectionError(f"MCP进程连接断开: {e}")
+        
+        # 等待响应（锁已释放）
+        try:
+            init_response = await asyncio.wait_for(future, timeout=settings.MCP_TIMEOUT)
+        except asyncio.TimeoutError:
+            if request_id in self._pending_requests:
+                del self._pending_requests[request_id]
+            stderr = await self._get_stderr_output()
+            raise asyncio.TimeoutError(f"MCP初始化超时 ({settings.MCP_TIMEOUT}s)\nstderr: {stderr}")
 
-            self._initialized = True
-            self._reconnect_count = 0
-            self._circuit_breaker.reset()
-            logger.info("[MCPClient] MCP 进程初始化成功")
-            return init_response
+        # 发送 initialized 通知（不需要锁或者单独获取锁）
+        await self._send_notification("notifications/initialized", {})
+
+        self._initialized = True
+        self._reconnect_count = 0
+        self._circuit_breaker.reset()
+        logger.info("[MCPClient] MCP 进程初始化成功")
+        return init_response
 
     async def call_tool(self, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """调用工具（带重试和熔断）"""
@@ -297,29 +330,58 @@ class StdioMCPClient(BaseMCPClient):
 
     async def _stdout_reader(self):
         """异步读取stdout"""
+        buffer = b""
         try:
             while self.process and self.process.stdout and not self.process.stdout.at_eof():
-                line = await self.process.stdout.readline()
-                if not line:
+                chunk = await self.process.stdout.read(8192)
+                if not chunk:
                     break
                 
-                try:
-                    response = json.loads(line.decode("utf-8"))
-                except json.JSONDecodeError:
-                    continue
+                buffer += chunk
                 
-                # 响应处理
-                if "id" in response:
-                    request_id = response["id"]
-                    if request_id in self._pending_requests:
-                        future = self._pending_requests.pop(request_id)
-                        if not future.done():
-                            if "error" in response:
-                                future.set_exception(Exception(
-                                    f"MCP 调用错误: {response['error'].get('message', 'Unknown error')}"
-                                ))
-                            else:
-                                future.set_result(response.get("result", {}))
+                # 按行分割处理
+                while b'\n' in buffer:
+                    line, buffer = buffer.split(b'\n', 1)
+                    line = line.strip()
+                    if not line:
+                        continue
+                    
+                    try:
+                        response = json.loads(line.decode("utf-8"))
+                    except json.JSONDecodeError:
+                        continue
+                    
+                    # 响应处理
+                    if "id" in response:
+                        request_id = response["id"]
+                        if request_id in self._pending_requests:
+                            future = self._pending_requests.pop(request_id)
+                            if not future.done():
+                                if "error" in response:
+                                    future.set_exception(Exception(
+                                        f"MCP 调用错误: {response['error'].get('message', 'Unknown error')}"
+                                    ))
+                                else:
+                                    future.set_result(response.get("result", {}))
+            
+            # 处理 buffer 中剩余的内容（如果最后一行没有换行）
+            if buffer.strip():
+                try:
+                    response = json.loads(buffer.strip().decode("utf-8"))
+                    if "id" in response:
+                        request_id = response["id"]
+                        if request_id in self._pending_requests:
+                            future = self._pending_requests.pop(request_id)
+                            if not future.done():
+                                if "error" in response:
+                                    future.set_exception(Exception(
+                                        f"MCP 调用错误: {response['error'].get('message', 'Unknown error')}"
+                                    ))
+                                else:
+                                    future.set_result(response.get("result", {}))
+                except json.JSONDecodeError:
+                    pass
+                    
         except asyncio.CancelledError:
             pass
         except Exception as e:

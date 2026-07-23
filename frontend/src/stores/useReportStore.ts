@@ -19,12 +19,13 @@ interface ReportState {
 
   citationDetail: CitationDetail | null;
   citationDrawerOpen: boolean;
+  citationLoading: boolean;
   initialized: boolean;
 
   fetchReportList: (params?: { page?: number; keyword?: string; status?: string }) => Promise<void>;
   fetchReportDetail: (reportId: number) => Promise<void>;
   setActiveChapter: (chapterNo: string) => void;
-  openCitationDetail: (citationId: number) => void;
+  openCitationDetail: (citationId: number) => Promise<void>;
   closeCitationDrawer: () => void;
   setSearchKeyword: (keyword: string) => void;
   setStatusFilter: (status: string) => void;
@@ -47,6 +48,7 @@ export const useReportStore = create<ReportState>((set, get) => ({
 
   citationDetail: null,
   citationDrawerOpen: false,
+  citationLoading: false,
   initialized: false,
 
   fetchReportList: async (params) => {
@@ -160,29 +162,43 @@ export const useReportStore = create<ReportState>((set, get) => ({
     set({ activeChapter: chapterNo });
   },
 
-  openCitationDetail: (citationId: number) => {
-    const { currentReport } = get();
-    if (!currentReport) return;
-    const citation = currentReport.citations.find((c) => c.citation_id === citationId);
-    if (citation) {
+  openCitationDetail: async (citationId: number) => {
+    set({ citationLoading: true, citationDrawerOpen: true });
+    try {
+      const detail = await reportApi.getCitationDetail(citationId);
       set({
-        citationDetail: {
-          citation_id: citation.citation_id,
-          citation_no: citation.citation_no,
-          chapter_no: '',
-          chapter_title: '',
-          context_text: citation.source_description,
-          target_value: 0,
-          target_display: citation.source_description,
-          source_chain: [],
-          verification_status: 'unverified',
-          can_jump_to_source: false,
-          jump_info: null,
-          confidence_score: 0,
-          source_types: {},
-        },
-        citationDrawerOpen: true,
+        citationDetail: detail,
+        citationLoading: false,
       });
+    } catch (error: any) {
+      console.error('获取引用详情失败:', error);
+      // 失败时尝试从当前报告的引用列表中获取基础数据作为兜底
+      const { currentReport } = get();
+      if (currentReport?.citations) {
+        const citation = currentReport.citations.find((c) => c.citation_id === citationId);
+        if (citation) {
+          set({
+            citationDetail: {
+              citation_id: citation.citation_id,
+              citation_no: citation.citation_no,
+              chapter_no: '',
+              chapter_title: '',
+              context_text: citation.source_description,
+              target_value: 0,
+              target_display: citation.source_description,
+              source_chain: [],
+              verification_status: 'unverified',
+              can_jump_to_source: false,
+              jump_info: null,
+              confidence_score: 0,
+              source_types: {},
+            },
+            citationLoading: false,
+          });
+          return;
+        }
+      }
+      set({ citationLoading: false });
     }
   },
 

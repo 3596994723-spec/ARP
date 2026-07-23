@@ -1,7 +1,8 @@
 import { create } from 'zustand';
 import type { Conversation, ChatMessage, SuggestedAction } from '@/types';
 import * as chatApi from '@/api/chat';
-import type { ToolCallInfo } from '@/api/chat';
+import type { ToolCallInfo, RagResultItem } from '@/api/chat';
+import { parseError, isRetryable } from '@/utils/errors';
 
 // 根据工具调用生成建议操作
 function generateSuggestedActions(toolCalls?: ToolCallInfo[]): SuggestedAction[] {
@@ -101,20 +102,28 @@ interface ChatState {
   messages: ChatMessage[];
   isLoading: boolean;
   error: string | null;
+  errorCode: number | null;
+  errorSuggestion: string | null;
+  errorRetryable: boolean;
   initialized: boolean;
   currentToolCalls: ToolCallInfo[];
+  currentThinking: string;
+  isThinking: boolean;
+  currentRagResults: RagResultItem[];
 
   initConversations: () => Promise<void>;
   createConversation: () => Promise<number>;
   selectConversation: (id: number) => Promise<void>;
   deleteConversation: (id: number) => void;
   sendMessage: (content: string) => Promise<void>;
+  retryLastMessage: () => Promise<void>;
   clearError: () => void;
 }
 
 let messageIdCounter = 100;
 let isSendingMessage = false;
 let activeRequestId: string | null = null;
+let lastUserMessage: string = '';  // 保存最后一条用户消息，用于重试
 
 export const useChatStore = create<ChatState>((set, get) => ({
   conversations: [],
@@ -122,8 +131,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
   messages: [],
   isLoading: false,
   error: null,
+  errorCode: null,
+  errorSuggestion: null,
+  errorRetryable: false,
   initialized: false,
   currentToolCalls: [],
+  currentThinking: '',
+  isThinking: false,
+  currentRagResults: [],
 
   initConversations: async () => {
     if (get().initialized) return;
@@ -171,7 +186,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   createConversation: async () => {
-    set({ isLoading: true, error: null, currentToolCalls: [] });
+    set({ isLoading: true, error: null, currentToolCalls: [], currentThinking: '', isThinking: false, currentRagResults: [] });
     try {
       const newConv = await chatApi.createConversation({ title: '新对话' });
       set((state) => ({
@@ -217,7 +232,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   selectConversation: async (id: number) => {
-    set({ activeConversationId: id, isLoading: true, error: null, currentToolCalls: [] });
+    set({ activeConversationId: id, isLoading: true, error: null, currentToolCalls: [], currentThinking: '', isThinking: false, currentRagResults: [] });
     try {
       const messages = await chatApi.getMessages(id);
       set({
@@ -262,7 +277,26 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   clearError: () => {
-    set({ error: null });
+    set({ error: null, errorCode: null, errorSuggestion: null, errorRetryable: false });
+  },
+
+  retryLastMessage: async () => {
+    if (!lastUserMessage.trim()) return;
+    // 清除错误状态后重新发送
+    set({ error: null, errorCode: null, errorSuggestion: null, errorRetryable: false });
+    const state = get();
+    // 移除最后一条（错误的）助手消息
+    const messages = state.messages;
+    if (messages.length >= 2) {
+      const lastMsg = messages[messages.length - 1];
+      if (lastMsg.role === 'assistant' && lastMsg.error_message) {
+        set((s) => ({
+          messages: s.messages.slice(0, -1),
+        }));
+      }
+    }
+    // 重新发送
+    await get().sendMessage(lastUserMessage);
   },
 
   sendMessage: async (content: string) => {
@@ -297,6 +331,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
       timestamp: new Date().toISOString(),
     };
 
+    // 保存最后一条用户消息用于重试
+    lastUserMessage = content;
+
     const assistantMsgId = ++messageIdCounter;
 
     set({
@@ -311,6 +348,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
       isLoading: true,
       error: null,
       currentToolCalls: [],
+      currentThinking: '',
+      isThinking: false,
+      currentRagResults: [],
     });
 
     const convId = state.activeConversationId;
@@ -342,6 +382,19 @@ export const useChatStore = create<ChatState>((set, get) => ({
                 : m
             ),
           }));
+        },
+        onThinking: (content, isDone) => {
+          if (hasCompleted || activeRequestId !== currentRequestId) return;
+          set({
+            currentThinking: content,
+            isThinking: !isDone,
+          });
+        },
+        onRagResult: (results) => {
+          if (hasCompleted || activeRequestId !== currentRequestId) return;
+          set({
+            currentRagResults: results,
+          });
         },
         onToolStart: (toolName) => {
           if (hasCompleted || activeRequestId !== currentRequestId) return;
@@ -436,6 +489,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
               ),
               isLoading: false,
               currentToolCalls: [],
+              currentThinking: currentState.currentThinking,
+              isThinking: false,
               conversations: currentState.conversations.map((c) =>
                 c.id === convId
                   ? {
@@ -457,20 +512,32 @@ export const useChatStore = create<ChatState>((set, get) => ({
           }
           hasCompleted = true;
           console.error(`[Store ${currentRequestId}] Send message failed:`, error);
+
+          // 解析错误信息
+          const errorInfo = parseError(error);
+
           set((currentState) => ({
             messages: currentState.messages.map((m) =>
               m.id === assistantMsgId
                 ? {
                     ...m,
-                    content: '抱歉，发生错误，请稍后重试。',
+                    content: errorInfo.message,
                     isStreaming: false,
-                    error_message: error?.message || '未知错误',
+                    error_message: errorInfo.message,
+                    error_code: errorInfo.code,
+                    error_suggestion: errorInfo.suggestion,
+                    error_retryable: errorInfo.category === 'retryable',
                   }
                 : m
             ),
             isLoading: false,
-            error: error?.message || '发送消息失败',
+            error: errorInfo.message,
+            errorCode: errorInfo.code,
+            errorSuggestion: errorInfo.suggestion || null,
+            errorRetryable: errorInfo.category === 'retryable',
             currentToolCalls: [],
+            currentThinking: '',
+            isThinking: false,
           }));
           cleanup();
         },
@@ -479,20 +546,32 @@ export const useChatStore = create<ChatState>((set, get) => ({
       if (!hasCompleted && activeRequestId === currentRequestId) {
         hasCompleted = true;
         console.error(`[Store ${currentRequestId}] Exception in sendMessage:`, error);
+
+        // 解析错误信息
+        const errorInfo = parseError(error);
+
         set((currentState) => ({
           messages: currentState.messages.map((m) =>
             m.id === assistantMsgId
               ? {
                   ...m,
-                  content: '抱歉，发生错误，请稍后重试。',
+                  content: errorInfo.message,
                   isStreaming: false,
-                  error_message: error?.message || '未知错误',
+                  error_message: errorInfo.message,
+                  error_code: errorInfo.code,
+                  error_suggestion: errorInfo.suggestion,
+                  error_retryable: errorInfo.category === 'retryable',
                 }
               : m
           ),
           isLoading: false,
-          error: error?.message || '发送消息失败',
+          error: errorInfo.message,
+          errorCode: errorInfo.code,
+          errorSuggestion: errorInfo.suggestion || null,
+          errorRetryable: errorInfo.category === 'retryable',
           currentToolCalls: [],
+          currentThinking: '',
+          isThinking: false,
         }));
       }
       cleanup();

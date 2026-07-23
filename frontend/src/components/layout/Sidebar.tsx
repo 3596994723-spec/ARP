@@ -11,10 +11,13 @@ import {
   Sparkles,
   LogOut,
   Building2,
+  Info,
 } from 'lucide-react';
 import { useUIStore } from '@/stores/useUIStore';
 import { useAuthStore } from '@/stores/useAuthStore';
 import clsx from 'clsx';
+import { useState } from 'react';
+import AboutModal from '@/components/common/AboutModal';
 
 const navItems = [
   { path: '/home', label: '首页', icon: Home },
@@ -30,6 +33,7 @@ function Sidebar() {
   const { user, logout } = useAuthStore();
   const location = useLocation();
   const navigate = useNavigate();
+  const [aboutOpen, setAboutOpen] = useState(false);
 
   const handleLogout = () => {
     logout();
@@ -118,6 +122,31 @@ function Sidebar() {
         </button>
       </div>
 
+      {/* 关于入口 */}
+      <div className="border-t border-slate-200/60">
+        <button
+          onClick={() => {
+            setAboutOpen(true);
+            closeMobileSidebar();
+          }}
+          className={clsx(
+            'w-full flex items-center py-3 text-xs text-slate-400 hover:text-slate-600 hover:bg-slate-50/60 transition-all duration-200',
+            sidebarCollapsed ? 'justify-center px-2' : 'justify-start px-5 gap-3'
+          )}
+          title={sidebarCollapsed ? '关于审报通' : undefined}
+        >
+          <Info className="w-4 h-4 flex-shrink-0" />
+          {!sidebarCollapsed && (
+            <div className="flex items-center gap-2">
+              <span>关于审报通</span>
+              <span className="px-1.5 py-0.5 rounded bg-primary-50 text-primary-500 text-[10px] font-medium">
+                TRAE
+              </span>
+            </div>
+          )}
+        </button>
+      </div>
+
       {/* User section */}
       <div className="border-t border-slate-200/60 bg-gradient-to-t from-slate-50/80 to-transparent">
         {user ? (
@@ -170,6 +199,9 @@ function Sidebar() {
           </div>
         )}
       </div>
+
+      {/* 关于模态框 */}
+      <AboutModal open={aboutOpen} onClose={() => setAboutOpen(false)} />
     </aside>
   );
 }

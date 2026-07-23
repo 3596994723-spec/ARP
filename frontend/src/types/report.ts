@@ -97,8 +97,10 @@ export interface SourceChainNode {
 export interface CitationDetail {
   citation_id: number;
   citation_no: string;
+  target_type?: string;
+  target_id?: number | null;
   chapter_no: string;
-  chapter_title: string;
+  chapter_title?: string;
   context_text: string;
   target_value: number;
   target_display: string;
@@ -106,7 +108,8 @@ export interface CitationDetail {
   verification_status: 'verified' | 'unverified';
   can_jump_to_source: boolean;
   jump_info: {
-    file_id: number;
+    file_id?: number | null;
+    statement_id?: number;
     sheet_name: string;
     cell: string;
   } | null;
@@ -119,6 +122,9 @@ export interface CitationDetail {
         item_name: string;
         raw_value: string;
         cell_address?: string;
+        sheet_name?: string;
+        row_number?: number | null;
+        col_number?: number | null;
       }>;
     };
     calculated_value?: {
@@ -127,6 +133,8 @@ export interface CitationDetail {
         formula: string;
         calc_process?: string;
         result: number;
+        metric_name?: string;
+        metric_code?: string;
       }>;
     };
     llm_extracted?: {

@@ -1,21 +1,175 @@
 import asyncio
 import os
 import uuid
+import logging
 from datetime import datetime
 from fastapi import APIRouter, Depends, UploadFile, File, HTTPException
 from sqlalchemy.orm import Session
 from app.database import get_db
-from app.models import UploadTask, UploadFile as UploadFileModel, User
+from app.models import UploadTask, UploadFile as UploadFileModel, User, Report
 from app.config import settings
 from app.utils.response import success_response
 from app.utils.helpers import generate_uuid, generate_task_no
 from app.routers.auth import get_current_user
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/upload", tags=["上传任务"])
 
+# 内存中的任务进度事件（供SSE消费）
 processing_tasks = {}
 
+# 阶段映射：analysis_service 阶段 key -> 前端展示阶段名
+STAGE_NAME_MAP = {
+    "parsing": "解析文件",
+    "calculating": "指标计算",
+    "articulation": "勾稽校验",
+    "report": "生成报告",
+    "saving": "保存数据",
+    "completed": "处理完成",
+    "failed": "处理失败",
+}
+
+# 阶段顺序（用于 stage_change 事件）
+STAGE_ORDER = ["parsing", "calculating", "articulation", "report", "saving"]
+
+
+# ============================================================================
+# 真实分析流程
+# ============================================================================
+
+async def real_processing(task_id: int, db: Session):
+    """
+    使用真实财务分析引擎处理任务
+
+    流程：解析报表 → 计算指标 → 勾稽校验 → 生成报告 → 保存数据
+    通过 progress_callback 将进度写入 processing_tasks，前端 SSE 可实时获取。
+    分析为 CPU 密集型操作，使用 asyncio.to_thread 在后台线程执行。
+    """
+    from app.services.analysis_service import AnalysisService
+
+    task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
+    if not task:
+        return
+
+    # 找到要分析的文件（优先 xlsx/xls）
+    files = db.query(UploadFileModel).filter(
+        UploadFileModel.task_id == task_id,
+        UploadFileModel.is_deleted == False
+    ).all()
+
+    if not files:
+        _set_task_failed(task_id, db, "未找到上传文件")
+        _emit_error_event(task_id, "未找到上传文件，请先上传财务报表")
+        return
+
+    # 优先选择 Excel 文件
+    excel_files = [f for f in files if f.file_type in ("xlsx", "xls")]
+    if excel_files:
+        target_file = excel_files[0]
+    else:
+        # 没有 Excel 文件，尝试第一个文件（PDF等，解析器会自行处理失败）
+        target_file = files[0]
+
+    file_path = target_file.file_path
+    if not os.path.exists(file_path):
+        _set_task_failed(task_id, db, f"文件不存在: {target_file.original_filename}")
+        _emit_error_event(task_id, f"文件不存在或已被删除: {target_file.original_filename}")
+        return
+
+    # 初始化任务状态
+    task.task_status = "processing"
+    task.started_at = datetime.now()
+    task.current_stage = "parsing"
+    task.progress_percent = 0
+    db.commit()
+
+    processing_tasks[task_id] = {
+        "stage": "parsing",
+        "stage_name": STAGE_NAME_MAP.get("parsing", "解析文件"),
+        "events": []
+    }
+
+    # 记录上一个阶段，用于发送 stage_change 事件
+    last_stage = {"value": None}
+
+    def progress_callback(stage: str, percent: float, message: str):
+        """进度回调函数（在分析线程中被调用）"""
+        try:
+            _emit_progress_event(task_id, stage, percent, message, last_stage)
+        except Exception as e:
+            logger.warning(f"[Upload] 进度回调异常: {e}")
+
+    # 在独立线程中执行 CPU 密集型分析
+    try:
+        result = await asyncio.to_thread(
+            _run_analysis_in_thread,
+            task_id,
+            file_path,
+            progress_callback,
+        )
+    except Exception as e:
+        logger.error(f"[Upload] 分析任务 {task_id} 执行异常: {e}", exc_info=True)
+        _set_task_failed(task_id, db, f"分析失败: {str(e)}")
+        _emit_error_event(task_id, f"分析过程中发生错误: {str(e)}")
+        return
+
+    # 分析完成，处理结果
+    if result.get("success"):
+        # 从数据库读取报告 ID
+        report = db.query(Report).filter(
+            Report.task_id == task_id,
+            Report.is_deleted == False
+        ).order_by(Report.created_at.desc()).first()
+
+        report_id = report.id if report else None
+
+        # 更新任务为完成状态
+        task.task_status = "completed"
+        task.current_stage = "complete"
+        task.progress_percent = 100
+        task.completed_at = datetime.now()
+        db.commit()
+
+        # 发送完成事件
+        _emit_complete_event(task_id, report_id)
+    else:
+        error_msg = result.get("error_message", "未知错误")
+        _set_task_failed(task_id, db, error_msg)
+        _emit_error_event(task_id, error_msg)
+
+
+def _run_analysis_in_thread(
+    task_id: int,
+    file_path: str,
+    progress_callback,
+) -> dict:
+    """
+    在线程中运行分析（同步函数，通过 to_thread 调用）
+    每个线程使用独立的数据库会话，避免跨线程共享 Session。
+    """
+    from app.services.analysis_service import AnalysisService
+
+    service = AnalysisService(db=None)  # 内部自动创建 Session
+    return service.start_analysis(
+        task_id=task_id,
+        file_path=file_path,
+        report_type="standard",
+        progress_callback=progress_callback,
+    )
+
+
+# ============================================================================
+# 模拟处理流程（保留作为 fallback / 测试模式）
+# ============================================================================
+
 async def simulate_processing(task_id: int, db: Session):
+    """
+    模拟处理流程（fallback / 测试模式）
+
+    当 USE_REAL_ENGINE=false 或真实分析不可用时使用。
+    使用 asyncio.sleep 模拟耗时，保持进度事件格式不变。
+    """
     stages = [
         ("parse", "解析文件", [
             (5, "正在识别文件格式..."),
@@ -33,24 +187,24 @@ async def simulate_processing(task_id: int, db: Session):
             (92, "正在优化报告文字..."),
         ]),
     ]
-    
+
     task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
     if not task:
         return
-    
+
     task.task_status = "processing"
     task.started_at = datetime.now()
-    
+
     for stage_key, stage_name, steps in stages:
         task.current_stage = stage_key
         db.commit()
-        
+
         processing_tasks[task_id] = {
             "stage": stage_key,
             "stage_name": stage_name,
             "events": []
         }
-        
+
         for percent, message in steps:
             task.progress_percent = percent
             db.commit()
@@ -63,7 +217,7 @@ async def simulate_processing(task_id: int, db: Session):
                 "timestamp": datetime.now().isoformat()
             })
             await asyncio.sleep(0.8)
-        
+
         if stages.index((stage_key, stage_name, steps)) < len(stages) - 1:
             next_stage = stages[stages.index((stage_key, stage_name, steps)) + 1]
             processing_tasks[task_id]["events"].append({
@@ -73,13 +227,13 @@ async def simulate_processing(task_id: int, db: Session):
                 "new_stage_name": next_stage[1]
             })
             await asyncio.sleep(0.5)
-    
+
     task.progress_percent = 100
     task.current_stage = "complete"
     task.task_status = "completed"
     task.completed_at = datetime.now()
     db.commit()
-    
+
     processing_tasks[task_id]["events"].append({
         "type": "complete",
         "stage": "complete",
@@ -89,6 +243,101 @@ async def simulate_processing(task_id: int, db: Session):
         "download_url": f"/api/v1/report/4001/download",
         "preview_url": f"/api/v1/report/4001/preview"
     })
+
+
+# ============================================================================
+# 进度事件辅助函数
+# ============================================================================
+
+def _emit_progress_event(task_id: int, stage: str, percent: float, message: str, last_stage: dict):
+    """
+    发出进度事件，必要时附带阶段切换事件
+
+    Args:
+        task_id: 任务ID
+        stage: 当前阶段 key
+        percent: 进度百分比
+        message: 进度消息
+        last_stage: 记录上一阶段的 dict（使用 dict 实现可变闭包）
+    """
+    if task_id not in processing_tasks:
+        return
+
+    stage_name = STAGE_NAME_MAP.get(stage, stage)
+
+    # 检测阶段切换
+    prev_stage = last_stage.get("value")
+    if prev_stage is not None and prev_stage != stage:
+        processing_tasks[task_id]["events"].append({
+            "type": "stage_change",
+            "previous_stage": prev_stage,
+            "new_stage": stage,
+            "new_stage_name": stage_name,
+        })
+
+    last_stage["value"] = stage
+
+    # 更新当前阶段
+    processing_tasks[task_id]["stage"] = stage
+    processing_tasks[task_id]["stage_name"] = stage_name
+
+    # 进度事件
+    processing_tasks[task_id]["events"].append({
+        "type": "progress",
+        "stage": stage,
+        "stage_name": stage_name,
+        "progress_percent": percent,
+        "message": message,
+        "timestamp": datetime.now().isoformat(),
+    })
+
+
+def _emit_complete_event(task_id: int, report_id: int = None):
+    """发出完成事件"""
+    if task_id not in processing_tasks:
+        return
+
+    event = {
+        "type": "complete",
+        "stage": "complete",
+        "progress_percent": 100,
+        "message": "处理完成",
+        "timestamp": datetime.now().isoformat(),
+    }
+    if report_id:
+        event["report_id"] = report_id
+        event["download_url"] = f"/api/v1/report/{report_id}/download"
+        event["preview_url"] = f"/api/v1/report/{report_id}/preview"
+
+    processing_tasks[task_id]["events"].append(event)
+
+
+def _emit_error_event(task_id: int, message: str):
+    """发出错误事件"""
+    if task_id not in processing_tasks:
+        processing_tasks[task_id] = {"events": []}
+
+    processing_tasks[task_id]["events"].append({
+        "type": "error",
+        "stage": "failed",
+        "message": message,
+        "timestamp": datetime.now().isoformat(),
+    })
+
+
+def _set_task_failed(task_id: int, db: Session, error_message: str):
+    """将任务标记为失败"""
+    task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
+    if task:
+        task.task_status = "failed"
+        task.current_stage = "failed"
+        task.error_message = error_message
+        db.commit()
+
+
+# ============================================================================
+# 路由定义
+# ============================================================================
 
 @router.post("/tasks")
 async def create_task(
@@ -112,7 +361,7 @@ async def create_task(
     db.add(task)
     db.commit()
     db.refresh(task)
-    
+
     return success_response({
         "task_id": task.id,
         "task_no": task.task_no,
@@ -120,6 +369,7 @@ async def create_task(
         "task_status": task.task_status,
         "created_at": task.created_at.isoformat() if task.created_at else ""
     })
+
 
 @router.post("/tasks/{task_id}/files")
 async def upload_file(
@@ -132,23 +382,23 @@ async def upload_file(
     task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
-    
+
     ext = file.filename.split(".")[-1].lower() if "." in file.filename else ""
     if ext not in settings.ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=400, detail=f"不支持的文件格式: {ext}")
-    
+
     stored_filename = f"{uuid.uuid4()}.{ext}"
     file_path = settings.UPLOAD_DIR / stored_filename
-    
+
     content = await file.read()
     file_size = len(content)
-    
+
     if file_size > settings.MAX_FILE_SIZE:
         raise HTTPException(status_code=400, detail="文件大小超过限制")
-    
+
     with open(file_path, "wb") as f:
         f.write(content)
-    
+
     db_file = UploadFileModel(
         task_id=task_id,
         original_filename=file.filename,
@@ -163,7 +413,7 @@ async def upload_file(
     db.add(db_file)
     db.commit()
     db.refresh(db_file)
-    
+
     return success_response({
         "file_id": db_file.id,
         "task_id": db_file.task_id,
@@ -175,13 +425,14 @@ async def upload_file(
         "uploaded_at": db_file.uploaded_at.isoformat() if db_file.uploaded_at else ""
     })
 
+
 @router.get("/tasks/{task_id}/files")
 async def get_task_files(task_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     files = db.query(UploadFileModel).filter(
         UploadFileModel.task_id == task_id,
         UploadFileModel.is_deleted == False
     ).all()
-    
+
     return success_response({
         "task_id": task_id,
         "total": len(files),
@@ -198,35 +449,45 @@ async def get_task_files(task_id: int, current_user: User = Depends(get_current_
         } for f in files]
     })
 
+
 @router.delete("/files/{file_id}")
 async def delete_file(file_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     f = db.query(UploadFileModel).filter(UploadFileModel.id == file_id).first()
     if not f:
         raise HTTPException(status_code=404, detail="文件不存在")
-    
+
     f.is_deleted = True
     db.commit()
-    
+
     return success_response({"file_id": file_id, "deleted": True})
+
 
 @router.post("/tasks/{task_id}/process")
 async def process_task(task_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
-    
+
     if task_id in processing_tasks:
         return success_response({"task_id": task_id, "status": "already_processing"})
-    
+
     processing_tasks[task_id] = {"events": []}
-    
-    asyncio.create_task(simulate_processing(task_id, db))
-    
+
+    # 根据配置选择处理模式
+    if settings.USE_REAL_ENGINE:
+        asyncio.create_task(real_processing(task_id, db))
+        mode = "real"
+    else:
+        asyncio.create_task(simulate_processing(task_id, db))
+        mode = "simulate"
+
     return success_response({
         "task_id": task_id,
         "status": "processing",
+        "mode": mode,
         "message": "任务已开始处理"
     })
+
 
 @router.get("/tasks")
 async def list_tasks(
@@ -238,7 +499,7 @@ async def list_tasks(
     query = db.query(UploadTask).filter(UploadTask.is_deleted == False)
     total = query.count()
     tasks = query.order_by(UploadTask.created_at.desc()).offset((page-1)*page_size).limit(page_size).all()
-    
+
     task_list = [{
         "task_id": t.id,
         "task_no": t.task_no,
@@ -250,20 +511,21 @@ async def list_tasks(
         "progress_percent": t.progress_percent,
         "created_at": t.created_at.isoformat() if t.created_at else ""
     } for t in tasks]
-    
+
     return success_response(task_list)
+
 
 @router.get("/tasks/{task_id}")
 async def get_task(task_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
-    
+
     files = db.query(UploadFileModel).filter(
         UploadFileModel.task_id == task_id,
         UploadFileModel.is_deleted == False
     ).all()
-    
+
     return success_response({
         "task_id": task.id,
         "task_no": task.task_no,
