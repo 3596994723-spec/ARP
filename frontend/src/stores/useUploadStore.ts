@@ -42,10 +42,11 @@ export const useUploadStore = create<UploadState>((set, get) => ({
     set({ loading: true, error: null });
     try {
       const taskList = await uploadApi.getTaskList({ page: 1, page_size: 10 });
-      const completedTask = taskList.items.find(t => t.task_status === 'completed');
+      const items = taskList?.items || [];
+      const completedTask = items.find((t: any) => t.task_status === 'completed');
       if (completedTask) {
         const filesResult = await uploadApi.getFiles(completedTask.task_id);
-        const files = Array.isArray(filesResult) ? filesResult : (filesResult as any).files || [];
+        const files = Array.isArray(filesResult) ? filesResult : (filesResult as any)?.files || [];
         set({
           currentTaskId: completedTask.task_id,
           taskStatus: completedTask.task_status,

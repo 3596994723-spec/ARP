@@ -378,54 +378,6 @@ class AgentEngine:
                     return self._tools_schema_cache
                 return []
 
-    async def _call_llm_with_retry(self, request_body: Dict[str, Any]) -> httpx.Response:
-        """
-        调用LLM，带自动重试（网络错误/5xx重试，4xx不重试）
-        """
-        client = await self._get_http_client()
-        last_exception = None
-        
-        for attempt in range(settings.LLM_MAX_RETRIES + 1):
-            try:
-                response = await client.post(
-                    f"{settings.LLM_BASE_URL}/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {settings.LLM_API_KEY}",
-                        "Content-Type": "application/json"
-                    },
-                    json=request_body
-                )
-                
-                # 4xx错误（除了429限流）不重试
-                if 400 <= response.status_code < 500 and response.status_code != 429:
-                    return response
-                
-                # 5xx或429错误重试
-                if response.status_code >= 500 or response.status_code == 429:
-                    last_exception = Exception(f"LLM返回错误状态码: {response.status_code}")
-                    if attempt < settings.LLM_MAX_RETRIES:
-                        delay = 1.0 * (2 ** attempt)
-                        if response.status_code == 429:
-                            retry_after = response.headers.get("Retry-After")
-                            if retry_after:
-                                delay = float(retry_after)
-                        logger.warning(f"[AgentEngine] LLM调用失败 (尝试 {attempt+1}), {delay}秒后重试: HTTP {response.status_code}")
-                        await asyncio.sleep(delay)
-                        continue
-                
-                return response
-                
-            except (httpx.TransportError, asyncio.TimeoutError) as e:
-                last_exception = e
-                if attempt < settings.LLM_MAX_RETRIES:
-                    delay = 1.0 * (2 ** attempt)
-                    logger.warning(f"[AgentEngine] LLM网络错误 (尝试 {attempt+1}), {delay}秒后重试: {e}")
-                    await asyncio.sleep(delay)
-                    continue
-                raise
-        
-        raise last_exception or Exception("LLM调用失败")
-
     async def chat_stream(
         self,
         conversation_id: str,
@@ -463,40 +415,53 @@ class AgentEngine:
         # 添加用户消息到缓存
         await self._add_message_to_cache(conversation_id, "user", user_input)
 
-        # ========== RAG 知识库检索 ==========
+        # 立即发送思考开始事件，给用户快速反馈
+        yield {
+            "type": "thinking",
+            "data": {"content": "正在思考..."}
+        }
+
+        # ========== RAG 知识库检索（带5秒超时保护）==========
         rag_results = []
         rag_context = ""
         if settings.RAG_ENABLED:
             try:
-                kb = await get_knowledge_base_async()
-                if kb.is_ready:
-                    # 执行语义搜索
-                    rag_results = await kb.search(user_input, top_k=settings.RAG_TOP_K)
-                    if rag_results:
-                        # 格式化为上下文字符串
-                        rag_context = kb.format_context(rag_results)
-                        logger.info(f"[{request_id}] RAG检索完成，命中 {len(rag_results)} 条知识")
-                        # 发送 rag_result 事件给前端
-                        yield {
-                            "type": "rag_result",
-                            "data": {
-                                "results": [
-                                    {
-                                        "title": r["title"],
-                                        "content": r["content"],
-                                        "source": r["source"],
-                                        "similarity": r["similarity"],
-                                        "category": r["category"],
-                                    }
-                                    for r in rag_results
-                                ]
-                            }
+                async def _do_rag_search():
+                    try:
+                        kb = await get_knowledge_base_async()
+                        if kb.is_ready:
+                            results = await kb.search(user_input, top_k=settings.RAG_TOP_K)
+                            return kb, results
+                        return kb, []
+                    except Exception:
+                        return None, []
+
+                result = await asyncio.wait_for(_do_rag_search(), timeout=5.0)
+                kb, rag_results = result
+                if kb and rag_results:
+                    rag_context = kb.format_context(rag_results)
+                    logger.info(f"[{request_id}] RAG检索完成，命中 {len(rag_results)} 条知识")
+                    yield {
+                        "type": "rag_result",
+                        "data": {
+                            "results": [
+                                {
+                                    "title": r["title"],
+                                    "content": r["content"],
+                                    "source": r["source"],
+                                    "similarity": r["similarity"],
+                                    "category": r["category"],
+                                }
+                                for r in rag_results
+                            ]
                         }
+                    }
                 else:
-                    logger.debug(f"[{request_id}] RAG索引尚未准备好，跳过检索")
+                    logger.debug(f"[{request_id}] RAG无匹配结果或索引未就绪，跳过")
+            except asyncio.TimeoutError:
+                logger.warning(f"[{request_id}] RAG检索超时（5秒），跳过知识库检索")
             except Exception as e:
                 logger.warning(f"[{request_id}] RAG检索异常: {e}")
-                # RAG失败不影响主流程
         # ====================================
 
         # 获取当前消息列表（从缓存）
@@ -521,7 +486,7 @@ class AgentEngine:
         while tool_calls_count < MAX_TOOL_CALLS:
             try:
                 model_config = self.get_model_config()
-                logger.debug(f"[{request_id}] 使用模型: {model_config['name']}, 工具调用次数: {tool_calls_count}/{MAX_TOOL_CALLS}")
+                logger.info(f"[{request_id}] 开始调用LLM，模型: {model_config['name']}, 工具调用次数: {tool_calls_count}/{MAX_TOOL_CALLS}")
 
                 request_body = {
                     "model": model_config["model"],
@@ -531,168 +496,222 @@ class AgentEngine:
                     "max_tokens": model_config["max_tokens"],
                 }
 
-                tools_schema = await self._get_tools_schema()
+                tools_schema = []
+                try:
+                    tools_schema = await asyncio.wait_for(self._get_tools_schema(), timeout=8.0)
+                    logger.debug(f"[{request_id}] 获取工具schema完成，共 {len(tools_schema)} 个工具")
+                except asyncio.TimeoutError:
+                    logger.warning(f"[{request_id}] 获取工具schema超时（8秒），使用无工具模式")
+                    tools_schema = []
+                except Exception as e:
+                    logger.warning(f"[{request_id}] 获取工具schema失败: {e}，使用无工具模式")
+                    tools_schema = []
+
                 if tools_schema:
                     request_body["tools"] = tools_schema
                     request_body["tool_choice"] = "auto"
 
-                response = await self._call_llm_with_retry(request_body)
+                client = await self._get_http_client()
+                llm_error = None
+                response_context = None
                 
-                if response.status_code != 200:
-                    error_text = await response.aread()
-                    error_msg = error_text.decode("utf-8", errors="replace")[:500]
-                    logger.error(f"[{request_id}] LLM调用失败: HTTP {response.status_code}, {error_msg}")
+                for attempt in range(settings.LLM_MAX_RETRIES + 1):
+                    try:
+                        response_context = client.stream(
+                            "POST",
+                            f"{settings.LLM_BASE_URL}/chat/completions",
+                            headers={
+                                "Authorization": f"Bearer {settings.LLM_API_KEY}",
+                                "Content-Type": "application/json"
+                            },
+                            json=request_body
+                        )
+                        response = await response_context.__aenter__()
+                        
+                        if response.status_code >= 500 or response.status_code == 429:
+                            error_text = await response.aread()
+                            await response_context.__aexit__(None, None, None)
+                            response_context = None
+                            if attempt < settings.LLM_MAX_RETRIES:
+                                delay = 1.0 * (2 ** attempt)
+                                if response.status_code == 429:
+                                    retry_after = response.headers.get("Retry-After")
+                                    if retry_after:
+                                        delay = float(retry_after)
+                                logger.warning(f"[{request_id}] LLM返回错误 (尝试 {attempt+1}), {delay}秒后重试: HTTP {response.status_code}")
+                                await asyncio.sleep(delay)
+                                continue
+                            llm_error = f"LLM调用失败: HTTP {response.status_code}"
+                            break
+                        
+                        if 400 <= response.status_code < 500:
+                            error_text = await response.aread()
+                            error_msg = error_text.decode("utf-8", errors="replace")[:500]
+                            await response_context.__aexit__(None, None, None)
+                            llm_error = f"LLM调用失败: {error_msg}"
+                            response_context = None
+                            break
+                        
+                        break
+                        
+                    except (httpx.TransportError, asyncio.TimeoutError) as e:
+                        if response_context:
+                            await response_context.__aexit__(type(e), e, e.__traceback__)
+                            response_context = None
+                        if attempt < settings.LLM_MAX_RETRIES:
+                            delay = 1.0 * (2 ** attempt)
+                            logger.warning(f"[{request_id}] LLM网络错误 (尝试 {attempt+1}), {delay}秒后重试: {e}")
+                            await asyncio.sleep(delay)
+                            continue
+                        llm_error = f"LLM网络错误: {str(e)}"
+                        break
+                
+                if llm_error:
+                    logger.error(f"[{request_id}] {llm_error}")
                     yield {
                         "type": "error",
-                        "data": {"message": f"LLM调用失败: {error_msg}"}
+                        "data": {"message": llm_error}
+                    }
+                    return
+                
+                if not response_context:
+                    yield {
+                        "type": "error",
+                        "data": {"message": "LLM调用失败: 未知错误"}
                     }
                     return
 
-                current_content = ""
-                current_thinking = ""
-                tool_call_arguments = ""
-                tool_call_name = ""
-                tool_call_id = ""
-                tool_start_emitted = False
+                try:
+                    current_content = ""
+                    current_thinking = ""
+                    tool_call_arguments = ""
+                    tool_call_name = ""
+                    tool_call_id = ""
+                    tool_start_emitted = False
 
-                # 思维链解析状态
-                in_thinking = False
-                thinking_buffer = ""
-                message_buffer = ""
+                    in_thinking = False
+                    thinking_buffer = ""
+                    message_buffer = ""
 
-                async for line in response.aiter_lines():
-                    if not line or not line.startswith("data: "):
-                        continue
+                    async for line in response.aiter_lines():
+                        if not line or not line.startswith("data: "):
+                            continue
 
-                    data = line[6:]
-                    if data == "[DONE]":
-                        break
+                        data = line[6:]
+                        if data == "[DONE]":
+                            break
 
-                    try:
-                        chunk = json.loads(data)
-                        delta = chunk["choices"][0].get("delta", {})
+                        try:
+                            chunk = json.loads(data)
+                            delta = chunk["choices"][0].get("delta", {})
 
-                        if "content" in delta and delta["content"]:
-                            content_piece = delta["content"]
+                            if "content" in delta and delta["content"]:
+                                content_piece = delta["content"]
 
-                            # ---- 思维链解析：逐块处理 thinking 标签 ----
-                            # 将新内容追加到对应缓冲区
-                            if in_thinking:
-                                thinking_buffer += content_piece
-                            else:
-                                message_buffer += content_piece
-
-                            # 循环检测标签（可能跨多个chunk）
-                            while True:
                                 if in_thinking:
-                                    # 在思考模式中，查找结束标签
-                                    end_idx = thinking_buffer.find("</thinking>")
-                                    if end_idx != -1:
-                                        # 找到结束标签，输出之前的思考内容
-                                        thinking_before_end = thinking_buffer[:end_idx]
-                                        if thinking_before_end:
-                                            current_thinking += thinking_before_end
-                                            yield {
-                                                "type": "thinking",
-                                                "data": {"content": thinking_before_end}
-                                            }
-                                        # 切换到消息模式，剩余内容移到message_buffer
-                                        in_thinking = False
-                                        message_buffer = thinking_buffer[end_idx + len("</thinking>"):]
-                                        thinking_buffer = ""
-                                    else:
-                                        # 没有找到结束标签，但可能有部分匹配
-                                        # 检查缓冲区末尾是否有不完整的结束标签
-                                        partial_end = ""
-                                        for i in range(min(len(thinking_buffer), len("</thinking>") - 1), 0, -1):
-                                            if "</thinking>".startswith(thinking_buffer[-i:]):
-                                                partial_end = thinking_buffer[-i:]
-                                                break
-                                        if partial_end and len(partial_end) < len("</thinking>"):
-                                            # 保留可能的部分匹配，发送前面的内容
-                                            send_part = thinking_buffer[:-len(partial_end)]
-                                            if send_part:
-                                                current_thinking += send_part
-                                                yield {
-                                                    "type": "thinking",
-                                                    "data": {"content": send_part}
-                                                }
-                                            thinking_buffer = partial_end
-                                        else:
-                                            # 没有部分匹配，全部发送
-                                            if thinking_buffer:
-                                                current_thinking += thinking_buffer
-                                                yield {
-                                                    "type": "thinking",
-                                                    "data": {"content": thinking_buffer}
-                                                }
-                                                thinking_buffer = ""
-                                        break
+                                    thinking_buffer += content_piece
                                 else:
-                                    # 在消息模式中，查找开始标签
-                                    start_idx = message_buffer.find("<thinking>")
-                                    if start_idx != -1:
-                                        # 找到开始标签，先输出之前的消息内容
-                                        msg_before_start = message_buffer[:start_idx]
-                                        if msg_before_start:
-                                            current_content += msg_before_start
-                                            yield {
-                                                "type": "message",
-                                                "data": {"content": msg_before_start}
-                                            }
-                                        # 切换到思考模式，剩余内容移到thinking_buffer
-                                        in_thinking = True
-                                        thinking_buffer = message_buffer[start_idx + len("<thinking>"):]
-                                        message_buffer = ""
-                                    else:
-                                        # 没有找到开始标签，检查是否有部分匹配
-                                        partial_start = ""
-                                        for i in range(min(len(message_buffer), len("<thinking>") - 1), 0, -1):
-                                            if "<thinking>".startswith(message_buffer[-i:]):
-                                                partial_start = message_buffer[-i:]
-                                                break
-                                        if partial_start and len(partial_start) < len("<thinking>"):
-                                            # 保留可能的部分匹配，发送前面的内容
-                                            send_part = message_buffer[:-len(partial_start)]
-                                            if send_part:
-                                                current_content += send_part
+                                    message_buffer += content_piece
+
+                                while True:
+                                    if in_thinking:
+                                        end_idx = thinking_buffer.find("</thinking>")
+                                        if end_idx != -1:
+                                            thinking_before_end = thinking_buffer[:end_idx]
+                                            if thinking_before_end:
+                                                current_thinking += thinking_before_end
                                                 yield {
-                                                    "type": "message",
-                                                    "data": {"content": send_part}
+                                                    "type": "thinking",
+                                                    "data": {"content": thinking_before_end}
                                                 }
-                                            message_buffer = partial_start
+                                            in_thinking = False
+                                            message_buffer = thinking_buffer[end_idx + len("</thinking>"):]
+                                            thinking_buffer = ""
                                         else:
-                                            # 没有部分匹配，全部作为消息发送
-                                            if message_buffer:
-                                                current_content += message_buffer
+                                            partial_end = ""
+                                            for i in range(min(len(thinking_buffer), len("</thinking>") - 1), 0, -1):
+                                                if "</thinking>".startswith(thinking_buffer[-i:]):
+                                                    partial_end = thinking_buffer[-i:]
+                                                    break
+                                            if partial_end and len(partial_end) < len("</thinking>"):
+                                                send_part = thinking_buffer[:-len(partial_end)]
+                                                if send_part:
+                                                    current_thinking += send_part
+                                                    yield {
+                                                        "type": "thinking",
+                                                        "data": {"content": send_part}
+                                                    }
+                                                thinking_buffer = partial_end
+                                            else:
+                                                if thinking_buffer:
+                                                    current_thinking += thinking_buffer
+                                                    yield {
+                                                        "type": "thinking",
+                                                        "data": {"content": thinking_buffer}
+                                                    }
+                                                    thinking_buffer = ""
+                                            break
+                                    else:
+                                        start_idx = message_buffer.find("<thinking>")
+                                        if start_idx != -1:
+                                            msg_before_start = message_buffer[:start_idx]
+                                            if msg_before_start:
+                                                current_content += msg_before_start
                                                 yield {
                                                     "type": "message",
-                                                    "data": {"content": message_buffer}
+                                                    "data": {"content": msg_before_start}
                                                 }
-                                                message_buffer = ""
-                                        break
+                                            in_thinking = True
+                                            thinking_buffer = message_buffer[start_idx + len("<thinking>"):]
+                                            message_buffer = ""
+                                        else:
+                                            partial_start = ""
+                                            for i in range(min(len(message_buffer), len("<thinking>") - 1), 0, -1):
+                                                if "<thinking>".startswith(message_buffer[-i:]):
+                                                    partial_start = message_buffer[-i:]
+                                                    break
+                                            if partial_start and len(partial_start) < len("<thinking>"):
+                                                send_part = message_buffer[:-len(partial_start)]
+                                                if send_part:
+                                                    current_content += send_part
+                                                    yield {
+                                                        "type": "message",
+                                                        "data": {"content": send_part}
+                                                    }
+                                                message_buffer = partial_start
+                                            else:
+                                                if message_buffer:
+                                                    current_content += message_buffer
+                                                    yield {
+                                                        "type": "message",
+                                                        "data": {"content": message_buffer}
+                                                    }
+                                                    message_buffer = ""
+                                            break
 
-                        if "tool_calls" in delta and delta["tool_calls"]:
-                            tool_call_delta = delta["tool_calls"][0]
-                            if "id" in tool_call_delta and tool_call_delta["id"]:
-                                tool_call_id = tool_call_delta["id"]
-                            if "function" in tool_call_delta:
-                                func = tool_call_delta["function"]
-                                if "name" in func and func["name"]:
-                                    if not tool_start_emitted:
-                                        tool_call_name = func["name"]
-                                        yield {
-                                            "type": "tool_start",
-                                            "data": {"tool": tool_call_name}
-                                        }
-                                        tool_start_emitted = True
-                                    elif not tool_call_name:
-                                        tool_call_name = func["name"]
-                                if "arguments" in func:
-                                    tool_call_arguments += func["arguments"]
+                            if "tool_calls" in delta and delta["tool_calls"]:
+                                tool_call_delta = delta["tool_calls"][0]
+                                if "id" in tool_call_delta and tool_call_delta["id"]:
+                                    tool_call_id = tool_call_delta["id"]
+                                if "function" in tool_call_delta:
+                                    func = tool_call_delta["function"]
+                                    if "name" in func and func["name"]:
+                                        if not tool_start_emitted:
+                                            tool_call_name = func["name"]
+                                            yield {
+                                                "type": "tool_start",
+                                                "data": {"tool": tool_call_name}
+                                            }
+                                            tool_start_emitted = True
+                                        elif not tool_call_name:
+                                            tool_call_name = func["name"]
+                                    if "arguments" in func:
+                                        tool_call_arguments += func["arguments"]
 
-                    except json.JSONDecodeError:
-                        continue
+                        except json.JSONDecodeError:
+                            continue
+                finally:
+                    await response_context.__aexit__(None, None, None)
 
                 # 流结束，flush残留的缓冲区
                 if in_thinking and thinking_buffer:

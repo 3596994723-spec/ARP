@@ -56,3 +56,11 @@ __pycache__/
 backend/data/*.db
 backend/uploads/
 backend/output/
+
+# MCP Server temp/data files
+mcp-server/*.db
+mcp-server/data/
+*.db
+
+# Temp HTML share packages
+.trae-html-share-packages/

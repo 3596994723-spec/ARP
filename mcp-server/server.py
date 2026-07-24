@@ -16,7 +16,12 @@
 """
 
 import argparse
+import importlib.util
 import os
+import sys
+import tempfile
+import urllib.request
+import urllib.parse
 import uuid
 from datetime import datetime
 from typing import Optional, List, Dict, Any
@@ -24,45 +29,85 @@ from typing import Optional, List, Dict, Any
 from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP
 
-try:
-    from tavily import TavilyClient
-    TAVILY_AVAILABLE = True
-except ImportError:
-    TAVILY_AVAILABLE = False
-
 from db import (
     get_task_by_id,
     get_metrics_by_task,
     get_conflicts_by_task,
     get_report_by_task,
     get_audit_results_by_task,
+    create_task,
+    save_parse_result,
+    update_task_status,
 )
 
 # 加载环境变量
 load_dotenv()
 
+# ========== FinanceParser 导入（从 backend 直接加载，避免触发 SQLAlchemy 等依赖） ==========
+_PARSER_AVAILABLE = False
+_PARSER_IMPORT_ERROR = ""
+FinanceParser = None
+ParseResult = None
+ParsedStatement = None
+ParsedItem = None
+
+
+def _init_finance_parser():
+    """延迟加载 FinanceParser，避免 import 阶段报错"""
+    global _PARSER_AVAILABLE, _PARSER_IMPORT_ERROR
+    global FinanceParser, ParseResult, ParsedStatement, ParsedItem
+
+    if _PARSER_AVAILABLE or FinanceParser is not None:
+        return True
+
+    try:
+        # 后端代码路径
+        backend_path = os.environ.get(
+            "BACKEND_PATH",
+            os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "backend")
+        )
+        parser_file = os.path.join(backend_path, "app", "services", "finance_parser.py")
+
+        if not os.path.exists(parser_file):
+            _PARSER_IMPORT_ERROR = f"解析器文件不存在: {parser_file}"
+            return False
+
+        # 使用 importlib.util 直接加载模块，绕过 services/__init__.py 的全量导入
+        spec = importlib.util.spec_from_file_location("finance_parser", parser_file)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        FinanceParser = module.FinanceParser
+        ParseResult = module.ParseResult
+        ParsedStatement = module.ParsedStatement
+        ParsedItem = module.ParsedItem
+        _PARSER_AVAILABLE = True
+        return True
+
+    except Exception as e:
+        _PARSER_IMPORT_ERROR = str(e)
+        return False
+
 # 初始化 MCP 服务器
 server_name = os.environ.get("MCP_SERVER_NAME", "shenbaotong_mcp")
-mcp = FastMCP(server_name)
-
-# 初始化 Tavily 搜索客户端
-_tavily_client = None
-TAVILY_API_KEY = os.environ.get("TAVILY_API_KEY", "")
-
-def _get_tavily_client():
-    """获取Tavily客户端单例"""
-    global _tavily_client
-    if _tavily_client is None and TAVILY_AVAILABLE and TAVILY_API_KEY:
-        try:
-            _tavily_client = TavilyClient(api_key=TAVILY_API_KEY)
-        except Exception:
-            _tavily_client = None
-    return _tavily_client
+_host = os.environ.get("FASTMCP_HOST", "127.0.0.1")
+_port = int(os.environ.get("FASTMCP_PORT", "8000"))
+mcp = FastMCP(server_name, host=_host, port=_port)
 
 
 def _success_response(data: Any = None, message: str = "success") -> Dict[str, Any]:
     return {
         "code": 0,
+        "message": message,
+        "data": data,
+        "request_id": str(uuid.uuid4()),
+        "timestamp": datetime.now().isoformat()
+    }
+
+
+def _error_response(message: str, code: int = -1, data: Any = None) -> Dict[str, Any]:
+    return {
+        "code": code,
         "message": message,
         "data": data,
         "request_id": str(uuid.uuid4()),
@@ -134,77 +179,272 @@ def _get_stage_name(stage: str) -> str:
     return mapping.get(stage, stage)
 
 
+# ============ 辅助函数 ============
+
+def _is_url(path: str) -> bool:
+    """判断给定路径是否为 HTTP/HTTPS URL"""
+    return path.startswith("http://") or path.startswith("https://")
+
+
+def _download_file_from_url(url: str) -> Dict[str, Any]:
+    """
+    从 URL 下载文件到本地临时目录
+
+    Args:
+        url: 文件的 HTTP/HTTPS URL
+
+    Returns:
+        成功返回 {"success": True, "file_path": 本地文件路径, "file_name": 文件名}
+        失败返回 {"success": False, "error": 错误信息}
+    """
+    try:
+        # 从 URL 解析文件名
+        parsed = urllib.parse.urlparse(url)
+        file_name = os.path.basename(parsed.path)
+        if not file_name or "." not in file_name:
+            # 如果 URL 里没有文件名，用随机名
+            ext = ".xlsx"  # 默认 Excel
+            file_name = f"download_{uuid.uuid4().hex[:8]}{ext}"
+
+        # 创建临时目录
+        temp_dir = os.path.join(tempfile.gettempdir(), "shenbaotong_mcp")
+        os.makedirs(temp_dir, exist_ok=True)
+
+        # 生成本地文件路径
+        local_path = os.path.join(temp_dir, file_name)
+
+        # 如果文件已存在，先删了重新下（保证最新）
+        if os.path.exists(local_path):
+            os.remove(local_path)
+
+        # 下载文件
+        req = urllib.request.Request(url, headers={
+            "User-Agent": "ShenbaoTong-MCP/1.0"
+        })
+        with urllib.request.urlopen(req, timeout=60) as response:
+            with open(local_path, "wb") as f:
+                f.write(response.read())
+
+        # 验证文件
+        if not os.path.exists(local_path) or os.path.getsize(local_path) == 0:
+            return {"success": False, "error": "下载的文件为空或不存在"}
+
+        return {
+            "success": True,
+            "file_path": local_path,
+            "file_name": file_name,
+            "file_size": os.path.getsize(local_path)
+        }
+
+    except Exception as e:
+        return {"success": False, "error": f"文件下载失败: {str(e)}"}
+
+
 # ============ 工具函数 ============
 
 @mcp.tool(
     name="parse_statement",
-    description="解析财务报表文件，识别报表结构并提取财务数据。"
-                "参数: file_path (str) - 文件路径, statement_type (str) - 报表类型：balance_sheet/income_statement/cash_flow_statement",
+    description="【财务分析第一步，必须优先调用】解析财务报表文件，识别报表结构并提取财务数据。"
+                "支持本地文件路径和HTTP/HTTPS URL（URL会自动下载到本地）。"
+                "适用于资产负债表、利润表、现金流量表的解析。"
+                "参数: file_path (str) - 本地文件路径或文件URL, "
+                "statement_type (str) - 报表类型：balance_sheet(资产负债表)/income_statement(利润表)/cash_flow_statement(现金流量表)",
 )
 def parse_statement(file_path: str, statement_type: str) -> Dict[str, Any]:
     """
     解析财务报表文件
 
     支持资产负债表、利润表、现金流量表的解析，自动识别报表结构和科目映射。
+    支持本地文件路径和 HTTP/HTTPS URL（URL 文件会自动下载到本地临时目录）。
 
     Args:
-        file_path: 财务报表文件路径
+        file_path: 财务报表文件路径或 HTTP/HTTPS URL
         statement_type: 报表类型：balance_sheet/income_statement/cash_flow_statement
 
     Returns:
         解析结果，包含识别的财务科目、置信度和文件信息
     """
-    demo_data = {
-        "task_id": 123,
-        "file_id": 456,
-        "file_path": file_path,
-        "statement_type": statement_type,
-        "statement_type_name": {
-            "balance_sheet": "资产负债表",
-            "income_statement": "利润表",
-            "cash_flow_statement": "现金流量表"
-        }.get(statement_type, statement_type),
-        "parse_status": "parsed",
-        "parse_confidence": 95.5,
-        "detected_statement_type": statement_type,
-        "items_count": 58,
-        "parsed_items": [
-            {
-                "item_id": 1001,
-                "subject_name": "货币资金",
-                "subject_code": "1001",
-                "value": 1256000.00,
-                "value_display": "1,256,000.00",
-                "cell_address": "C5",
-                "line_no": "5",
-                "confidence": 0.98
-            },
-            {
-                "item_id": 1122,
-                "subject_name": "应收账款",
-                "subject_code": "1122",
-                "value": 2150000.00,
-                "value_display": "2,150,000.00",
-                "cell_address": "C8",
-                "line_no": "8",
-                "confidence": 0.96
-            },
-            {
-                "item_id": 1403,
-                "subject_name": "存货",
-                "subject_code": "1403",
-                "value": 980000.00,
-                "value_display": "980,000.00",
-                "cell_address": "C12",
-                "line_no": "12",
-                "confidence": 0.94
-            }
-        ],
-        "uploaded_at": "2025-01-15T10:34:00Z",
-        "parsed_at": datetime.now().isoformat()
-    }
+    original_file_path = file_path
+    original_file_name = os.path.basename(file_path) if not _is_url(file_path) else ""
+    is_remote_file = _is_url(file_path)
 
-    return _success_response(demo_data)
+    # 如果是 URL，先下载到本地
+    if is_remote_file:
+        download_result = _download_file_from_url(file_path)
+        if not download_result["success"]:
+            return _error_response(download_result["error"], code=4001)
+        file_path = download_result["file_path"]
+        original_file_name = download_result["file_name"]
+
+    # 验证本地文件是否存在
+    if not os.path.exists(file_path):
+        return _error_response(f"文件不存在: {file_path}", code=4002)
+
+    # 检查解析器是否可用
+    if not _init_finance_parser():
+        return _error_response(
+            f"解析引擎不可用: {_PARSER_IMPORT_ERROR}",
+            code=4101
+        )
+
+    # 创建任务记录
+    task_id = create_task(
+        task_name=f"解析_{original_file_name}",
+        company_name=None,
+        report_period=None,
+    )
+    if not task_id:
+        return _error_response("创建任务失败", code=4201)
+
+    try:
+        # 调用 FinanceParser 解析
+        parser = FinanceParser()
+        parse_result = parser.parse_file(file_path)
+
+        # 解析失败处理
+        if not parse_result.success:
+            update_task_status(task_id, "failed", 0, "failed",
+                               error_message=parse_result.error_message)
+            return _error_response(
+                f"文件解析失败: {parse_result.error_message}",
+                code=4003
+            )
+
+        if not parse_result.statements or len(parse_result.statements) == 0:
+            update_task_status(task_id, "failed", 0, "failed",
+                               error_message="未识别到任何财务报表")
+            return _error_response(
+                "未识别到财务报表，请确认文件包含有效的资产负债表、利润表或现金流量表",
+                code=4004
+            )
+
+        # 按 statement_type 过滤（如果指定了类型）
+        valid_types = ["balance_sheet", "income_statement", "cash_flow_statement"]
+        filtered_statements = parse_result.statements
+        if statement_type and statement_type in valid_types:
+            filtered_statements = [
+                s for s in parse_result.statements
+                if s.statement_type == statement_type
+            ]
+            if not filtered_statements:
+                # 指定了类型但没匹配到，返回成功但数据为空
+                update_task_status(task_id, "parsed", 25, "processing")
+                return _success_response({
+                    "task_id": task_id,
+                    "file_path": file_path,
+                    "original_file_path": original_file_path,
+                    "file_name": original_file_name,
+                    "is_remote_file": is_remote_file,
+                    "statement_type": statement_type,
+                    "statement_type_name": {
+                        "balance_sheet": "资产负债表",
+                        "income_statement": "利润表",
+                        "cash_flow_statement": "现金流量表"
+                    }.get(statement_type, statement_type),
+                    "parse_status": "warning",
+                    "parse_confidence": 0,
+                    "detected_statement_types": [s.statement_type for s in parse_result.statements],
+                    "statements_count": 0,
+                    "items_count": 0,
+                    "parsed_items": [],
+                    "warning": f"文件中未找到{statement_type}类型的报表，实际识别到: {[s.statement_name for s in parse_result.statements]}",
+                    "parsed_at": datetime.now().isoformat(),
+                    "data_source": "real_parse"
+                })
+
+        # 将过滤后的报表写回 parse_result（用于保存到DB）
+        parse_result.statements = filtered_statements
+
+        # 保存解析结果到数据库
+        save_result = save_parse_result(task_id, parse_result)
+        if not save_result["success"]:
+            update_task_status(task_id, "failed", 0, "failed",
+                               error_message=f"数据保存失败: {save_result['error']}")
+            return _error_response(
+                f"数据保存失败: {save_result['error']}",
+                code=4202
+            )
+
+        # 更新任务状态为解析完成
+        update_task_status(task_id, "parsed", 25, "processing")
+
+        # 计算整体置信度
+        all_items = []
+        for stmt in filtered_statements:
+            all_items.extend(stmt.items)
+        avg_confidence = (
+            sum(item.confidence for item in all_items) / len(all_items)
+            if all_items else 0
+        )
+
+        # 构造 parsed_items 摘要（前 20 条）
+        parsed_items_summary = []
+        item_idx = 0
+        for stmt in filtered_statements:
+            for item in stmt.items:
+                if item_idx >= 20:
+                    break
+                parsed_items_summary.append({
+                    "item_id": item.subject_code,
+                    "subject_name": item.subject_name,
+                    "subject_code": item.subject_code,
+                    "subject_name_raw": item.subject_name_raw,
+                    "statement_type": stmt.statement_type,
+                    "value": item.value,
+                    "value_display": f"{item.value:,.2f}" if item.value is not None else "-",
+                    "previous_value": getattr(item, 'previous_value', None),
+                    "cell_address": getattr(item, 'cell_address', ''),
+                    "line_no": str(getattr(item, 'row', '')),
+                    "confidence": item.confidence,
+                })
+                item_idx += 1
+            if item_idx >= 20:
+                break
+
+        # 构造返回数据
+        result_data = {
+            "task_id": task_id,
+            "file_path": file_path,
+            "original_file_path": original_file_path,
+            "file_name": original_file_name,
+            "is_remote_file": is_remote_file,
+            "statement_type": statement_type,
+            "statement_type_name": {
+                "balance_sheet": "资产负债表",
+                "income_statement": "利润表",
+                "cash_flow_statement": "现金流量表"
+            }.get(statement_type, statement_type),
+            "parse_status": "parsed",
+            "parse_confidence": round(avg_confidence * 100, 1),
+            "detected_statement_types": [s.statement_type for s in filtered_statements],
+            "statements_count": len(filtered_statements),
+            "items_count": len(all_items),
+            "all_items_count": len(all_items),
+            "parsed_items": parsed_items_summary,
+            "statements": [
+                {
+                    "statement_type": s.statement_type,
+                    "statement_name": s.statement_name,
+                    "sheet_name": s.sheet_name,
+                    "items_count": s.total_items,
+                    "parse_confidence": round(s.parse_confidence * 100, 1),
+                }
+                for s in filtered_statements
+            ],
+            "uploaded_at": datetime.now().isoformat(),
+            "parsed_at": datetime.now().isoformat(),
+            "data_source": "real_parse"
+        }
+
+        return _success_response(result_data)
+
+    except Exception as e:
+        update_task_status(task_id, "failed", 0, "failed",
+                           error_message=f"解析异常: {str(e)}")
+        return _error_response(
+            f"解析异常: {str(e)}",
+            code=4005
+        )
 
 
 @mcp.tool(
@@ -1199,179 +1439,8 @@ def get_report_preview(task_id: int, chapter: Optional[str] = None) -> Dict[str,
         })
 
 
-# ============ 工具：Tavily 联网搜索 ============
 
-@mcp.tool(
-    name="tavily_search",
-    description="使用Tavily进行联网搜索，获取实时信息、政策法规、行业数据等。"
-                "适用于查询最新的会计准则、财税政策、监管要求、行业对标数据等。"
-                "参数: query (str) - 搜索关键词, "
-                "search_depth (str, 可选) - 搜索深度：basic(快速)或advanced(深度研究，默认basic), "
-                "max_results (int, 可选) - 返回结果数量，默认5条, "
-                "include_answer (bool, 可选) - 是否包含AI生成的答案摘要，默认true",
-)
-def tavily_search(
-    query: str,
-    search_depth: str = "basic",
-    max_results: int = 5,
-    include_answer: bool = True
-) -> Dict[str, Any]:
-    """
-    Tavily联网搜索
-
-    使用Tavily搜索API进行联网搜索，支持快速搜索和深度研究两种模式。
-    适用于查询最新政策、行业数据、监管要求等实时信息。
-
-    Args:
-        query: 搜索关键词
-        search_depth: 搜索深度：basic（快速搜索）或 advanced（深度研究）
-        max_results: 返回结果数量，默认5条
-        include_answer: 是否包含AI生成的答案摘要，默认true
-
-    Returns:
-        搜索结果，包含答案摘要、搜索结果列表和相关图片
-    """
-    try:
-        client = _get_tavily_client()
-        if client is None:
-            if not TAVILY_AVAILABLE:
-                return _success_response({
-                    "query": query,
-                    "available": False,
-                    "error": "Tavily Python SDK 未安装，请先安装 tavily-python",
-                    "results": [],
-                    "answer": ""
-                })
-            elif not TAVILY_API_KEY:
-                return _success_response({
-                    "query": query,
-                    "available": False,
-                    "error": "Tavily API Key 未配置，请在环境变量中设置 TAVILY_API_KEY",
-                    "results": [],
-                    "answer": ""
-                })
-            else:
-                return _success_response({
-                    "query": query,
-                    "available": False,
-                    "error": "Tavily 客户端初始化失败",
-                    "results": [],
-                    "answer": ""
-                })
-
-        # 执行搜索
-        response = client.search(
-            query=query,
-            search_depth=search_depth if search_depth in ["basic", "advanced"] else "basic",
-            max_results=min(max(max_results, 1), 20),
-            include_answer=include_answer,
-            include_images=False,
-            include_raw_content=False
-        )
-
-        # 格式化结果
-        results = []
-        if response and "results" in response:
-            for i, item in enumerate(response["results"]):
-                results.append({
-                    "index": i + 1,
-                    "title": item.get("title", ""),
-                    "url": item.get("url", ""),
-                    "content": item.get("content", ""),
-                    "score": item.get("score", 0),
-                    "published_date": item.get("published_date", "")
-                })
-
-        answer = response.get("answer", "") if response else ""
-        total_results = len(results)
-
-        return _success_response({
-            "query": query,
-            "available": True,
-            "search_depth": search_depth,
-            "total_results": total_results,
-            "answer": answer,
-            "results": results,
-            "response_time": response.get("response_time", 0) if response else 0
-        })
-
-    except Exception as e:
-        return _success_response({
-            "query": query,
-            "available": True,
-            "error": f"搜索失败: {str(e)}",
-            "results": [],
-            "answer": ""
-        })
-
-
-@mcp.tool(
-    name="tavily_extract",
-    description="使用Tavily提取指定URL的网页内容，获取详细的网页正文信息。"
-                "适用于需要深入阅读某个具体网页内容的场景。"
-                "参数: urls (list) - 要提取内容的URL列表",
-)
-def tavily_extract(urls: List[str]) -> Dict[str, Any]:
-    """
-    Tavily网页内容提取
-
-    提取指定URL的网页正文内容，适用于需要深入阅读某个具体网页的场景。
-
-    Args:
-        urls: 要提取内容的URL列表
-
-    Returns:
-        提取结果，包含各URL的网页内容
-    """
-    try:
-        client = _get_tavily_client()
-        if client is None:
-            if not TAVILY_AVAILABLE:
-                return _success_response({
-                    "available": False,
-                    "error": "Tavily Python SDK 未安装",
-                    "results": []
-                })
-            elif not TAVILY_API_KEY:
-                return _success_response({
-                    "available": False,
-                    "error": "Tavily API Key 未配置",
-                    "results": []
-                })
-            else:
-                return _success_response({
-                    "available": False,
-                    "error": "Tavily 客户端初始化失败",
-                    "results": []
-                })
-
-        # 执行提取
-        response = client.extract(urls=urls)
-
-        # 格式化结果
-        results = []
-        if response and "results" in response:
-            for item in response["results"]:
-                results.append({
-                    "url": item.get("url", ""),
-                    "title": item.get("title", ""),
-                    "content": item.get("content", ""),
-                    "extracted_time": item.get("extracted_time", "")
-                })
-
-        return _success_response({
-            "available": True,
-            "total_extracted": len(results),
-            "results": results
-        })
-
-    except Exception as e:
-        return _success_response({
-            "available": True,
-            "error": f"提取失败: {str(e)}",
-            "results": []
-        })
-
+# (Tavily 相关工具已移除)
 
 def main():
     parser = argparse.ArgumentParser(description="审报通 MCP Server")
@@ -1383,15 +1452,25 @@ def main():
         help="传输协议：stdio（默认）、sse 或 streamable-http"
     )
     parser.add_argument(
-        "--mount-path",
+        "--host",
         type=str,
-        default=None,
-        help="SSE/HTTP 服务的挂载路径（仅 SSE/streamable-http 模式时有效）"
+        default=os.environ.get("FASTMCP_HOST", "0.0.0.0"),
+        help="HTTP 服务监听地址（仅 SSE/streamable-http 模式时有效，默认 0.0.0.0）"
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=int(os.environ.get("FASTMCP_PORT", "8000")),
+        help="HTTP 服务监听端口（仅 SSE/streamable-http 模式时有效，默认 8000）"
     )
 
     args = parser.parse_args()
 
-    mcp.run(transport=args.transport, mount_path=args.mount_path)
+    # 动态设置 host 和 port（FastMCP 构造时已初始化，这里通过修改内部属性生效）
+    mcp.host = args.host
+    mcp.port = args.port
+
+    mcp.run(transport=args.transport)
 
 
 if __name__ == "__main__":

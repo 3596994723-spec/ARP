@@ -7,9 +7,12 @@
 注意：所有返回数据的字段名已与前端/Agent期望的格式对齐。
 """
 
+import logging
 import os
 import sqlite3
 from typing import Optional, List, Dict, Any, Tuple
+
+logger = logging.getLogger(__name__)
 
 
 def get_db_path() -> str:
@@ -477,3 +480,276 @@ def _format_number(value: float) -> str:
         return f"{value:,.2f}"
     except (TypeError, ValueError):
         return str(value)
+
+
+# ============ 写入函数 ============
+
+def execute_transaction(operations: List[Tuple[str, Tuple]]) -> bool:
+    """
+    在一个事务中执行多条SQL写操作，全部成功则commit，失败则rollback
+
+    Args:
+        operations: [(sql1, params1), (sql2, params2), ...]
+
+    Returns:
+        是否全部成功
+    """
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        for sql, params in operations:
+            if params:
+                cursor.execute(sql, params)
+            else:
+                cursor.execute(sql)
+        conn.commit()
+        return True
+    except Exception as e:
+        conn.rollback()
+        logger.error(f"事务执行失败: {e}")
+        return False
+    finally:
+        conn.close()
+
+
+def create_task(
+    task_name: str = "财务报表解析任务",
+    company_name: Optional[str] = None,
+    report_period: Optional[str] = None,
+) -> Optional[int]:
+    """
+    创建上传任务记录
+
+    Args:
+        task_name: 任务名称
+        company_name: 公司名称
+        report_period: 报告期间
+
+    Returns:
+        新任务的ID，失败返回None
+    """
+    from datetime import datetime
+    import uuid
+
+    task_no = f"TASK{datetime.now().strftime('%Y%m%d%H%M%S')}{uuid.uuid4().hex[:4].upper()}"
+    now = datetime.now().isoformat()
+
+    sql = """
+        INSERT INTO upload_tasks
+        (task_no, task_name, company_name, report_period, task_status,
+         current_stage, progress_percent, is_deleted,
+         created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+    """
+    params = (
+        task_no, task_name, company_name, report_period,
+        "processing", "parsing", 5.0, now, now
+    )
+
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(sql, params)
+        conn.commit()
+        task_id = cursor.lastrowid
+        return task_id
+    except Exception as e:
+        conn.rollback()
+        logger.error(f"创建任务失败: {e}")
+        return None
+    finally:
+        conn.close()
+
+
+def update_task_status(
+    task_id: int,
+    stage: str,
+    progress: float,
+    status: str = "processing",
+    error_message: Optional[str] = None,
+) -> bool:
+    """
+    更新任务状态、阶段和进度
+
+    Args:
+        task_id: 任务ID
+        stage: 当前阶段
+        progress: 进度百分比 0-100
+        status: 任务状态 pending/processing/completed/failed
+        error_message: 错误信息（失败时）
+
+    Returns:
+        是否成功
+    """
+    from datetime import datetime
+    now = datetime.now().isoformat()
+
+    if error_message:
+        sql = """
+            UPDATE upload_tasks
+            SET current_stage = ?, progress_percent = ?, task_status = ?,
+                error_message = ?, updated_at = ?
+            WHERE id = ?
+        """
+        params = (stage, progress, status, error_message, now, task_id)
+    else:
+        sql = """
+            UPDATE upload_tasks
+            SET current_stage = ?, progress_percent = ?, task_status = ?,
+                updated_at = ?
+            WHERE id = ?
+        """
+        params = (stage, progress, status, now, task_id)
+
+    try:
+        rows = execute(sql, params)
+        return rows > 0
+    except Exception as e:
+        logger.error(f"更新任务状态失败: {e}")
+        return False
+
+
+def save_parse_result(task_id: int, parse_result: Any) -> Dict[str, Any]:
+    """
+    将解析结果写入 statements 和 financial_items 表
+
+    Args:
+        task_id: 任务ID
+        parse_result: FinanceParser 返回的 ParseResult 对象
+
+    Returns:
+        {"success": bool, "statements_count": int, "items_count": int, "error": str}
+    """
+    from datetime import datetime
+    now = datetime.now().isoformat()
+
+    result = {
+        "success": False,
+        "statements_count": 0,
+        "items_count": 0,
+        "error": "",
+    }
+
+    if not parse_result or not parse_result.success:
+        result["error"] = parse_result.error_message if parse_result else "解析结果为空"
+        return result
+
+    statements = parse_result.statements
+    if not statements:
+        result["error"] = "没有解析到任何报表"
+        return result
+
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+
+        # 先清理该 task_id 已有的解析数据（幂等性）
+        cursor.execute(
+            "DELETE FROM financial_items WHERE task_id = ? AND is_deleted = 0",
+            (task_id,)
+        )
+        cursor.execute(
+            "DELETE FROM statements WHERE task_id = ? AND is_deleted = 0",
+            (task_id,)
+        )
+
+        total_items = 0
+
+        for stmt in statements:
+            # 插入 statement 记录
+            stmt_sql = """
+                INSERT INTO statements
+                (task_id, statement_type, statement_name, sheet_name,
+                 currency_unit, data_start_row, data_end_row,
+                 total_items, parse_remark, is_deleted, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+            """
+            stmt_params = (
+                task_id,
+                stmt.statement_type,
+                stmt.statement_name,
+                stmt.sheet_name,
+                getattr(stmt, 'currency_unit', '元'),
+                getattr(stmt, 'data_start_row', None),
+                getattr(stmt, 'data_end_row', None),
+                stmt.total_items,
+                f"解析置信度: {stmt.parse_confidence:.2f}",
+                now, now,
+            )
+            cursor.execute(stmt_sql, stmt_params)
+            statement_id = cursor.lastrowid
+
+            # 插入 financial_items（current 期）
+            for item in stmt.items:
+                # current 期数值
+                if item.value is not None:
+                    item_sql = """
+                        INSERT INTO financial_items
+                        (statement_id, task_id, subject_code, subject_name_raw,
+                         subject_name_std, original_value, normalized_value,
+                         period_value, row_number, col_number, cell_address,
+                         mapping_source, mapping_confidence, is_calculated,
+                         is_deleted, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
+                    """
+                    item_params = (
+                        statement_id, task_id,
+                        item.subject_code,
+                        item.subject_name_raw,
+                        item.subject_name,
+                        item.value,
+                        item.value,  # normalized_value 暂与 original_value 相同
+                        "current",
+                        getattr(item, 'row', None),
+                        getattr(item, 'col', None),
+                        getattr(item, 'cell_address', ''),
+                        "auto",
+                        item.confidence,
+                        now, now,
+                    )
+                    cursor.execute(item_sql, item_params)
+                    total_items += 1
+
+                # previous 期数值（如果有）
+                if getattr(item, 'previous_value', None) is not None:
+                    item_sql = """
+                        INSERT INTO financial_items
+                        (statement_id, task_id, subject_code, subject_name_raw,
+                         subject_name_std, original_value, normalized_value,
+                         period_value, row_number, col_number, cell_address,
+                         mapping_source, mapping_confidence, is_calculated,
+                         is_deleted, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
+                    """
+                    prev_col = getattr(stmt, 'prev_value_col', None)
+                    item_params = (
+                        statement_id, task_id,
+                        item.subject_code,
+                        item.subject_name_raw,
+                        item.subject_name,
+                        item.previous_value,
+                        item.previous_value,
+                        "previous",
+                        getattr(item, 'row', None),
+                        prev_col,
+                        getattr(item, 'cell_address', ''),
+                        "auto",
+                        item.confidence,
+                        now, now,
+                    )
+                    cursor.execute(item_sql, item_params)
+                    total_items += 1
+
+        conn.commit()
+        result["success"] = True
+        result["statements_count"] = len(statements)
+        result["items_count"] = total_items
+
+    except Exception as e:
+        conn.rollback()
+        result["error"] = str(e)
+        logger.error(f"保存解析结果失败: {e}")
+    finally:
+        conn.close()
+
+    return result
