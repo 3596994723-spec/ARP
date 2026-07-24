@@ -32,6 +32,13 @@ from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP
 
 logger = logging.getLogger(__name__)
+# 配置日志级别为 INFO，确保调试日志能输出
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S"
+)
+logger.setLevel(logging.INFO)
 
 from db import (
     get_task_by_id,
@@ -831,6 +838,12 @@ def calculate_metrics(task_id: int, metric_categories: Optional[List[str]] = Non
     Returns:
         指标计算结果，包含综合评分、分类评分和详细指标列表
     """
+    print(f"\n{'='*60}", flush=True)
+    print(f"[工具调用] calculate_metrics", flush=True)
+    print(f"  task_id = {task_id}", flush=True)
+    print(f"  metric_categories = {metric_categories}", flush=True)
+    print(f"{'='*60}\n", flush=True)
+    
     try:
         # 1. 先尝试从数据库读取已计算的指标
         metrics = get_metrics_by_task(task_id)
@@ -1114,6 +1127,11 @@ def check_articulation(task_id: int) -> Dict[str, Any]:
     Returns:
         校验结果，包含G01-G08各项校验状态和冲突详情
     """
+    print(f"\n{'='*60}", flush=True)
+    print(f"[工具调用] check_articulation", flush=True)
+    print(f"  task_id = {task_id}", flush=True)
+    print(f"{'='*60}\n", flush=True)
+    
     try:
         # 1. 先尝试从数据库读取已有校验结果
         audit_results = get_audit_results_by_task(task_id)
@@ -1164,6 +1182,12 @@ def generate_report(task_id: int, report_type: str = "standard") -> Dict[str, An
     Returns:
         报告生成结果，包含报告内容、摘要和章节信息
     """
+    print(f"\n{'='*60}", flush=True)
+    print(f"[工具调用] generate_report", flush=True)
+    print(f"  task_id = {task_id}", flush=True)
+    print(f"  report_type = {report_type}", flush=True)
+    print(f"{'='*60}\n", flush=True)
+    
     try:
         # 1. 先尝试从数据库读取已有报告
         report = get_report_by_task(task_id)
@@ -1254,6 +1278,11 @@ def get_task_progress(task_id: int) -> Dict[str, Any]:
     Returns:
         任务进度状态，包含当前阶段、进度百分比和阶段历史
     """
+    print(f"\n{'='*60}", flush=True)
+    print(f"[工具调用] get_task_progress", flush=True)
+    print(f"  task_id = {task_id}", flush=True)
+    print(f"{'='*60}\n", flush=True)
+    
     try:
         # 尝试从数据库读取真实数据
         task = get_task_by_id(task_id)
@@ -1462,6 +1491,12 @@ def get_financial_metrics(task_id: int, category: Optional[str] = None) -> Dict[
     Returns:
         指标列表，按类别分组返回
     """
+    print(f"\n{'='*60}", flush=True)
+    print(f"[工具调用] get_financial_metrics", flush=True)
+    print(f"  task_id = {task_id}", flush=True)
+    print(f"  category = {category}", flush=True)
+    print(f"{'='*60}\n", flush=True)
+    
     try:
         # 先检查任务是否存在
         task = get_task_by_id(task_id)
@@ -1525,6 +1560,11 @@ def get_conflict_list(task_id: int) -> Dict[str, Any]:
     Returns:
         冲突列表，包含严重程度、类型、描述等信息
     """
+    print(f"\n{'='*60}", flush=True)
+    print(f"[工具调用] get_conflict_list", flush=True)
+    print(f"  task_id = {task_id}", flush=True)
+    print(f"{'='*60}\n", flush=True)
+    
     try:
         # 先检查任务是否存在
         task = get_task_by_id(task_id)
@@ -1589,6 +1629,12 @@ def get_report_preview(task_id: int, chapter: Optional[str] = None) -> Dict[str,
     Returns:
         报告预览内容，包含章节结构和摘要
     """
+    print(f"\n{'='*60}", flush=True)
+    print(f"[工具调用] get_report_preview", flush=True)
+    print(f"  task_id = {task_id}", flush=True)
+    print(f"  chapter = {chapter}", flush=True)
+    print(f"{'='*60}\n", flush=True)
+    
     try:
         # 先检查任务是否存在
         task = get_task_by_id(task_id)
