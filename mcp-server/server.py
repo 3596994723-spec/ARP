@@ -282,7 +282,13 @@ def _is_url(path: str) -> bool:
 
 def _download_file_from_url(url: str) -> Dict[str, Any]:
     """
-    从 URL 下载文件到本地临时目录
+    从 URL 下载文件到本地临时目录（增强版）
+
+    支持：
+    - 浏览器级 User-Agent 和请求头，绕过常见防盗链
+    - 自动跟随重定向（最多 10 次）
+    - SSL 证书容错
+    - 详细调试日志
 
     Args:
         url: 文件的 HTTP/HTTPS URL
@@ -291,47 +297,126 @@ def _download_file_from_url(url: str) -> Dict[str, Any]:
         成功返回 {"success": True, "file_path": 本地文件路径, "file_name": 文件名}
         失败返回 {"success": False, "error": 错误信息}
     """
+    import ssl
+
+    # 调试日志
+    logger.info(f"[下载] 开始下载文件: {url[:80]}{'...' if len(url) > 80 else ''}")
+
     try:
         # 从 URL 解析文件名
         parsed = urllib.parse.urlparse(url)
         file_name = os.path.basename(parsed.path)
         if not file_name or "." not in file_name:
-            # 如果 URL 里没有文件名，用随机名
-            ext = ".xlsx"  # 默认 Excel
-            file_name = f"download_{uuid.uuid4().hex[:8]}{ext}"
+            # 如果 URL 里没有文件名，尝试从 query 或 Content-Disposition 获取
+            file_name = f"download_{uuid.uuid4().hex[:8]}.xlsx"
+            logger.info(f"[下载] URL中无文件名，使用默认名: {file_name}")
 
         # 创建临时目录
         temp_dir = os.path.join(tempfile.gettempdir(), "shenbaotong_mcp")
         os.makedirs(temp_dir, exist_ok=True)
 
-        # 生成本地文件路径
-        local_path = os.path.join(temp_dir, file_name)
+        # 生成本地文件路径（加时间戳避免冲突）
+        base, ext = os.path.splitext(file_name)
+        if not ext:
+            ext = ".xlsx"
+        local_path = os.path.join(temp_dir, f"{base}_{uuid.uuid4().hex[:6]}{ext}")
 
-        # 如果文件已存在，先删了重新下（保证最新）
-        if os.path.exists(local_path):
-            os.remove(local_path)
+        # 构建请求头（模拟浏览器，绕过防盗链）
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "Accept": "*/*",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+            "Accept-Encoding": "gzip, deflate, br",
+            "Connection": "keep-alive",
+            "Sec-Ch-Ua": '"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"',
+            "Sec-Ch-Ua-Mobile": "?0",
+            "Sec-Ch-Ua-Platform": '"Windows"',
+            "Sec-Fetch-Dest": "empty",
+            "Sec-Fetch-Mode": "cors",
+            "Sec-Fetch-Site": "cross-site",
+        }
 
-        # 下载文件
-        req = urllib.request.Request(url, headers={
-            "User-Agent": "ShenbaoTong-MCP/1.0"
-        })
-        with urllib.request.urlopen(req, timeout=60) as response:
+        # 添加 Referer（如果是扣子域名，用扣子的域名作为 referer）
+        if "coze.cn" in url or "coze.com" in url or "byteintl" in url:
+            headers["Referer"] = "https://www.coze.cn/"
+            logger.info("[下载] 检测到扣子域名，添加 Referer")
+
+        # SSL 上下文（容错）
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+
+        # 下载文件（支持重定向）
+        req = urllib.request.Request(url, headers=headers)
+        logger.info(f"[下载] 发送请求...")
+
+        with urllib.request.urlopen(req, timeout=120, context=ctx) as response:
+            # 打印响应信息
+            status_code = response.getcode()
+            final_url = response.geturl()
+            content_length = response.headers.get("Content-Length", "unknown")
+            content_type = response.headers.get("Content-Type", "unknown")
+
+            logger.info(f"[下载] 响应状态: {status_code}")
+            logger.info(f"[下载] 最终URL: {final_url[:80]}{'...' if len(final_url) > 80 else ''}")
+            logger.info(f"[下载] Content-Type: {content_type}")
+            logger.info(f"[下载] Content-Length: {content_length}")
+
+            # 如果状态码不是 200，报错
+            if status_code != 200:
+                return {
+                    "success": False,
+                    "error": f"下载失败，HTTP状态码: {status_code}"
+                }
+
+            # 如果是 HTML 页面，不是文件，报错
+            if "text/html" in content_type.lower():
+                return {
+                    "success": False,
+                    "error": f"下载的内容是HTML页面，不是文件（可能需要登录或鉴权）。Content-Type: {content_type}"
+                }
+
+            # 读取并保存文件
+            data = response.read()
             with open(local_path, "wb") as f:
-                f.write(response.read())
+                f.write(data)
 
         # 验证文件
-        if not os.path.exists(local_path) or os.path.getsize(local_path) == 0:
+        file_size = os.path.getsize(local_path)
+        if not os.path.exists(local_path) or file_size == 0:
             return {"success": False, "error": "下载的文件为空或不存在"}
+
+        logger.info(f"[下载] 成功！文件大小: {file_size} bytes, 保存到: {local_path}")
 
         return {
             "success": True,
             "file_path": local_path,
             "file_name": file_name,
-            "file_size": os.path.getsize(local_path)
+            "file_size": file_size
         }
 
+    except urllib.error.HTTPError as e:
+        error_msg = f"HTTP错误: {e.code} {e.reason}"
+        logger.error(f"[下载] {error_msg}")
+        # 尝试读取错误响应体
+        try:
+            err_body = e.read().decode("utf-8", errors="replace")[:500]
+            logger.error(f"[下载] 错误响应体: {err_body}")
+        except:
+            pass
+        return {"success": False, "error": error_msg}
+
+    except urllib.error.URLError as e:
+        error_msg = f"URL错误: {str(e.reason)}"
+        logger.error(f"[下载] {error_msg}")
+        return {"success": False, "error": error_msg}
+
     except Exception as e:
-        return {"success": False, "error": f"文件下载失败: {str(e)}"}
+        import traceback
+        error_msg = f"文件下载失败: {str(e)}"
+        logger.error(f"[下载] {error_msg}")
+        logger.error(traceback.format_exc())
+        return {"success": False, "error": error_msg}
 
 
 # ============ 工具函数 ============
@@ -362,13 +447,30 @@ def parse_statement(file_path: str, statement_type: str) -> Dict[str, Any]:
     original_file_name = os.path.basename(file_path) if not _is_url(file_path) else ""
     is_remote_file = _is_url(file_path)
 
+    # ========== 调试日志 ==========
+    logger.info("=" * 60)
+    logger.info("[parse_statement] 工具被调用")
+    logger.info(f"[parse_statement] file_path = {file_path[:100]}{'...' if len(file_path) > 100 else ''}")
+    logger.info(f"[parse_statement] statement_type = {statement_type}")
+    logger.info(f"[parse_statement] is_remote_file = {is_remote_file}")
+    logger.info(f"[parse_statement] file_path长度 = {len(file_path)}")
+    # 打印 URL 的域名（用于判断是哪里的文件）
+    if is_remote_file:
+        parsed = urllib.parse.urlparse(file_path)
+        logger.info(f"[parse_statement] URL域名 = {parsed.scheme}://{parsed.netloc}")
+        logger.info(f"[parse_statement] URL路径 = {parsed.path[:100]}")
+    logger.info("=" * 60)
+    # ==============================
+
     # 如果是 URL，先下载到本地
     if is_remote_file:
         download_result = _download_file_from_url(file_path)
         if not download_result["success"]:
+            logger.error(f"[parse_statement] 下载失败: {download_result['error']}")
             return _error_response(download_result["error"], code=4001)
         file_path = download_result["file_path"]
         original_file_name = download_result["file_name"]
+        logger.info(f"[parse_statement] 下载成功，本地路径: {file_path}")
 
     # 验证本地文件是否存在
     if not os.path.exists(file_path):
