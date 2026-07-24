@@ -17,6 +17,8 @@
 
 import argparse
 import importlib.util
+import json
+import logging
 import os
 import sys
 import tempfile
@@ -29,6 +31,8 @@ from typing import Optional, List, Dict, Any
 from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP
 
+logger = logging.getLogger(__name__)
+
 from db import (
     get_task_by_id,
     get_metrics_by_task,
@@ -38,55 +42,135 @@ from db import (
     create_task,
     save_parse_result,
     update_task_status,
+    get_statements_data,
+    save_metrics_results,
+    save_audit_results,
+    save_report_result,
 )
 
 # 加载环境变量
 load_dotenv()
 
-# ========== FinanceParser 导入（从 backend 直接加载，避免触发 SQLAlchemy 等依赖） ==========
-_PARSER_AVAILABLE = False
-_PARSER_IMPORT_ERROR = ""
+# ========== 财务引擎导入（从 backend 直接加载，绕过 __init__.py 避免触发 SQLAlchemy 依赖） ==========
+from types import ModuleType
+
+_ENGINE_INITIALIZED = False
+_ENGINE_IMPORT_ERROR = ""
+
 FinanceParser = None
 ParseResult = None
 ParsedStatement = None
 ParsedItem = None
+FinanceCalculator = None
+CalculationResult = None
+CalculatedMetric = None
+ArticulationChecker = None
+ArticulationResult = None
+ArticulationCheckResult = None
+ReportGenerator = None
+GeneratedReport = None
+ReportChapter = None
+ReportSection = None
 
 
-def _init_finance_parser():
-    """延迟加载 FinanceParser，避免 import 阶段报错"""
-    global _PARSER_AVAILABLE, _PARSER_IMPORT_ERROR
+def _ensure_virtual_package(package_name, package_path=None):
+    """创建虚拟包模块（不执行 __init__.py）"""
+    if package_name in sys.modules:
+        return sys.modules[package_name]
+    mod = ModuleType(package_name)
+    mod.__path__ = [package_path] if package_path else []
+    mod.__package__ = package_name
+    sys.modules[package_name] = mod
+    return mod
+
+
+def _load_engine_module(module_name, file_path):
+    """从文件加载模块，注册到 sys.modules"""
+    if module_name in sys.modules:
+        return sys.modules[module_name]
+    spec = importlib.util.spec_from_file_location(module_name, file_path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _init_finance_engines():
+    """延迟加载所有财务引擎（Parser + Calculator + Checker + Generator），避免 import 阶段报错"""
+    global _ENGINE_INITIALIZED, _ENGINE_IMPORT_ERROR
     global FinanceParser, ParseResult, ParsedStatement, ParsedItem
+    global FinanceCalculator, CalculationResult, CalculatedMetric
+    global ArticulationChecker, ArticulationResult, ArticulationCheckResult
+    global ReportGenerator, GeneratedReport, ReportChapter, ReportSection
 
-    if _PARSER_AVAILABLE or FinanceParser is not None:
+    if _ENGINE_INITIALIZED:
         return True
 
     try:
-        # 后端代码路径
         backend_path = os.environ.get(
             "BACKEND_PATH",
             os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "backend")
         )
-        parser_file = os.path.join(backend_path, "app", "services", "finance_parser.py")
+        services_dir = os.path.join(backend_path, "app", "services")
 
-        if not os.path.exists(parser_file):
-            _PARSER_IMPORT_ERROR = f"解析器文件不存在: {parser_file}"
+        if not os.path.isdir(services_dir):
+            _ENGINE_IMPORT_ERROR = f"后端服务目录不存在: {services_dir}"
             return False
 
-        # 使用 importlib.util 直接加载模块，绕过 services/__init__.py 的全量导入
-        spec = importlib.util.spec_from_file_location("finance_parser", parser_file)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        # 创建虚拟 app 包，绕过 app/__init__.py 和 app/services/__init__.py
+        _ensure_virtual_package("app", os.path.join(backend_path, "app"))
+        _ensure_virtual_package("app.services", services_dir)
 
-        FinanceParser = module.FinanceParser
-        ParseResult = module.ParseResult
-        ParsedStatement = module.ParsedStatement
-        ParsedItem = module.ParsedItem
-        _PARSER_AVAILABLE = True
+        # 1. 加载 finance_parser（必须先加载，其他模块依赖它）
+        parser_file = os.path.join(services_dir, "finance_parser.py")
+        if not os.path.exists(parser_file):
+            _ENGINE_IMPORT_ERROR = f"解析器文件不存在: {parser_file}"
+            return False
+        fp_module = _load_engine_module("app.services.finance_parser", parser_file)
+        FinanceParser = fp_module.FinanceParser
+        ParseResult = fp_module.ParseResult
+        ParsedStatement = fp_module.ParsedStatement
+        ParsedItem = fp_module.ParsedItem
+
+        # 2. 加载 finance_calculator（checker 依赖它的 FinancialDataProvider）
+        calc_file = os.path.join(services_dir, "finance_calculator.py")
+        if os.path.exists(calc_file):
+            fc_module = _load_engine_module("app.services.finance_calculator", calc_file)
+            FinanceCalculator = fc_module.FinanceCalculator
+            CalculationResult = fc_module.CalculationResult
+            CalculatedMetric = fc_module.CalculatedMetric
+
+        # 3. 加载 articulation_checker（依赖 parser + calculator）
+        checker_file = os.path.join(services_dir, "articulation_checker.py")
+        if os.path.exists(checker_file):
+            ac_module = _load_engine_module("app.services.articulation_checker", checker_file)
+            ArticulationChecker = ac_module.ArticulationChecker
+            ArticulationResult = ac_module.ArticulationResult
+            ArticulationCheckResult = ac_module.ArticulationCheckResult
+
+        # 4. 加载 report_generator（依赖 parser + calculator + checker）
+        generator_file = os.path.join(services_dir, "report_generator.py")
+        if os.path.exists(generator_file):
+            rg_module = _load_engine_module("app.services.report_generator", generator_file)
+            ReportGenerator = rg_module.ReportGenerator
+            GeneratedReport = rg_module.GeneratedReport
+            ReportChapter = rg_module.ReportChapter
+            ReportSection = rg_module.ReportSection
+
+        _ENGINE_INITIALIZED = True
         return True
 
     except Exception as e:
-        _PARSER_IMPORT_ERROR = str(e)
+        _ENGINE_IMPORT_ERROR = str(e)
+        import traceback
+        traceback.print_exc()
         return False
+
+
+# 兼容旧代码（_init_finance_parser 调用）
+def _init_finance_parser():
+    """兼容旧接口：初始化解析引擎"""
+    return _init_finance_engines()
 
 # 初始化 MCP 服务器
 server_name = os.environ.get("MCP_SERVER_NAME", "shenbaotong_mcp")
@@ -177,6 +261,16 @@ def _get_stage_name(stage: str) -> str:
         "error": "处理失败",
     }
     return mapping.get(stage, stage)
+
+
+def _get_report_type_name(report_type: str) -> str:
+    """获取报告类型的中文名称"""
+    mapping = {
+        "standard": "标准报告",
+        "detailed": "详细报告",
+        "brief": "简版报告",
+    }
+    return mapping.get(report_type, report_type)
 
 
 # ============ 辅助函数 ============
@@ -281,9 +375,9 @@ def parse_statement(file_path: str, statement_type: str) -> Dict[str, Any]:
         return _error_response(f"文件不存在: {file_path}", code=4002)
 
     # 检查解析器是否可用
-    if not _init_finance_parser():
+    if not _init_finance_engines():
         return _error_response(
-            f"解析引擎不可用: {_PARSER_IMPORT_ERROR}",
+            f"解析引擎不可用: {_ENGINE_IMPORT_ERROR}",
             code=4101
         )
 
@@ -447,6 +541,175 @@ def parse_statement(file_path: str, statement_type: str) -> Dict[str, Any]:
         )
 
 
+def _build_statements_from_db(task_id: int):
+    """
+    从数据库读取解析数据，构建 ParsedStatement 对象列表，供 FinanceCalculator 使用
+    
+    Returns:
+        List[ParsedStatement] 或 None（如果没有数据）
+    """
+    statements_data = get_statements_data(task_id)
+    if not statements_data:
+        return None
+
+    if not _init_finance_engines():
+        return None
+
+    statements = []
+    for stmt_dict in statements_data:
+        items = []
+        for item_dict in stmt_dict["items"]:
+            item = ParsedItem(
+                subject_name=item_dict["subject_name"],
+                subject_code=item_dict.get("subject_code", ""),
+                subject_name_raw=item_dict.get("subject_name_raw", ""),
+                value=item_dict.get("value"),
+                previous_value=item_dict.get("previous_value"),
+                cell_address=item_dict.get("cell_address", ""),
+                row=item_dict.get("row") or 0,
+                col=item_dict.get("col") or 0,
+                confidence=item_dict.get("confidence", 0.0),
+            )
+            items.append(item)
+
+        stmt = ParsedStatement(
+            statement_type=stmt_dict["statement_type"],
+            statement_name=stmt_dict.get("statement_name", ""),
+            sheet_name=stmt_dict.get("sheet_name", ""),
+            items=items,
+            total_items=len(items),
+            parse_confidence=0.9,
+            currency_unit=stmt_dict.get("currency_unit", "元"),
+        )
+        statements.append(stmt)
+
+    return statements
+
+
+def _calc_real_metrics(task_id: int, metric_categories: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
+    """
+    使用 FinanceCalculator 真实计算指标，并保存到数据库
+    
+    Returns:
+        构造好的结果字典（与 calculate_metrics 返回格式一致），失败返回 None
+    """
+    if not _init_finance_engines() or FinanceCalculator is None:
+        return None
+
+    # 从 DB 重建 ParsedStatement 列表
+    statements = _build_statements_from_db(task_id)
+    if not statements:
+        return None
+
+    # 更新任务状态
+    update_task_status(task_id, stage="analyzing", progress=40.0)
+
+    # 调用 FinanceCalculator 计算
+    # 将中文分类转换为计算器需要的参数（计算器内部使用中文分类名）
+    categories_param = None
+    if metric_categories:
+        # 计算器接收中文分类名，metric_categories 传的是英文key
+        cat_mapping = {
+            "solvency": "偿债能力",
+            "profitability": "盈利能力",
+            "operation": "营运效率",
+            "growth": "成长能力",
+            "cashflow": "现金流",
+            "debt": "债务结构",
+        }
+        categories_param = [cat_mapping.get(c, c) for c in metric_categories]
+
+    try:
+        calc = FinanceCalculator()
+        calc_result = calc.calculate(statements, categories=categories_param)
+        
+        if not calc_result.success:
+            update_task_status(task_id, stage="analyzing", progress=40.0,
+                             status="failed", error_message=calc_result.error)
+            return None
+
+        # 保存计算结果到 DB
+        save_result = save_metrics_results(task_id, calc_result.metrics)
+        if not save_result["success"]:
+            logger.warning(f"保存指标结果到DB失败: {save_result['error']}")
+
+        # 更新任务状态
+        update_task_status(task_id, stage="analyzed", progress=50.0)
+
+        # 构造返回数据（直接从 DB 读回，保证格式一致）
+        metrics = get_metrics_by_task(task_id)
+        if metric_categories:
+            metrics = [
+                m for m in metrics
+                if m.get("metric_category_key", "") in metric_categories
+                or m.get("category", "") in metric_categories
+            ]
+        return _build_metrics_response(task_id, metrics, data_source="real_calculated")
+
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        update_task_status(task_id, stage="analyzing", progress=40.0,
+                         status="failed", error_message=f"指标计算异常: {str(e)}")
+        return None
+
+
+def _build_metrics_response(task_id: int, metrics: List[Dict[str, Any]], data_source: str = "database") -> Dict[str, Any]:
+    """
+    根据指标列表构造标准响应格式
+    """
+    if not metrics:
+        metrics = []
+
+    # 按类别分组统计
+    categories_dict: Dict[str, List[Dict[str, Any]]] = {}
+    for m in metrics:
+        cat_key = m.get("metric_category_key", m.get("category", "other"))
+        if cat_key not in categories_dict:
+            categories_dict[cat_key] = []
+        categories_dict[cat_key].append(m)
+
+    metric_categories_list = []
+    category_scores = {}
+    for cat_key, cat_metrics in categories_dict.items():
+        cat_name = _get_category_name(cat_key)
+        cat_score = _calc_composite_score(cat_metrics)
+        cat_grade = _get_grade_from_score(cat_score)
+        metric_categories_list.append({
+            "category_key": cat_key,
+            "category_name": cat_name,
+            "count": len(cat_metrics)
+        })
+        category_scores[cat_key] = {
+            "score": cat_score,
+            "grade": cat_grade["grade"],
+            "label": cat_grade["label"]
+        }
+
+    healthy_count = sum(1 for m in metrics if m.get("health_status") in ["good", "excellent"])
+    warning_count = sum(1 for m in metrics if m.get("health_status") in ["warning", "normal"])
+    poor_count = sum(1 for m in metrics if m.get("health_status") in ["poor", "danger"])
+
+    composite_score = _calc_composite_score(metrics)
+    composite_grade = _get_grade_from_score(composite_score)
+
+    return {
+        "task_id": task_id,
+        "total_metrics": len(metrics),
+        "healthy_count": healthy_count,
+        "warning_count": warning_count,
+        "poor_count": poor_count,
+        "composite_score": composite_score,
+        "composite_grade": composite_grade["grade"],
+        "composite_grade_label": composite_grade["label"],
+        "metric_categories": metric_categories_list,
+        "category_scores": category_scores,
+        "metrics": metrics,
+        "calculated_at": datetime.now().isoformat(),
+        "data_source": data_source
+    }
+
+
 @mcp.tool(
     name="calculate_metrics",
     description="计算财务指标，包括偿债能力、盈利能力、营运效率、成长能力、现金流、债务结构等。"
@@ -457,7 +720,7 @@ def calculate_metrics(task_id: int, metric_categories: Optional[List[str]] = Non
     计算财务指标
 
     基于解析后的财务报表数据，计算六大类财务指标，并进行健康度评估。
-    优先从数据库读取已计算的指标数据，无数据时返回 Demo 数据。
+    优先从数据库读取已计算的指标数据；若无数据，则自动调用 FinanceCalculator 真实计算并保存到数据库。
 
     Args:
         task_id: 任务ID
@@ -467,7 +730,7 @@ def calculate_metrics(task_id: int, metric_categories: Optional[List[str]] = Non
         指标计算结果，包含综合评分、分类评分和详细指标列表
     """
     try:
-        # 尝试从数据库读取真实数据
+        # 1. 先尝试从数据库读取已计算的指标
         metrics = get_metrics_by_task(task_id)
         
         if metrics and len(metrics) > 0:
@@ -478,149 +741,257 @@ def calculate_metrics(task_id: int, metric_categories: Optional[List[str]] = Non
                     if m.get("metric_category_key", "") in metric_categories
                     or m.get("category", "") in metric_categories
                 ]
-            
-            # 按类别分组统计
-            categories_dict: Dict[str, List[Dict[str, Any]]] = {}
-            for m in metrics:
-                cat_key = m.get("metric_category_key", m.get("category", "other"))
-                if cat_key not in categories_dict:
-                    categories_dict[cat_key] = []
-                categories_dict[cat_key].append(m)
-            
-            # 构造分类列表
-            metric_categories_list = []
-            category_scores = {}
-            for cat_key, cat_metrics in categories_dict.items():
-                cat_name = _get_category_name(cat_key)
-                cat_score = _calc_composite_score(cat_metrics)
-                cat_grade = _get_grade_from_score(cat_score)
-                metric_categories_list.append({
-                    "category_key": cat_key,
-                    "category_name": cat_name,
-                    "count": len(cat_metrics)
-                })
-                category_scores[cat_key] = {
-                    "score": cat_score,
-                    "grade": cat_grade["grade"],
-                    "label": cat_grade["label"]
-                }
-            
-            # 统计健康度
-            healthy_count = sum(1 for m in metrics if m.get("health_status") in ["good", "excellent"])
-            warning_count = sum(1 for m in metrics if m.get("health_status") in ["warning", "normal"])
-            poor_count = sum(1 for m in metrics if m.get("health_status") in ["poor", "danger"])
-            
-            composite_score = _calc_composite_score(metrics)
-            composite_grade = _get_grade_from_score(composite_score)
-            
-            result_data = {
-                "task_id": task_id,
-                "total_metrics": len(metrics),
-                "healthy_count": healthy_count,
-                "warning_count": warning_count,
-                "poor_count": poor_count,
-                "composite_score": composite_score,
-                "composite_grade": composite_grade["grade"],
-                "composite_grade_label": composite_grade["label"],
-                "metric_categories": metric_categories_list,
-                "category_scores": category_scores,
-                "metrics": metrics,
-                "calculated_at": datetime.now().isoformat(),
-                "data_source": "database"
-            }
-            
+            result_data = _build_metrics_response(task_id, metrics, data_source="database")
             return _success_response(result_data)
         
-        # Fallback: 数据库无数据，返回 Demo 数据
-        demo_data = {
-            "task_id": task_id,
-            "total_metrics": 32,
-            "healthy_count": 24,
-            "warning_count": 6,
-            "poor_count": 2,
-            "composite_score": 78,
-            "composite_grade": "good",
-            "composite_grade_label": "良好",
-            "metric_categories": [
-                {"category_key": "solvency", "category_name": "偿债能力", "count": 6},
-                {"category_key": "profitability", "category_name": "盈利能力", "count": 7},
-                {"category_key": "operation", "category_name": "营运效率", "count": 5},
-                {"category_key": "growth", "category_name": "成长能力", "count": 5},
-                {"category_key": "cashflow", "category_name": "现金流", "count": 4},
-                {"category_key": "debt", "category_name": "债务结构", "count": 5}
-            ],
-            "category_scores": {
-                "profitability": {"score": 85, "grade": "excellent", "label": "优秀"},
-                "solvency": {"score": 75, "grade": "good", "label": "良好"},
-                "operation": {"score": 68, "grade": "normal", "label": "一般"},
-                "growth": {"score": 90, "grade": "excellent", "label": "优秀"},
-                "cashflow": {"score": 82, "grade": "good", "label": "良好"},
-                "debt": {"score": 72, "grade": "good", "label": "良好"}
-            },
-            "metrics": [
-                {
-                    "metric_id": 101,
-                    "metric_code": "CR",
-                    "metric_name": "流动比率",
-                    "metric_category": "偿债能力",
-                    "metric_category_key": "solvency",
-                    "metric_value": 2.1,
-                    "metric_unit": "倍",
-                    "display_value": "2.10",
-                    "trend": 5.0,
-                    "trend_direction": "up",
-                    "health_status": "good",
-                    "health_score": 85
-                },
-                {
-                    "metric_id": 201,
-                    "metric_code": "ROE",
-                    "metric_name": "净资产收益率",
-                    "metric_category": "盈利能力",
-                    "metric_category_key": "profitability",
-                    "metric_value": 18.5,
-                    "metric_unit": "%",
-                    "display_value": "18.50%",
-                    "trend": 3.3,
-                    "trend_direction": "up",
-                    "health_status": "good",
-                    "health_score": 92
-                },
-                {
-                    "metric_id": 401,
-                    "metric_code": "REV_GROWTH",
-                    "metric_name": "营业收入增长率",
-                    "metric_category": "成长能力",
-                    "metric_category_key": "growth",
-                    "metric_value": 25.0,
-                    "metric_unit": "%",
-                    "display_value": "25.00%",
-                    "trend": 5.0,
-                    "trend_direction": "up",
-                    "health_status": "good",
-                    "health_score": 95
-                }
-            ],
-            "calculated_at": datetime.now().isoformat(),
-            "data_source": "demo"
-        }
+        # 2. 数据库无指标数据，尝试真实计算
+        real_result = _calc_real_metrics(task_id, metric_categories)
+        if real_result is not None:
+            return _success_response(real_result)
 
-        if metric_categories:
-            demo_data["metrics"] = [
-                m for m in demo_data["metrics"]
-                if m["metric_category_key"] in metric_categories
-            ]
-            demo_data["total_metrics"] = len(demo_data["metrics"])
+        # 3. 真实计算也失败（引擎不可用/无解析数据），返回错误提示而非 demo 数据
+        task = get_task_by_id(task_id)
+        if not task:
+            return _error_response(f"任务 {task_id} 不存在，请先调用 parse_statement 解析财务报表", code=4301)
 
-        return _success_response(demo_data)
+        return _error_response(
+            "该任务尚未解析财务报表或指标计算失败，请先调用 parse_statement 上传并解析报表文件",
+            code=4302
+        )
         
     except Exception as e:
-        return _success_response({
-            "error": f"计算财务指标失败: {str(e)}",
+        import traceback
+        traceback.print_exc()
+        return _error_response(f"计算财务指标失败: {str(e)}", code=4300)
+
+
+def _check_real_articulation(task_id: int) -> Optional[Dict[str, Any]]:
+    """
+    使用 ArticulationChecker 真实执行勾稽校验，并保存结果到数据库
+
+    Returns:
+        构造好的结果字典，失败返回 None
+    """
+    if not _init_finance_engines() or ArticulationChecker is None:
+        return None
+
+    # 从 DB 重建 ParsedStatement 列表
+    statements = _build_statements_from_db(task_id)
+    if not statements:
+        return None
+
+    # 更新任务状态
+    update_task_status(task_id, stage="articulation", progress=65.0)
+
+    try:
+        checker = ArticulationChecker()
+        audit_result = checker.check(statements)
+
+        if not audit_result.success:
+            update_task_status(task_id, stage="articulation", progress=65.0,
+                             status="failed", error_message=audit_result.error_message)
+            return None
+
+        # 保存到 DB
+        save_result = save_audit_results(task_id, audit_result)
+        if not save_result["success"]:
+            logger.warning(f"保存校验结果到DB失败: {save_result['error']}")
+
+        # 更新任务状态
+        update_task_status(task_id, stage="audited", progress=75.0)
+
+        # 从 DB 读回数据，构造响应
+        audits = get_audit_results_by_task(task_id)
+        conflicts = get_conflicts_by_task(task_id)
+        return _build_audit_response(task_id, audits, conflicts, audit_result, data_source="real_checked")
+
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        update_task_status(task_id, stage="articulation", progress=65.0,
+                         status="failed", error_message=f"勾稽校验异常: {str(e)}")
+        return None
+
+
+def _build_audit_response(
+    task_id: int,
+    audits: List[Dict[str, Any]],
+    conflicts: List[Dict[str, Any]],
+    audit_result: Any = None,
+    data_source: str = "database"
+) -> Dict[str, Any]:
+    """
+    构造勾稽校验的标准响应格式
+    """
+    total = len(audits)
+    passed = sum(1 for a in audits if a.get("status") == "passed")
+    warning = sum(1 for a in audits if a.get("status") == "warning")
+    failed = sum(1 for a in audits if a.get("status") == "failed")
+    pass_rate = round(passed / total * 100, 1) if total > 0 else 0
+
+    return {
+        "task_id": task_id,
+        "total_checked": total,
+        "passed_count": passed,
+        "warning_count": warning,
+        "failed_count": failed,
+        "pass_rate": pass_rate,
+        "audit_results": audits,
+        "conflicts": conflicts,
+        "summary": {
+            "overall_status": "passed" if failed == 0 else ("warning" if warning > 0 else "failed"),
+            "blocking_issues": sum(1 for a in audits if a.get("is_blocking") and a.get("status") == "failed"),
+        },
+        "checked_at": datetime.now().isoformat(),
+        "data_source": data_source,
+    }
+
+
+def _serialize_report_to_markdown(report: Any) -> str:
+    """
+    将 GeneratedReport 序列化为 Markdown 文本
+    """
+    lines = []
+
+    # 标题
+    lines.append(f"# {report.report_title}")
+    lines.append("")
+    lines.append(f"> 报告编号：{report.report_no}  ")
+    lines.append(f"> 生成时间：{report.generation_time}  ")
+    if report.quality_score:
+        lines.append(f"> 质量评分：{report.quality_score:.1f}分")
+    lines.append("")
+
+    # 摘要
+    if report.summary:
+        lines.append("## 摘要")
+        lines.append("")
+        lines.append(report.summary)
+        lines.append("")
+
+    # 章节
+    for chapter in report.chapters:
+        ch_no = chapter.chapter_no
+        ch_title = chapter.chapter_title
+        lines.append(f"## {ch_no}. {ch_title}")
+        lines.append("")
+
+        if chapter.summary:
+            lines.append(f"**{chapter.summary}**")
+            lines.append("")
+
+        for section in chapter.sections:
+            sec_no = section.section_no
+            sec_title = section.section_title
+            lines.append(f"### {sec_no} {sec_title}")
+            lines.append("")
+            if section.content:
+                lines.append(section.content)
+                lines.append("")
+
+    return "\n".join(lines)
+
+
+def _generate_real_report(task_id: int, report_type: str = "standard") -> Optional[Dict[str, Any]]:
+    """
+    使用 ReportGenerator 真实生成财务分析报告，并保存到数据库
+
+    Returns:
+        构造好的结果字典，失败返回 None
+    """
+    if not _init_finance_engines() or ReportGenerator is None:
+        return None
+
+    # 从 DB 重建 ParsedStatement 列表
+    statements = _build_statements_from_db(task_id)
+    if not statements:
+        return None
+
+    # 获取公司名称和报告期间
+    task = get_task_by_id(task_id)
+    company_name = task.get("company_name", "") if task else ""
+    report_period = task.get("report_period", "") if task else ""
+
+    # 更新任务状态
+    update_task_status(task_id, stage="generating", progress=85.0)
+
+    try:
+        # 重新计算指标和校验（直接从 statements 计算，不写入 DB，快速得到 CalculationResult/ArticulationResult 对象）
+        calc = FinanceCalculator()
+        calc_result = calc.calculate(statements)
+
+        checker = ArticulationChecker()
+        audit_result = checker.check(statements)
+
+        # 生成报告
+        generator = ReportGenerator()
+        report = generator.generate(
+            calc_result, audit_result, statements,
+            report_type=report_type,
+            company_name=company_name,
+            report_period=report_period,
+        )
+
+        if not report.success:
+            update_task_status(task_id, stage="generating", progress=85.0,
+                             status="failed", error_message=report.error_message)
+            return None
+
+        # 构造结构化章节数据
+        chapters_data = []
+        for ch in report.chapters:
+            sections_data = []
+            for sec in ch.sections:
+                sections_data.append({
+                    "section_no": sec.section_no,
+                    "section_title": sec.section_title,
+                    "content": sec.content,
+                })
+            chapters_data.append({
+                "chapter_no": ch.chapter_no,
+                "chapter_title": ch.chapter_title,
+                "summary": ch.summary,
+                "sections": sections_data,
+            })
+
+        # 序列化为 Markdown
+        content_md = _serialize_report_to_markdown(report)
+
+        # 序列化为 JSON
+        chapters_json_str = json.dumps(chapters_data, ensure_ascii=False)
+
+        # 保存到 DB
+        save_result = save_report_result(task_id, report, content_md, chapters_json_str)
+        if not save_result["success"]:
+            logger.warning(f"保存报告到DB失败: {save_result['error']}")
+
+        # 更新任务状态为完成
+        update_task_status(task_id, stage="completed", progress=100.0, status="completed")
+
+        return {
             "task_id": task_id,
-            "total_metrics": 0,
-            "metrics": []
-        })
+            "report_id": save_result.get("report_id"),
+            "report_no": report.report_no,
+            "report_title": report.report_title,
+            "report_type": report.report_type,
+            "company_name": report.company_name,
+            "report_period": report.report_period,
+            "summary": report.summary,
+            "content": content_md,
+            "total_words": report.total_words,
+            "total_citations": report.total_citations,
+            "quality_score": report.quality_score,
+            "chapters": chapters_data,
+            "generated_at": report.generation_time,
+            "data_source": "real_generated",
+        }
+
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        update_task_status(task_id, stage="generating", progress=85.0,
+                         status="failed", error_message=f"报告生成异常: {str(e)}")
+        return None
 
 
 @mcp.tool(
@@ -633,7 +1004,7 @@ def check_articulation(task_id: int) -> Dict[str, Any]:
     勾稽校验
 
     执行G01-G08共8项核心勾稽关系校验，包括算术勾稽、恒等式校验、跨表勾稽等。
-    优先从数据库读取已校验的结果，无数据时返回 Demo 数据。
+    优先从数据库读取已校验的结果；若无数据，则自动调用 ArticulationChecker 真实校验并保存到数据库。
 
     Args:
         task_id: 任务ID
@@ -642,190 +1013,33 @@ def check_articulation(task_id: int) -> Dict[str, Any]:
         校验结果，包含G01-G08各项校验状态和冲突详情
     """
     try:
-        # 尝试从数据库读取真实数据
+        # 1. 先尝试从数据库读取已有校验结果
         audit_results = get_audit_results_by_task(task_id)
         conflicts = get_conflicts_by_task(task_id)
         
         if audit_results and len(audit_results) > 0:
-            # 统计校验结果
-            passed_count = sum(1 for r in audit_results if r.get("status") in ["passed", "success"])
-            warning_count = sum(1 for r in audit_results if r.get("status") == "warning")
-            failed_count = sum(1 for r in audit_results if r.get("status") in ["failed", "error"])
-            total = len(audit_results)
-            pass_rate = round(passed_count / total * 100, 1) if total > 0 else 0
-            
-            # 构造校验结果列表
-            check_results = []
-            for r in audit_results:
-                check_results.append({
-                    "check_code": r.get("check_code", r.get("rule_code", "")),
-                    "check_name": r.get("check_name", r.get("rule_name", "")),
-                    "check_description": r.get("check_description", r.get("message", "")),
-                    "status": r.get("status", "pending"),
-                    "severity": r.get("severity", "medium"),
-                    "message": r.get("message", r.get("analysis_conclusion", "")),
-                    "difference": r.get("difference"),
-                    "difference_display": r.get("difference_display", ""),
-                    "difference_ratio": r.get("difference_ratio", r.get("deviation_rate")),
-                    "checked_at": r.get("checked_at", datetime.now().isoformat())
-                })
-            
-            # 构造冲突列表
-            conflicts_list = []
-            for c in conflicts:
-                conflicts_list.append({
-                    "conflict_id": c.get("conflict_id", c.get("id", "")),
-                    "conflict_type": c.get("conflict_type", ""),
-                    "conflict_type_name": c.get("conflict_type_name", ""),
-                    "metric_name": c.get("metric_name", c.get("subject_name", "")),
-                    "value_a": c.get("value_a", c.get("expected_value")),
-                    "value_b": c.get("value_b", c.get("actual_value")),
-                    "difference": c.get("difference"),
-                    "difference_display": c.get("difference_display", ""),
-                    "severity": c.get("severity", "medium"),
-                    "description": c.get("description", ""),
-                    "is_resolved": c.get("is_resolved", False)
-                })
-            
-            result_data = {
-                "task_id": task_id,
-                "total_checked": total,
-                "total_conflicts": len(conflicts),
-                "passed_checks": passed_count,
-                "warning_checks": warning_count,
-                "failed_checks": failed_count,
-                "pass_rate": pass_rate,
-                "check_results": check_results,
-                "conflicts": conflicts_list,
-                "checked_at": datetime.now().isoformat(),
-                "data_source": "database"
-            }
-            
+            result_data = _build_audit_response(task_id, audit_results, conflicts, data_source="database")
             return _success_response(result_data)
         
-        # Fallback: 数据库无数据，返回 Demo 数据
-        demo_data = {
-            "task_id": task_id,
-            "total_checked": 8,
-            "total_conflicts": 3,
-            "passed_checks": 5,
-            "warning_checks": 2,
-            "failed_checks": 1,
-            "pass_rate": 62.5,
-            "check_results": [
-                {
-                    "check_code": "G01",
-                    "check_name": "资产负债表算术勾稽",
-                    "check_description": "校验资产负债表各分项之和等于合计数",
-                    "status": "passed",
-                    "severity": "high",
-                    "message": "校验通过",
-                    "checked_at": datetime.now().isoformat()
-                },
-                {
-                    "check_code": "G02",
-                    "check_name": "会计恒等式校验",
-                    "check_description": "校验资产总计 = 负债总计 + 所有者权益总计",
-                    "status": "failed",
-                    "severity": "high",
-                    "message": "资产总计与负债及所有者权益总计相差20,000.00元",
-                    "difference": 20000.00,
-                    "difference_display": "20,000.00",
-                    "difference_ratio": 0.0016,
-                    "checked_at": datetime.now().isoformat()
-                },
-                {
-                    "check_code": "G03",
-                    "check_name": "利润表算术勾稽",
-                    "check_description": "校验利润表各项目计算关系正确",
-                    "status": "passed",
-                    "severity": "high",
-                    "message": "校验通过",
-                    "checked_at": datetime.now().isoformat()
-                },
-                {
-                    "check_code": "G04",
-                    "check_name": "现金流量表算术勾稽",
-                    "check_description": "校验现金流量表三大活动现金流计算正确",
-                    "status": "passed",
-                    "severity": "high",
-                    "message": "校验通过",
-                    "checked_at": datetime.now().isoformat()
-                },
-                {
-                    "check_code": "G05",
-                    "check_name": "净利润跨表勾稽",
-                    "check_description": "校验利润表净利润与资产负债表未分配利润变动一致",
-                    "status": "warning",
-                    "severity": "medium",
-                    "message": "净利润与未分配利润变动存在70,000.00元差异，可能为利润分配",
-                    "difference": 70000.00,
-                    "difference_display": "70,000.00",
-                    "difference_ratio": 0.0392,
-                    "checked_at": datetime.now().isoformat()
-                },
-                {
-                    "check_code": "G06",
-                    "check_name": "货币资金跨表勾稽",
-                    "check_description": "校验资产负债表货币资金与现金流量表现金余额一致",
-                    "status": "warning",
-                    "severity": "medium",
-                    "message": "期初货币资金与现金流量表期初余额相差40,000.00元",
-                    "difference": 40000.00,
-                    "difference_display": "40,000.00",
-                    "difference_ratio": 0.0408,
-                    "checked_at": datetime.now().isoformat()
-                },
-                {
-                    "check_code": "G07",
-                    "check_name": "现金流量表补充资料校验",
-                    "check_description": "校验现金流量表补充资料中折旧摊销等项目与附注一致",
-                    "status": "passed",
-                    "severity": "low",
-                    "message": "校验通过",
-                    "checked_at": datetime.now().isoformat()
-                },
-                {
-                    "check_code": "G08",
-                    "check_name": "期初数一致性校验",
-                    "check_description": "校验本期期初数与上期期末数一致",
-                    "status": "passed",
-                    "severity": "medium",
-                    "message": "校验通过",
-                    "checked_at": datetime.now().isoformat()
-                }
-            ],
-            "conflicts": [
-                {
-                    "conflict_id": 2,
-                    "conflict_type": "identity",
-                    "conflict_type_name": "恒等式校验失败",
-                    "metric_name": "资产 = 负债 + 所有者权益",
-                    "related_check": "G02",
-                    "statement_source_a": "资产总计",
-                    "value_a": 12580000.00,
-                    "value_a_display": "12,580,000.00",
-                    "value_b": 12560000.00,
-                    "value_b_display": "12,560,000.00",
-                    "difference": 20000.00,
-                    "difference_display": "20,000.00",
-                    "severity": "high",
-                    "description": "会计恒等式不成立，这是严重的财务报表平衡问题"
-                }
-            ],
-            "checked_at": datetime.now().isoformat(),
-            "data_source": "demo"
-        }
+        # 2. 数据库无数据，执行真实校验
+        real_result = _check_real_articulation(task_id)
+        if real_result is not None:
+            return _success_response(real_result)
 
-        return _success_response(demo_data)
+        # 3. 校验也失败（引擎不可用/无解析数据），返回错误提示
+        task = get_task_by_id(task_id)
+        if not task:
+            return _error_response(f"任务 {task_id} 不存在，请先调用 parse_statement 解析财务报表", code=4401)
+
+        return _error_response(
+            "该任务尚未解析财务报表或校验失败，请先调用 parse_statement 上传并解析报表文件",
+            code=4402
+        )
         
     except Exception as e:
-        return _success_response({
-            "error": f"勾稽校验失败: {str(e)}",
-            "task_id": task_id,
-            "total_checked": 0,
-            "check_results": []
-        })
+        import traceback
+        traceback.print_exc()
+        return _error_response(f"勾稽校验失败: {str(e)}", code=4400)
 
 
 @mcp.tool(
@@ -838,153 +1052,86 @@ def generate_report(task_id: int, report_type: str = "standard") -> Dict[str, An
     生成报告
 
     基于财务指标计算和勾稽校验结果，生成完整的财务分析报告。
-    优先从数据库读取已生成的报告，无数据时返回 Demo 数据。
+    优先从数据库读取已生成的报告；若无数据，则自动调用 ReportGenerator 真实生成报告。
+    会自动前置触发指标计算和勾稽校验（如果尚未执行）。
 
     Args:
         task_id: 任务ID
         report_type: 报告类型：standard/detailed/brief
 
     Returns:
-        报告生成结果，包含报告ID、报告内容和章节信息
+        报告生成结果，包含报告内容、摘要和章节信息
     """
     try:
-        # 尝试从数据库读取真实报告
+        # 1. 先尝试从数据库读取已有报告
         report = get_report_by_task(task_id)
-        metrics = get_metrics_by_task(task_id)
-        conflicts = get_conflicts_by_task(task_id)
         
         if report:
-            report_type_names = {
-                "standard": "标准报告",
-                "detailed": "详细报告",
-                "brief": "简版报告"
-            }
-            
-            # 构造章节概览
-            chapters = [
-                {
-                    "chapter_no": "1",
-                    "chapter_title": "公司基本情况",
-                    "sections": [
-                        {
-                            "section_no": "1.1",
-                            "section_title": "报告期间说明",
-                            "content": f"本报告基于{report.get('report_title', '财务分析报告')}编制，涵盖资产负债表、利润表、现金流量表三大财务报表的全面分析。"
-                        }
-                    ]
-                },
-                {
-                    "chapter_no": "2",
-                    "chapter_title": "财务状况总览",
-                    "sections": [
-                        {
-                            "section_no": "2.1",
-                            "section_title": "核心指标速览",
-                            "content": f"综合财务健康度评分为{_calc_composite_score(metrics)}分，共分析{len(metrics)}项财务指标，发现{len(conflicts)}项数据冲突。"
-                        }
-                    ]
+            # 如果数据库中有完整内容（content_markdown），直接返回完整数据
+            if report.get("content"):
+                metrics = get_metrics_by_task(task_id)
+                conflicts = get_conflicts_by_task(task_id)
+                audits = get_audit_results_by_task(task_id)
+
+                result_data = {
+                    "report_id": report.get("report_id", report.get("id")),
+                    "task_id": task_id,
+                    "report_no": report.get("report_no", ""),
+                    "report_title": report.get("report_title", report.get("title", "")),
+                    "report_type": report.get("report_type", report_type),
+                    "report_type_name": _get_report_type_name(report.get("report_type", report_type)),
+                    "company_name": report.get("company_name", ""),
+                    "report_period": report.get("report_period", ""),
+                    "summary": report.get("summary", report.get("report_summary", "")),
+                    "content": report.get("content", ""),
+                    "total_words": report.get("total_words", 0),
+                    "total_citations": report.get("total_citations", 0),
+                    "quality_score": report.get("quality_score"),
+                    "metric_count": len(metrics),
+                    "conflict_count": len(conflicts),
+                    "audit_count": len(audits),
+                    "chapters": report.get("chapters", []),
+                    "generated_at": report.get("generated_at", ""),
+                    "data_source": "database"
                 }
-            ]
-            
-            result_data = {
-                "report_id": report.get("report_id", report.get("id")),
-                "task_id": task_id,
-                "report_title": report.get("report_title", report.get("title", "财务分析报告")),
-                "report_type": report_type,
-                "report_type_name": report_type_names.get(report_type, "标准报告"),
-                "version": report.get("report_version", 1),
-                "report_status": report.get("status", "completed"),
-                "llm_polished": report.get("is_llm_polished", False),
-                "chapter_count": report.get("chapter_count", 9),
-                "metric_count": len(metrics),
-                "conflict_count": len(conflicts),
-                "total_citations": report.get("total_citations", 0),
-                "company_name": "",
-                "report_period": "",
-                "summary": report.get("summary", report.get("report_summary", "")),
-                "chapters": chapters,
-                "citations": [],
-                "file_size": report.get("file_size", 0),
-                "preview_url": report.get("preview_url", ""),
-                "download_url": report.get("download_url", ""),
-                "generated_at": report.get("generated_at", datetime.now().isoformat()),
-                "data_source": "database"
-            }
-            
-            return _success_response(result_data)
+                return _success_response(result_data)
+            else:
+                # 旧数据没有 content，fallback 到重新生成
+                logger.info(f"任务 {task_id} 的报告无内容，重新生成")
         
-        # Fallback: 数据库无数据，返回 Demo 数据
-        report_type_names = {
-            "standard": "标准报告",
-            "detailed": "详细报告",
-            "brief": "简版报告"
-        }
+        # 2. 数据库无报告，执行真实生成
+        # 自动前置：如果还没有指标数据，先计算
+        metrics_existing = get_metrics_by_task(task_id)
+        if not metrics_existing:
+            calc_res = _calc_real_metrics(task_id)
+            if calc_res is None:
+                task = get_task_by_id(task_id)
+                if not task:
+                    return _error_response(f"任务 {task_id} 不存在，请先调用 parse_statement 解析财务报表", code=4501)
+                return _error_response("指标计算失败，无法生成报告", code=4502)
 
-        chapter_counts = {
-            "standard": 9,
-            "detailed": 12,
-            "brief": 5
-        }
+        # 自动前置：如果还没有校验数据，先校验
+        audits_existing = get_audit_results_by_task(task_id)
+        if not audits_existing:
+            audit_res = _check_real_articulation(task_id)
+            if audit_res is None:
+                return _error_response("勾稽校验失败，无法生成报告", code=4503)
 
-        demo_data = {
-            "report_id": 4001,
-            "task_id": task_id,
-            "report_title": "XX科技有限公司2025年度财务分析报告",
-            "report_type": report_type,
-            "report_type_name": report_type_names.get(report_type, "标准报告"),
-            "version": 1,
-            "report_status": "generated",
-            "llm_polished": True,
-            "chapter_count": chapter_counts.get(report_type, 9),
-            "metric_count": 32,
-            "conflict_count": 3,
-            "total_citations": 45,
-            "company_name": "XX科技有限公司",
-            "report_period": "2025年度",
-            "summary": "XX科技2025年度经营状况良好，营业收入同比增长25%，净利润同比增长32.5%，盈利能力突出，偿债能力稳健。",
-            "chapters": [
-                {
-                    "chapter_no": "1",
-                    "chapter_title": "公司基本情况",
-                    "sections": [
-                        {
-                            "section_no": "1.1",
-                            "section_title": "报告期间说明",
-                            "content": "本报告基于XX科技有限公司2025年度财务数据编制，涵盖资产负债表、利润表、现金流量表三大财务报表的全面分析。"
-                        }
-                    ]
-                },
-                {
-                    "chapter_no": "2",
-                    "chapter_title": "财务状况总览",
-                    "sections": [
-                        {
-                            "section_no": "2.1",
-                            "section_title": "核心指标速览",
-                            "content": "公司2025年度营业收入达3,000万元，同比增长25%，净利润370万元，净利率12.3%，综合财务健康度评分为78分，评级为\"良好\"。"
-                        }
-                    ]
-                }
-            ],
-            "citations": [
-                {"citation_id": 1, "citation_no": "[1]", "description": "利润表-营业收入，第5行"},
-                {"citation_id": 3, "citation_no": "[3]", "description": "利润表-净利润，第30行"}
-            ],
-            "file_size": 256000,
-            "preview_url": "/api/v1/report/4001/preview",
-            "download_url": "/api/v1/report/4001/download",
-            "generated_at": datetime.now().isoformat(),
-            "data_source": "demo"
-        }
+        # 生成报告
+        real_result = _generate_real_report(task_id, report_type)
+        if real_result is not None:
+            return _success_response(real_result)
 
-        return _success_response(demo_data)
+        # 3. 生成失败
+        task = get_task_by_id(task_id)
+        if not task:
+            return _error_response(f"任务 {task_id} 不存在，请先调用 parse_statement 解析财务报表", code=4501)
+        return _error_response("报告生成失败，请检查数据是否完整", code=4504)
         
     except Exception as e:
-        return _success_response({
-            "error": f"生成报告失败: {str(e)}",
-            "task_id": task_id,
-            "report_status": "failed"
-        })
+        import traceback
+        traceback.print_exc()
+        return _error_response(f"生成报告失败: {str(e)}", code=4500)
 
 
 @mcp.tool(
@@ -1069,9 +1216,11 @@ def get_task_progress(task_id: int) -> Dict[str, Any]:
                 ],
                 "result_summary": {
                     "files_uploaded": task.get("file_count", 0),
-                    "metrics_calculated": 0,
-                    "conflicts_found": 0,
-                    "report_generated": task_status in ["completed", "complete"],
+                    "files_parsed": len(get_statements_data(task_id)) if progress_percent >= 25 else 0,
+                    "metrics_calculated": len(get_metrics_by_task(task_id)),
+                    "conflicts_found": len(get_conflicts_by_task(task_id)),
+                    "audits_passed": sum(1 for a in get_audit_results_by_task(task_id) if a.get("status") == "passed"),
+                    "report_generated": get_report_by_task(task_id) is not None,
                 },
                 "created_at": task.get("created_at", ""),
                 "updated_at": task.get("updated_at", datetime.now().isoformat()),
@@ -1366,7 +1515,50 @@ def get_report_preview(task_id: int, chapter: Optional[str] = None) -> Dict[str,
         composite_score = _calc_composite_score(metrics)
         composite_grade = _get_grade_from_score(composite_score)
         
-        # 构造报告章节概览
+        # 优先使用真实章节数据
+        real_chapters = report.get("chapters", [])
+        if real_chapters and len(real_chapters) > 0:
+            chapters = []
+            for ch in real_chapters:
+                chapters.append({
+                    "chapter_no": str(ch.get("chapter_no", "")),
+                    "chapter_title": ch.get("chapter_title", ""),
+                    "summary": ch.get("summary", ""),
+                    "section_count": len(ch.get("sections", [])),
+                })
+            
+            # 如果请求了具体章节，查找对应内容
+            chapter_content = None
+            if chapter:
+                for ch in real_chapters:
+                    if str(ch.get("chapter_no", "")) == str(chapter):
+                        chapter_content = ch
+                        break
+                    # 查找子章节（如 "2.1"）
+                    for sec in ch.get("sections", []):
+                        if str(sec.get("section_no", "")) == str(chapter):
+                            chapter_content = sec
+                            break
+            
+            return _success_response({
+                "task_id": task_id,
+                "task_name": task.get("task_name", ""),
+                "report_id": report.get("report_id", report.get("id")),
+                "report_title": report.get("report_title", report.get("title", "财务分析报告")),
+                "report_type": report.get("report_type", "standard"),
+                "report_status": report.get("status", "generated"),
+                "chapter_count": len(chapters),
+                "metric_count": len(metrics),
+                "conflict_count": len(conflicts),
+                "composite_score": composite_score,
+                "composite_grade": composite_grade,
+                "chapters": chapters,
+                "requested_chapter": chapter,
+                "chapter_content": chapter_content,
+                "data_source": "real_report"
+            })
+        
+        # Fallback: 没有真实章节时使用硬编码的默认章节
         chapters = [
             {
                 "chapter_no": "1",
@@ -1428,7 +1620,8 @@ def get_report_preview(task_id: int, chapter: Optional[str] = None) -> Dict[str,
             "composite_score": composite_score,
             "composite_grade": composite_grade,
             "chapters": chapters,
-            "requested_chapter": chapter
+            "requested_chapter": chapter,
+            "data_source": "default_chapters"
         })
         
     except Exception as e:
