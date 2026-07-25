@@ -4,7 +4,7 @@
 基于 FastMCP 框架构建，为 TRAE CN 版智能体提供财务分析工具能力。
 支持从 SQLite 数据库读取真实业务数据，无数据时自动 fallback 到 Demo 数据。
 
-工具列表：
+工具列表（共9个）：
     - parse_statement: 解析财务报表文件
     - calculate_metrics: 计算财务指标
     - check_articulation: 执行财务报表勾稽关系校验
@@ -13,15 +13,18 @@
     - get_financial_metrics: 查询财务指标详情
     - get_conflict_list: 获取勾稽冲突列表
     - get_report_preview: 获取报告预览内容
+    - health_check: 健康检查（验证MCP Server及核心组件运行状态）
 """
 
 import argparse
 import importlib.util
 import json
 import logging
+import logging.handlers
 import os
 import sys
 import tempfile
+import time
 import urllib.request
 import urllib.parse
 import uuid
@@ -32,13 +35,40 @@ from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP
 
 logger = logging.getLogger(__name__)
-# 配置日志级别为 INFO，确保调试日志能输出
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S"
+# 配置日志：同时输出到控制台和文件（文件日志按天滚动，保留7天）
+_log_format = "%(asctime)s [%(levelname)s] %(message)s"
+_date_format = "%Y-%m-%d %H:%M:%S"
+_log_level = logging.INFO
+
+# 创建 logs 目录
+_log_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
+os.makedirs(_log_dir, exist_ok=True)
+
+# 配置根日志记录器
+_root_logger = logging.getLogger()
+_root_logger.setLevel(_log_level)
+
+# 控制台处理器
+_console_handler = logging.StreamHandler(sys.stdout)
+_console_handler.setLevel(_log_level)
+_console_handler.setFormatter(logging.Formatter(_log_format, _date_format))
+_root_logger.addHandler(_console_handler)
+
+# 文件处理器（按天滚动，保留7天）
+_log_file = os.path.join(_log_dir, "mcp_server.log")
+_file_handler = logging.handlers.TimedRotatingFileHandler(
+    _log_file,
+    when="midnight",
+    interval=1,
+    backupCount=7,
+    encoding="utf-8"
 )
-logger.setLevel(logging.INFO)
+_file_handler.setLevel(_log_level)
+_file_handler.setFormatter(logging.Formatter(_log_format, _date_format))
+_root_logger.addHandler(_file_handler)
+
+logger.setLevel(_log_level)
+logger.info(f"[启动] 日志系统初始化完成，日志文件: {_log_file}")
 
 from db import (
     get_task_by_id,
@@ -287,146 +317,369 @@ def _is_url(path: str) -> bool:
     return path.startswith("http://") or path.startswith("https://")
 
 
-def _download_file_from_url(url: str) -> Dict[str, Any]:
+def _build_download_headers(url: str) -> Dict[str, str]:
+    """构建下载请求头（模拟浏览器，绕过防盗链）"""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept": "*/*",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        "Accept-Encoding": "gzip, deflate, br",
+        "Connection": "keep-alive",
+        "Sec-Ch-Ua": '"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"',
+        "Sec-Ch-Ua-Mobile": "?0",
+        "Sec-Ch-Ua-Platform": '"Windows"',
+        "Sec-Fetch-Dest": "empty",
+        "Sec-Fetch-Mode": "cors",
+        "Sec-Fetch-Site": "cross-site",
+    }
+
+    # 根据域名添加 Referer 和 Origin
+    url_lower = url.lower()
+    if "coze.cn" in url_lower or "coze.com" in url_lower or "byteintl" in url_lower or "volces.com" in url_lower:
+        headers["Referer"] = "https://www.coze.cn/"
+        headers["Origin"] = "https://www.coze.cn"
+        logger.info("[下载] 检测到扣子/火山域名，添加 Referer 和 Origin")
+    elif "doubao.com" in url_lower:
+        headers["Referer"] = "https://www.doubao.com/"
+        headers["Origin"] = "https://www.doubao.com"
+        logger.info("[下载] 检测到豆包域名，添加 Referer 和 Origin")
+
+    return headers
+
+
+def _download_file_from_url(url: str, max_retries: int = 3) -> Dict[str, Any]:
     """
-    从 URL 下载文件到本地临时目录（增强版）
+    从 URL 下载文件到本地临时目录（增强版 V2）
 
     支持：
     - 浏览器级 User-Agent 和请求头，绕过常见防盗链
-    - 自动跟随重定向（最多 10 次）
+    - 自动重试机制（默认3次，指数退避）
+    - 自动跟随重定向
     - SSL 证书容错
-    - 详细调试日志
+    - 代理支持（从环境变量读取 HTTP_PROXY / HTTPS_PROXY）
+    - 详细调试日志和错误分类
 
     Args:
         url: 文件的 HTTP/HTTPS URL
+        max_retries: 最大重试次数（默认3次）
 
     Returns:
-        成功返回 {"success": True, "file_path": 本地文件路径, "file_name": 文件名}
-        失败返回 {"success": False, "error": 错误信息}
+        成功返回 {"success": True, "file_path": 本地文件路径, "file_name": 文件名, "file_size": 大小}
+        失败返回 {"success": False, "error": 错误信息, "error_type": 错误类型}
     """
     import ssl
 
-    # 调试日志
-    logger.info(f"[下载] 开始下载文件: {url[:80]}{'...' if len(url) > 80 else ''}")
+    last_error = None
+    last_error_type = "unknown"
 
-    try:
-        # 从 URL 解析文件名
-        parsed = urllib.parse.urlparse(url)
-        file_name = os.path.basename(parsed.path)
-        if not file_name or "." not in file_name:
-            # 如果 URL 里没有文件名，尝试从 query 或 Content-Disposition 获取
-            file_name = f"download_{uuid.uuid4().hex[:8]}.xlsx"
-            logger.info(f"[下载] URL中无文件名，使用默认名: {file_name}")
+    for attempt in range(1, max_retries + 1):
+        attempt_info = f"第{attempt}/{max_retries}次"
+        logger.info(f"[下载] {attempt_info}尝试下载: {url[:80]}{'...' if len(url) > 80 else ''}")
 
-        # 创建临时目录
-        temp_dir = os.path.join(tempfile.gettempdir(), "shenbaotong_mcp")
-        os.makedirs(temp_dir, exist_ok=True)
-
-        # 生成本地文件路径（加时间戳避免冲突）
-        base, ext = os.path.splitext(file_name)
-        if not ext:
-            ext = ".xlsx"
-        local_path = os.path.join(temp_dir, f"{base}_{uuid.uuid4().hex[:6]}{ext}")
-
-        # 构建请求头（模拟浏览器，绕过防盗链）
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-            "Accept": "*/*",
-            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-            "Accept-Encoding": "gzip, deflate, br",
-            "Connection": "keep-alive",
-            "Sec-Ch-Ua": '"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"',
-            "Sec-Ch-Ua-Mobile": "?0",
-            "Sec-Ch-Ua-Platform": '"Windows"',
-            "Sec-Fetch-Dest": "empty",
-            "Sec-Fetch-Mode": "cors",
-            "Sec-Fetch-Site": "cross-site",
-        }
-
-        # 添加 Referer（如果是扣子域名，用扣子的域名作为 referer）
-        if "coze.cn" in url or "coze.com" in url or "byteintl" in url:
-            headers["Referer"] = "https://www.coze.cn/"
-            logger.info("[下载] 检测到扣子域名，添加 Referer")
-
-        # SSL 上下文（容错）
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-
-        # 下载文件（支持重定向）
-        req = urllib.request.Request(url, headers=headers)
-        logger.info(f"[下载] 发送请求...")
-
-        with urllib.request.urlopen(req, timeout=120, context=ctx) as response:
-            # 打印响应信息
-            status_code = response.getcode()
-            final_url = response.geturl()
-            content_length = response.headers.get("Content-Length", "unknown")
-            content_type = response.headers.get("Content-Type", "unknown")
-
-            logger.info(f"[下载] 响应状态: {status_code}")
-            logger.info(f"[下载] 最终URL: {final_url[:80]}{'...' if len(final_url) > 80 else ''}")
-            logger.info(f"[下载] Content-Type: {content_type}")
-            logger.info(f"[下载] Content-Length: {content_length}")
-
-            # 如果状态码不是 200，报错
-            if status_code != 200:
-                return {
-                    "success": False,
-                    "error": f"下载失败，HTTP状态码: {status_code}"
-                }
-
-            # 如果是 HTML 页面，不是文件，报错
-            if "text/html" in content_type.lower():
-                return {
-                    "success": False,
-                    "error": f"下载的内容是HTML页面，不是文件（可能需要登录或鉴权）。Content-Type: {content_type}"
-                }
-
-            # 读取并保存文件
-            data = response.read()
-            with open(local_path, "wb") as f:
-                f.write(data)
-
-        # 验证文件
-        file_size = os.path.getsize(local_path)
-        if not os.path.exists(local_path) or file_size == 0:
-            return {"success": False, "error": "下载的文件为空或不存在"}
-
-        logger.info(f"[下载] 成功！文件大小: {file_size} bytes, 保存到: {local_path}")
-
-        return {
-            "success": True,
-            "file_path": local_path,
-            "file_name": file_name,
-            "file_size": file_size
-        }
-
-    except urllib.error.HTTPError as e:
-        error_msg = f"HTTP错误: {e.code} {e.reason}"
-        logger.error(f"[下载] {error_msg}")
-        # 尝试读取错误响应体
         try:
-            err_body = e.read().decode("utf-8", errors="replace")[:500]
-            logger.error(f"[下载] 错误响应体: {err_body}")
-        except:
-            pass
-        return {"success": False, "error": error_msg}
+            # 从 URL 解析文件名
+            parsed = urllib.parse.urlparse(url)
+            file_name = os.path.basename(parsed.path)
+            if not file_name or "." not in file_name:
+                file_name = f"download_{uuid.uuid4().hex[:8]}.xlsx"
+                logger.info(f"[下载] URL中无文件名，使用默认名: {file_name}")
 
-    except urllib.error.URLError as e:
-        error_msg = f"URL错误: {str(e.reason)}"
-        logger.error(f"[下载] {error_msg}")
-        return {"success": False, "error": error_msg}
+            # 创建临时目录
+            temp_dir = os.path.join(tempfile.gettempdir(), "shenbaotong_mcp")
+            os.makedirs(temp_dir, exist_ok=True)
 
-    except Exception as e:
-        import traceback
-        error_msg = f"文件下载失败: {str(e)}"
-        logger.error(f"[下载] {error_msg}")
-        logger.error(traceback.format_exc())
-        return {"success": False, "error": error_msg}
+            # 生成本地文件路径
+            base, ext = os.path.splitext(file_name)
+            if not ext:
+                ext = ".xlsx"
+            local_path = os.path.join(temp_dir, f"{base}_{uuid.uuid4().hex[:6]}{ext}")
+
+            # 构建请求头
+            headers = _build_download_headers(url)
+
+            # SSL 上下文（容错）
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+
+            # 代理支持
+            proxy_handler = None
+            http_proxy = os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy")
+            https_proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
+            if http_proxy or https_proxy:
+                proxies = {}
+                if http_proxy:
+                    proxies["http"] = http_proxy
+                if https_proxy:
+                    proxies["https"] = https_proxy
+                proxy_handler = urllib.request.ProxyHandler(proxies)
+                logger.info(f"[下载] 使用代理: {proxies}")
+
+            # 构建 opener
+            if proxy_handler:
+                opener = urllib.request.build_opener(proxy_handler, urllib.request.HTTPSHandler(context=ctx))
+            else:
+                opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx))
+
+            # 发送请求
+            req = urllib.request.Request(url, headers=headers)
+            logger.info(f"[下载] {attempt_info}发送请求...")
+
+            with opener.open(req, timeout=120) as response:
+                status_code = response.getcode()
+                final_url = response.geturl()
+                content_length = response.headers.get("Content-Length", "unknown")
+                content_type = response.headers.get("Content-Type", "unknown")
+
+                logger.info(f"[下载] {attempt_info}响应状态: {status_code}")
+                logger.info(f"[下载] {attempt_info}最终URL: {final_url[:80]}{'...' if len(final_url) > 80 else ''}")
+                logger.info(f"[下载] {attempt_info}Content-Type: {content_type}")
+                logger.info(f"[下载] {attempt_info}Content-Length: {content_length}")
+
+                # HTTP 状态码判断
+                if status_code == 403:
+                    last_error = "HTTP 403 Forbidden: 访问被拒绝，可能是链接过期或权限不足"
+                    last_error_type = "forbidden"
+                    logger.warning(f"[下载] {attempt_info}{last_error}")
+                    if attempt < max_retries:
+                        wait_time = 2 ** (attempt - 1)
+                        logger.info(f"[下载] 等待 {wait_time} 秒后重试...")
+                        time.sleep(wait_time)
+                        continue
+                    return {"success": False, "error": last_error, "error_type": last_error_type}
+
+                elif status_code == 404:
+                    last_error = "HTTP 404 Not Found: 文件不存在或链接已失效"
+                    last_error_type = "not_found"
+                    logger.warning(f"[下载] {attempt_info}{last_error}")
+                    return {"success": False, "error": last_error, "error_type": last_error_type}
+
+                elif status_code >= 500:
+                    last_error = f"HTTP {status_code}: 服务器端错误"
+                    last_error_type = "server_error"
+                    logger.warning(f"[下载] {attempt_info}{last_error}")
+                    if attempt < max_retries:
+                        wait_time = 2 ** (attempt - 1)
+                        logger.info(f"[下载] 等待 {wait_time} 秒后重试...")
+                        time.sleep(wait_time)
+                        continue
+                    return {"success": False, "error": last_error, "error_type": last_error_type}
+
+                elif status_code != 200:
+                    last_error = f"下载失败，HTTP状态码: {status_code}"
+                    last_error_type = f"http_{status_code}"
+                    logger.warning(f"[下载] {attempt_info}{last_error}")
+                    if attempt < max_retries:
+                        wait_time = 2 ** (attempt - 1)
+                        time.sleep(wait_time)
+                        continue
+                    return {"success": False, "error": last_error, "error_type": last_error_type}
+
+                # 如果是 HTML 页面，不是文件
+                if "text/html" in content_type.lower():
+                    last_error = f"下载的内容是HTML页面，不是文件（可能需要登录或鉴权）。Content-Type: {content_type}"
+                    last_error_type = "html_not_file"
+                    logger.warning(f"[下载] {attempt_info}{last_error}")
+                    return {"success": False, "error": last_error, "error_type": last_error_type}
+
+                # 读取并保存文件
+                data = response.read()
+                with open(local_path, "wb") as f:
+                    f.write(data)
+
+            # 验证文件
+            file_size = os.path.getsize(local_path)
+            if not os.path.exists(local_path) or file_size == 0:
+                last_error = "下载的文件为空或不存在"
+                last_error_type = "empty_file"
+                logger.warning(f"[下载] {attempt_info}{last_error}")
+                if attempt < max_retries:
+                    wait_time = 2 ** (attempt - 1)
+                    time.sleep(wait_time)
+                    continue
+                return {"success": False, "error": last_error, "error_type": last_error_type}
+
+            logger.info(f"[下载] 成功！文件大小: {file_size} bytes, 保存到: {local_path}")
+            return {
+                "success": True,
+                "file_path": local_path,
+                "file_name": file_name,
+                "file_size": file_size
+            }
+
+        except urllib.error.HTTPError as e:
+            last_error = f"HTTP错误: {e.code} {e.reason}"
+            last_error_type = f"http_{e.code}"
+            logger.error(f"[下载] {attempt_info}{last_error}")
+            try:
+                err_body = e.read().decode("utf-8", errors="replace")[:500]
+                logger.error(f"[下载] {attempt_info}错误响应体: {err_body}")
+            except:
+                pass
+
+            # 4xx 错误不重试（客户端错误）
+            if 400 <= e.code < 500 and e.code != 408 and e.code != 429:
+                return {"success": False, "error": last_error, "error_type": last_error_type}
+
+            if attempt < max_retries:
+                wait_time = 2 ** (attempt - 1)
+                logger.info(f"[下载] 等待 {wait_time} 秒后重试...")
+                time.sleep(wait_time)
+                continue
+
+        except urllib.error.URLError as e:
+            reason_str = str(e.reason)
+            last_error = f"URL错误: {reason_str}"
+            last_error_type = "url_error"
+
+            # 分类网络错误
+            if "timed out" in reason_str.lower() or "timeout" in reason_str.lower():
+                last_error_type = "timeout"
+                last_error = "连接超时，请检查网络连接或稍后重试"
+            elif "connection refused" in reason_str.lower():
+                last_error_type = "connection_refused"
+                last_error = "连接被拒绝，服务器可能未启动或地址错误"
+            elif "name or service not known" in reason_str.lower() or "getaddrinfo" in reason_str.lower():
+                last_error_type = "dns_error"
+                last_error = "DNS解析失败，请检查网络连接和DNS配置"
+
+            logger.error(f"[下载] {attempt_info}{last_error}")
+
+            if attempt < max_retries:
+                wait_time = 2 ** (attempt - 1)
+                logger.info(f"[下载] 等待 {wait_time} 秒后重试...")
+                time.sleep(wait_time)
+                continue
+
+        except ssl.SSLError as e:
+            last_error = f"SSL证书错误: {str(e)}"
+            last_error_type = "ssl_error"
+            logger.error(f"[下载] {attempt_info}{last_error}")
+
+            if attempt < max_retries:
+                wait_time = 2 ** (attempt - 1)
+                time.sleep(wait_time)
+                continue
+
+        except Exception as e:
+            import traceback
+            last_error = f"文件下载失败: {str(e)}"
+            last_error_type = "unknown"
+            logger.error(f"[下载] {attempt_info}{last_error}")
+            logger.error(traceback.format_exc())
+
+            if attempt < max_retries:
+                wait_time = 2 ** (attempt - 1)
+                time.sleep(wait_time)
+                continue
+
+    # 所有重试都失败
+    logger.error(f"[下载] 所有 {max_retries} 次尝试均失败")
+    return {"success": False, "error": last_error, "error_type": last_error_type}
 
 
 # ============ 工具函数 ============
+
+@mcp.tool(
+    name="health_check",
+    description="健康检查工具，用于验证MCP Server是否正常运行，以及检查各核心组件（财务引擎、数据库）的状态。"
+                "无参数，直接调用即可返回服务状态信息。"
+                "可用于排查连接问题、确认服务是否存活。",
+)
+def health_check() -> Dict[str, Any]:
+    """
+    健康检查 - 验证 MCP Server 及核心组件状态
+
+    Returns:
+        包含服务状态、各组件状态、运行时间等信息
+    """
+    logger.info("[health_check] 健康检查被调用")
+
+    result = {
+        "status": "healthy",
+        "server_name": server_name,
+        "timestamp": datetime.now().isoformat(),
+        "components": {},
+    }
+
+    # 1. 检查财务引擎
+    try:
+        engine_ok = _init_finance_engines()
+        result["components"]["finance_engine"] = {
+            "status": "ok" if engine_ok else "error",
+            "detail": "财务引擎加载成功" if engine_ok else f"财务引擎加载失败: {_ENGINE_IMPORT_ERROR}",
+        }
+        if not engine_ok:
+            result["status"] = "degraded"
+    except Exception as e:
+        result["components"]["finance_engine"] = {
+            "status": "error",
+            "detail": str(e),
+        }
+        result["status"] = "degraded"
+
+    # 2. 检查数据库连接
+    try:
+        from db import get_db_path
+        db_path = get_db_path()
+        db_exists = os.path.exists(db_path)
+        result["components"]["database"] = {
+            "status": "ok" if db_exists else "warning",
+            "db_path": db_path,
+            "detail": "数据库文件存在" if db_exists else "数据库文件不存在，将使用Demo数据",
+        }
+    except Exception as e:
+        result["components"]["database"] = {
+            "status": "error",
+            "detail": str(e),
+        }
+        result["status"] = "degraded"
+
+    # 3. 检查临时目录
+    try:
+        temp_dir = os.path.join(tempfile.gettempdir(), "shenbaotong_mcp")
+        os.makedirs(temp_dir, exist_ok=True)
+        result["components"]["temp_dir"] = {
+            "status": "ok",
+            "path": temp_dir,
+        }
+    except Exception as e:
+        result["components"]["temp_dir"] = {
+            "status": "error",
+            "detail": str(e),
+        }
+
+    # 4. 检查日志目录
+    try:
+        log_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
+        log_exists = os.path.isdir(log_dir)
+        result["components"]["log_dir"] = {
+            "status": "ok" if log_exists else "warning",
+            "path": log_dir,
+            "detail": "日志目录存在" if log_exists else "日志目录不存在",
+        }
+    except Exception as e:
+        result["components"]["log_dir"] = {
+            "status": "error",
+            "detail": str(e),
+        }
+
+    # 5. 工具列表
+    result["available_tools"] = [
+        "health_check",
+        "parse_statement",
+        "calculate_metrics",
+        "check_articulation",
+        "generate_report",
+        "get_task_progress",
+        "get_financial_metrics",
+        "get_conflict_list",
+        "get_report_preview",
+    ]
+
+    logger.info(f"[health_check] 检查完成，状态: {result['status']}")
+    return _success_response(result)
+
 
 @mcp.tool(
     name="parse_statement",
@@ -473,8 +726,40 @@ def parse_statement(file_path: str, statement_type: str) -> Dict[str, Any]:
     if is_remote_file:
         download_result = _download_file_from_url(file_path)
         if not download_result["success"]:
-            logger.error(f"[parse_statement] 下载失败: {download_result['error']}")
-            return _error_response(download_result["error"], code=4001)
+            error_type = download_result.get("error_type", "unknown")
+            error_msg = download_result["error"]
+            logger.error(f"[parse_statement] 下载失败 (type={error_type}): {error_msg}")
+
+            # 根据错误类型返回更友好的错误码和提示
+            error_code_map = {
+                "forbidden": 4003,       # 403 禁止访问/链接过期
+                "not_found": 4004,       # 404 文件不存在
+                "timeout": 4008,         # 连接超时
+                "dns_error": 4009,       # DNS解析失败
+                "connection_refused": 4010,  # 连接被拒绝
+                "server_error": 4005,    # 服务器错误
+                "html_not_file": 4006,   # 返回HTML而非文件
+                "empty_file": 4007,      # 文件为空
+                "ssl_error": 4011,       # SSL证书错误
+            }
+            error_code = error_code_map.get(error_type, 4001)
+
+            # 构造更详细的错误信息，包含排查建议
+            suggestion_map = {
+                "forbidden": "文件链接可能已过期或无访问权限，请重新上传文件后再试",
+                "not_found": "文件不存在或链接已失效，请重新上传文件",
+                "timeout": "网络连接超时，请检查网络连接后重试",
+                "dns_error": "DNS解析失败，请检查网络连接和DNS配置",
+                "connection_refused": "无法连接到文件服务器，请稍后重试",
+                "server_error": "文件服务器暂时不可用，请稍后重试",
+                "html_not_file": "链接指向的是网页而非文件，请检查链接是否正确",
+                "empty_file": "下载的文件为空，请检查文件是否有效",
+                "ssl_error": "SSL证书验证失败，请检查网络环境",
+            }
+            suggestion = suggestion_map.get(error_type, "请检查文件链接是否正确，或稍后重试")
+
+            full_error = f"{error_msg}。{suggestion}"
+            return _error_response(full_error, code=error_code, data={"error_type": error_type, "suggestion": suggestion})
         file_path = download_result["file_path"]
         original_file_name = download_result["file_name"]
         logger.info(f"[parse_statement] 下载成功，本地路径: {file_path}")
