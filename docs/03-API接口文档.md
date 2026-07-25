@@ -50,7 +50,7 @@ X-Request-ID: <uuid>（可选，用于链路追踪）
 ```
 Content-Type: application/json; charset=utf-8
 X-Request-ID: <uuid>（与请求头一致或自动生成）
-X-Response-Time: <毫秒数>
+X-Process-Time: <毫秒数>
 ```
 
 ### 1.3 通用响应格式
@@ -77,7 +77,7 @@ X-Response-Time: <毫秒数>
 
 ### 1.4 模块划分
 
-本系统API分为 **11大模块**，共 **35个** 接口：
+本系统API分为 **13大模块**，共 **约44个** 接口：
 
 | 模块 | 路径前缀 | 核心职责 | 接口数 |
 |------|---------|---------|--------|
@@ -85,15 +85,17 @@ X-Response-Time: <毫秒数>
 | 认证模块 | `/api/v1/auth/*` | 用户注册、登录、个人信息管理 | 5 |
 | 上传模块 | `/api/v1/upload/*` | 任务创建、文件上传、处理触发、任务列表 | 7 |
 | 解析模块 | `/api/v1/parse/*` | 解析状态、报表查看、科目明细 | 3 |
-| 分析模块 | `/api/v1/analyze/*` | 指标计算、勾稽校验、指标详情 | 3 |
+| 报表模块 | `/api/v1/statements/*` | 财务报表列表、详情、科目查询 | 3 |
+| 分析模块 | `/api/v1/analyze/*` | 指标计算、勾稽校验、指标详情 | 4 |
 | 冲突检测模块 | `/api/v1/conflict/*` | 冲突列表、标记解决 | 2 |
 | 报告模块 | `/api/v1/report/*` | 报告列表、报告详情、触发生成 | 3 |
 | 风险报告模块 | `/api/v1/risk/*` | 风险报告列表、概览、详情 | 3 |
+| 溯源引用模块 | `/api/v1/citations/*` | 引用列表、引用溯源详情 | 2 |
 | 聊天模块 | `/api/v1/chat/*` | 对话管理、消息发送（SSE流式） | 4 |
-| Agent模块 | `/api/v1/agent/*` | Agent任务提交、进度、结果 | 4 |
+| Agent模块 | `/api/v1/agent/*` | Agent任务提交、进度、结果、健康检查 | 4 |
 | 溯源/SSE模块 | `/api/v1/source/*` | 任务处理进度（SSE流式推送） | 1 |
 
-> **说明**：更多规划中的接口详见 [05-规划功能清单.md](05-规划功能清单.md)，包含约22个待实现接口（科目映射、批量处理、报告下载、溯源详情、对话管理、Dashboard统计等）。
+> **说明**：更多规划中的接口详见 [05-规划功能清单.md](05-规划功能清单.md)。报告下载/预览、对话删除/重命名、工作台统计等功能待后续版本实现。
 
 ---
 
@@ -3002,7 +3004,293 @@ data: {"error_code": 10005, "error_message": "风险分析过程异常，请重�
 
 ---
 
-## 十三、任务与统计模块 API
+## 十三、报表模块 API
+
+> 本模块提供财务报表数据查询接口，支持获取报表列表、报表详情和报表科目明细。
+
+### 13.1 获取报表列表
+
+- **接口名称：** 获取财务报表列表
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/statements`
+- **接口说明：** 获取财务报表列表，可按任务ID筛选
+
+**请求头：** `Authorization: Bearer <token>`
+
+**查询参数：**
+
+| 参数名 | 位置 | 类型 | 必填 | 说明 |
+|--------|------|------|------|------|
+| task_id | query | integer | 否 | 任务ID，按任务筛选报表 |
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {
+        "items": [
+            {
+                "statement_id": 1,
+                "statement_type": "balance_sheet",
+                "statement_type_name": "资产负债表",
+                "statement_name": "资产负债表",
+                "sheet_name": "Sheet1",
+                "period_start": "2024-01-01",
+                "period_end": "2024-12-31",
+                "period_type": "annual",
+                "currency_unit": "元",
+                "total_items": 58,
+                "is_balanced": true
+            }
+        ],
+        "total": 3
+    },
+    "request_id": "req-xxxxxx",
+    "timestamp": "2026-07-25T10:30:00Z"
+}
+```
+
+---
+
+### 13.2 获取报表详情
+
+- **接口名称：** 获取单张报表详情
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/statements/{statement_id}`
+- **接口说明：** 获取单张财务报表的详细信息
+
+**请求头：** `Authorization: Bearer <token>`
+
+**路径参数：**
+
+| 参数名 | 位置 | 类型 | 必填 | 说明 |
+|--------|------|------|------|------|
+| statement_id | path | integer | 是 | 报表ID |
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {
+        "statement_id": 1,
+        "statement_type": "balance_sheet",
+        "statement_type_name": "资产负债表",
+        "statement_name": "资产负债表",
+        "sheet_name": "Sheet1",
+        "period_start": "2024-01-01",
+        "period_end": "2024-12-31",
+        "period_type": "annual",
+        "currency_unit": "元",
+        "total_items": 58,
+        "is_balanced": true,
+        "data_start_row": 3,
+        "data_end_row": 60,
+        "file_id": 1
+    },
+    "request_id": "req-xxxxxx",
+    "timestamp": "2026-07-25T10:30:00Z"
+}
+```
+
+---
+
+### 13.3 获取报表科目明细
+
+- **接口名称：** 获取报表科目列表
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/statements/{statement_id}/items`
+- **接口说明：** 获取报表的财务科目明细，支持关键词搜索、类别筛选和分页
+
+**请求头：** `Authorization: Bearer <token>`
+
+**路径参数：**
+
+| 参数名 | 位置 | 类型 | 必填 | 说明 |
+|--------|------|------|------|------|
+| statement_id | path | integer | 是 | 报表ID |
+
+**查询参数：**
+
+| 参数名 | 位置 | 类型 | 必填 | 默认值 | 说明 |
+|--------|------|------|------|--------|------|
+| keyword | query | string | 否 | - | 按科目名称模糊搜索 |
+| category | query | string | 否 | - | 按科目类别筛选 |
+| period_value | query | string | 否 | - | 期间筛选：current/previous |
+| page | query | integer | 否 | 1 | 页码 |
+| page_size | query | integer | 否 | 50 | 每页条数 |
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {
+        "statement_id": 1,
+        "statement_name": "资产负债表",
+        "sheet_name": "Sheet1",
+        "items": [
+            {
+                "item_id": 1,
+                "subject_code": "1001",
+                "subject_name_raw": "货币资金",
+                "subject_name_std": "货币资金",
+                "subject_category": "current_assets",
+                "original_value": 1500000.00,
+                "normalized_value": 1500000.00,
+                "display_value": "1,500,000.00",
+                "period_value": "current",
+                "row_number": 5,
+                "col_number": 3,
+                "cell_address": "C5",
+                "line_no": "1",
+                "is_calculated": false,
+                "formula_expr": null
+            }
+        ],
+        "total": 58,
+        "page": 1,
+        "page_size": 50,
+        "total_pages": 2
+    },
+    "request_id": "req-xxxxxx",
+    "timestamp": "2026-07-25T10:30:00Z"
+}
+```
+
+---
+
+## 十四、溯源引用模块 API
+
+> 本模块提供溯源引用查询接口，支持获取引用列表和单条引用的完整溯源详情。
+
+### 14.1 获取引用列表
+
+- **接口名称：** 获取溯源引用列表
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/citations`
+- **接口说明：** 获取溯源引用列表，支持按报告ID或任务ID筛选，分页返回
+
+**请求头：** `Authorization: Bearer <token>`
+
+**查询参数：**
+
+| 参数名 | 位置 | 类型 | 必填 | 默认值 | 说明 |
+|--------|------|------|------|--------|------|
+| report_id | query | integer | 否 | - | 报告ID |
+| task_id | query | integer | 否 | - | 任务ID |
+| page | query | integer | 否 | 1 | 页码 |
+| page_size | query | integer | 否 | 20 | 每页条数 |
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {
+        "items": [
+            {
+                "citation_id": 1,
+                "citation_no": "1",
+                "target_type": "metric",
+                "context_text": "流动比率为2.5，处于健康水平",
+                "target_value": 2.5,
+                "confidence_score": 0.95
+            }
+        ],
+        "total": 45,
+        "page": 1,
+        "page_size": 20,
+        "total_pages": 3
+    },
+    "request_id": "req-xxxxxx",
+    "timestamp": "2026-07-25T10:30:00Z"
+}
+```
+
+---
+
+### 14.2 获取引用溯源详情
+
+- **接口名称：** 获取单条引用的溯源详情
+- **请求方法：** `GET`
+- **接口路径：** `/api/v1/citations/{citation_id}`
+- **接口说明：** 获取单条溯源引用的完整详情，包含来源链路、来源类型分组、跳转信息等，用于溯源弹窗展示
+
+**请求头：** `Authorization: Bearer <token>`
+
+**路径参数：**
+
+| 参数名 | 位置 | 类型 | 必填 | 说明 |
+|--------|------|------|------|------|
+| citation_id | path | integer | 是 | 引用ID |
+
+**响应体：**
+```json
+{
+    "code": 0,
+    "message": "success",
+    "data": {
+        "citation_id": 1,
+        "citation_no": "1",
+        "target_type": "metric",
+        "target_id": 15,
+        "chapter_no": "3.2",
+        "context_text": "流动比率为2.5，处于健康水平",
+        "target_value": 2.5,
+        "target_display": "流动比率：2.50",
+        "source_chain": [
+            {
+                "level": 1,
+                "source_type": "financial_item",
+                "description": "报表科目：流动资产合计",
+                "source_id": 28,
+                "source_value": 5000000.00,
+                "statement_name": "资产负债表",
+                "sheet_name": "Sheet1",
+                "cell_address": "C15",
+                "subject_name": "流动资产合计"
+            }
+        ],
+        "verification_status": "verified",
+        "can_jump_to_source": true,
+        "jump_info": {
+            "statement_id": 1,
+            "sheet_name": "资产负债表",
+            "cell": "C15",
+            "file_id": 1
+        },
+        "confidence_score": 0.95,
+        "source_types": {
+            "parsed_value": {
+                "count": 2,
+                "items": []
+            },
+            "calculated_value": {
+                "count": 1,
+                "items": []
+            }
+        }
+    },
+    "request_id": "req-xxxxxx",
+    "timestamp": "2026-07-25T10:30:00Z"
+}
+```
+
+**响应字段说明：**
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| source_chain | array | 完整来源链路，按层级排列 |
+| verification_status | string | 验证状态：verified（已验证）/unverified（未验证） |
+| can_jump_to_source | boolean | 是否可跳转到原始数据位置 |
+| jump_info | object | 跳转信息（报表ID、Sheet名、单元格地址） |
+| source_types | object | 按来源类型分组的数据（解析值、计算值、LLM提取） |
+
+---
+
+## 十五、任务与统计模块 API
 
 > 【规划中】本模块接口为规划设计，尚未在代码中实现。具体设计详见 [05-规划功能清单.md](05-规划功能清单.md)。
 
@@ -3179,9 +3467,9 @@ data: {"error_code": 10005, "error_message": "风险分析过程异常，请重�
 
 ---
 
-## 十四、错误码定义
+## 十六、错误码定义
 
-### 14.1 HTTP状态码
+### 16.1 HTTP状态码
 
 | HTTP状态码 | 含义 | 典型场景 |
 |-----------|------|---------|
@@ -3196,7 +3484,7 @@ data: {"error_code": 10005, "error_message": "风险分析过程异常，请重�
 | 500 | 服务器内部错误 | 程序异常、数据库错误等 |
 | 503 | 服务不可用 | LLM服务不可用、数据库连接失败等 |
 
-### 14.2 业务错误码
+### 16.2 业务错误码
 
 业务错误码在响应体 `code` 字段中返回，规则如下：
 
@@ -3292,9 +3580,9 @@ data: {"error_code": 10005, "error_message": "风险分析过程异常，请重�
 
 ---
 
-## 十五、通用分页格式
+## 十七、通用分页格式
 
-### 15.1 分页请求参数
+### 17.1 分页请求参数
 
 所有列表类接口（如历史任务列表等扩展接口）统一使用以下分页参数：
 
@@ -3305,7 +3593,7 @@ data: {"error_code": 10005, "error_message": "风险分析过程异常，请重�
 | sort_by | query | string | 否 | "created_at" | 排序字段 |
 | sort_order | query | string | 否 | "desc" | 排序方向：asc/desc |
 
-### 15.2 分页响应格式
+### 17.2 分页响应格式
 
 分页响应统一包裹在 `data` 字段中，格式如下：
 
@@ -3363,11 +3651,11 @@ data: {"error_code": 10005, "error_message": "风险分析过程异常，请重�
 13. GET /api/v1/report/tasks/123/list            # 查看报告列表，获取report_id=4001
 14. GET /api/v1/report/4001/preview              # 在线预览报告
 15. GET /api/v1/report/4001/download             # 下载Word报告
-16. GET /api/v1/source/citations/5001            # 点击[1]查看溯源详情
+16. GET  /api/v1/citations/1                 # 点击[1]查看溯源详情
 ```
 
 ---
 
-> **文档版本：** v1.0
-> **最后更新：** 2025-01-15
+> **文档版本：** v1.1
+> **最后更新：** 2026-07-25
 > **维护团队：** 审报通开发团队
