@@ -1,6 +1,9 @@
 // 对话消息角色
 export type MessageRole = 'user' | 'assistant' | 'system';
 
+// 引擎类型
+export type ChatEngine = 'local' | 'coze';
+
 // 溯源引用（消息内）
 export interface MessageCitation {
   citation_id: number;
@@ -41,6 +44,8 @@ export interface ChatMessage {
     error?: string;
   }>;
   suggested_actions?: SuggestedAction[];
+  // 消息来源引擎
+  engine?: ChatEngine;
 }
 
 // 对话会话

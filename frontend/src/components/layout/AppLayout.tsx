@@ -4,9 +4,17 @@ import Sidebar from './Sidebar';
 import clsx from 'clsx';
 import { X } from 'lucide-react';
 import { useUIStore } from '@/stores/useUIStore';
+import { useSystemStore } from '@/stores/useSystemStore';
 
 function AppLayout() {
   const { mobileSidebarOpen, closeMobileSidebar, sidebarCollapsed, setSidebarCollapsed } = useUIStore();
+  const { fetchConfig, loaded } = useSystemStore();
+
+  useEffect(() => {
+    if (!loaded) {
+      fetchConfig();
+    }
+  }, [loaded, fetchConfig]);
 
   useEffect(() => {
     const handleResize = () => {

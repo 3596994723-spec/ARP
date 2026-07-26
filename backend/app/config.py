@@ -150,7 +150,21 @@ class Settings:
     # LLM 可靠性配置
     LLM_TIMEOUT: int = int(os.getenv("LLM_TIMEOUT", "120"))  # LLM请求超时秒数
     LLM_MAX_RETRIES: int = int(os.getenv("LLM_MAX_RETRIES", "2"))  # LLM最大重试次数
-    
+
+    # ========== 扣子 Coze 配置 ==========
+    # 是否启用扣子智能体（否则使用本地Agent引擎）
+    COZE_ENABLED: bool = os.getenv("COZE_ENABLED", "false").lower() == "true"
+    # 扣子API基础地址
+    COZE_API_BASE: str = os.getenv("COZE_API_BASE", "https://api.coze.cn")
+    # 扣子API密钥（PAT令牌）
+    COZE_API_KEY: str = os.getenv("COZE_API_KEY", "")
+    # 扣子智能体Bot ID
+    COZE_BOT_ID: str = os.getenv("COZE_BOT_ID", "")
+    # 扣子API超时秒数
+    COZE_TIMEOUT: int = int(os.getenv("COZE_TIMEOUT", "120"))
+    # 扣子最大重试次数
+    COZE_MAX_RETRIES: int = int(os.getenv("COZE_MAX_RETRIES", "2"))
+
     # ========== RAG 知识库配置 ==========
     RAG_ENABLED: bool = os.getenv("RAG_ENABLED", "true").lower() == "true"
     EMBEDDING_MODEL: str = os.getenv("EMBEDDING_MODEL", "BAAI/bge-large-zh-v1.5")

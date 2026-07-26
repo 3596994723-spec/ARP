@@ -328,6 +328,32 @@ const ERROR_MAP: Record<number, Omit<ErrorInfo, 'code'>> = {
     actionType: 'retry',
   },
 
+  // ---------- 扣子 Coze 相关 51xx ----------
+  5101: {
+    message: '扣子智能体API密钥未配置',
+    category: 'contact_support',
+    severity: 'error',
+    suggestion: '管理员尚未配置扣子API密钥，请联系管理员开通扣子智能体服务',
+    actionLabel: '联系客服',
+    actionType: 'contact',
+  },
+  5102: {
+    message: '扣子智能体服务异常',
+    category: 'retryable',
+    severity: 'warning',
+    suggestion: '扣子云端服务暂时不可用，您可以稍后重试，或切换到本地TRAE智能体继续使用',
+    actionLabel: '稍后重试',
+    actionType: 'retry',
+  },
+  5103: {
+    message: '扣子智能体未配置',
+    category: 'contact_support',
+    severity: 'error',
+    suggestion: '管理员尚未配置扣子智能体ID，请联系管理员完成配置',
+    actionLabel: '联系客服',
+    actionType: 'contact',
+  },
+
   // ---------- 系统/服务相关 6xxx ----------
   6001: {
     message: '服务器开小差了，请稍后重试',

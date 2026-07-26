@@ -1,5 +1,5 @@
 import { get, post } from './index';
-import type { Conversation, ChatMessage } from '@/types';
+import type { Conversation, ChatMessage, ChatEngine } from '@/types';
 import { parseError } from '@/utils/errors';
 
 export interface ToolCallInfo {
@@ -61,7 +61,8 @@ const getAuthToken = (): string | null => {
 export const sendMessage = (
   conversationId: number,
   content: string,
-  callbacks: SendMessageCallbacks
+  callbacks: SendMessageCallbacks,
+  engine: ChatEngine = 'local'
 ) => {
   return new Promise<ChatMessage>((resolve, reject) => {
     const requestId = `req_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
@@ -157,7 +158,7 @@ export const sendMessage = (
     fetch(url, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({ content, engine }),
     })
       .then((response) => {
         if (!response.ok) {

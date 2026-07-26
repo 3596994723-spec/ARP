@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Conversation, ChatMessage, SuggestedAction } from '@/types';
+import type { Conversation, ChatMessage, SuggestedAction, ChatEngine } from '@/types';
 import * as chatApi from '@/api/chat';
 import type { ToolCallInfo, RagResultItem } from '@/api/chat';
 import { parseError, isRetryable } from '@/utils/errors';
@@ -110,6 +110,7 @@ interface ChatState {
   currentThinking: string;
   isThinking: boolean;
   currentRagResults: RagResultItem[];
+  currentEngine: ChatEngine;
 
   initConversations: () => Promise<void>;
   createConversation: () => Promise<number>;
@@ -118,6 +119,7 @@ interface ChatState {
   sendMessage: (content: string) => Promise<void>;
   retryLastMessage: () => Promise<void>;
   clearError: () => void;
+  switchEngine: (engine: ChatEngine) => void;
 }
 
 let messageIdCounter = 100;
@@ -139,6 +141,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   currentThinking: '',
   isThinking: false,
   currentRagResults: [],
+  currentEngine: 'coze' as ChatEngine,
 
   initConversations: async () => {
     if (get().initialized) return;
@@ -280,6 +283,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set({ error: null, errorCode: null, errorSuggestion: null, errorRetryable: false });
   },
 
+  switchEngine: (engine: ChatEngine) => {
+    set({ currentEngine: engine });
+    console.debug(`[ChatStore] Engine switched to: ${engine}`);
+  },
+
   retryLastMessage: async () => {
     if (!lastUserMessage.trim()) return;
     // 清除错误状态后重新发送
@@ -372,6 +380,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     };
 
     try {
+      const engine = get().currentEngine;
       await chatApi.sendMessage(convId, content, {
         onMessage: (fullContent) => {
           if (hasCompleted || activeRequestId !== currentRequestId) return;
@@ -482,6 +491,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
                       content: fullContent || m.content,
                       isStreaming: false,
                       requestId: currentRequestId,
+                      engine: get().currentEngine,
                       tool_calls: toolCalls && toolCalls.length > 0 ? toolCalls : (m.tool_calls || []),
                       suggested_actions: generateSuggestedActions(toolCalls || m.tool_calls || []),
                     }
@@ -541,7 +551,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           }));
           cleanup();
         },
-      });
+      }, engine);
     } catch (error: any) {
       if (!hasCompleted && activeRequestId === currentRequestId) {
         hasCompleted = true;

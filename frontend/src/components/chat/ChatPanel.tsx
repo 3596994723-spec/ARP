@@ -90,10 +90,12 @@ function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
                     thinkingContent={showThinking ? currentThinking : undefined}
                     isThinking={showThinking ? isThinking : false}
                     ragResults={showRag ? currentRagResults : undefined}
+                    toolCalls={message.tool_calls}
                     isError={isError}
                     errorCode={message.error_code}
                     errorSuggestion={message.error_suggestion}
                     errorRetryable={message.error_retryable}
+                    engine={message.engine}
                     onCitationClick={handleCitationClick}
                     onActionClick={handleActionClick}
                     onRetry={isError && message.error_retryable ? retryLastMessage : undefined}

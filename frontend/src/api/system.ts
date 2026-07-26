@@ -7,7 +7,12 @@ export interface HealthStatus {
 }
 
 export interface SystemConfig {
-  [key: string]: any;
+  max_file_size_mb: number;
+  allowed_extensions: string[];
+  max_files_per_task: number;
+  industries: Array<{ code: string; name: string }>;
+  statement_types: Array<{ code: string; name: string }>;
+  coze_enabled: boolean;
 }
 
 export interface Indicator {

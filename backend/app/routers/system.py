@@ -76,7 +76,8 @@ async def get_config():
         "allowed_extensions": settings.ALLOWED_EXTENSIONS,
         "max_files_per_task": settings.MAX_FILES_PER_TASK,
         "industries": INDUSTRIES,
-        "statement_types": STATEMENT_TYPES
+        "statement_types": STATEMENT_TYPES,
+        "coze_enabled": settings.COZE_ENABLED
     })
 
 @router.get("/indicators")

@@ -1,10 +1,12 @@
-import { Bot, User, FileText, BarChart3, AlertTriangle, ArrowRight, RefreshCw } from 'lucide-react';
+import { Bot, User, FileText, BarChart3, AlertTriangle, ArrowRight, RefreshCw, Sparkles } from 'lucide-react';
 import { formatDateTime, unescapeText } from '@/utils/format';
-import type { MessageCitation as MessageCitationType, SuggestedAction } from '@/types/chat';
+import type { MessageCitation as MessageCitationType, SuggestedAction, ChatEngine } from '@/types/chat';
 import type { RagResultItem } from '@/api/chat';
 import MessageCitation from './MessageCitation';
 import ThinkingPanel from './ThinkingPanel';
 import RagReference from './RagReference';
+import { ToolCallList } from './ToolCallCard';
+import type { ToolCallInfo } from './ToolCallCard';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import clsx from 'clsx';
@@ -18,16 +20,18 @@ interface MessageBubbleProps {
   thinkingContent?: string;
   isThinking?: boolean;
   ragResults?: RagResultItem[];
+  toolCalls?: ToolCallInfo[];
   isError?: boolean;
   errorCode?: number;
   errorSuggestion?: string;
   errorRetryable?: boolean;
+  engine?: ChatEngine;
   onCitationClick?: (citationId: number) => void;
   onActionClick?: (action: SuggestedAction) => void;
   onRetry?: () => void;
 }
 
-function MessageBubble({ role, content, timestamp, citations, suggestedActions, thinkingContent, isThinking, ragResults, isError, errorCode, errorSuggestion, errorRetryable, onCitationClick, onActionClick, onRetry }: MessageBubbleProps) {
+function MessageBubble({ role, content, timestamp, citations, suggestedActions, thinkingContent, isThinking, ragResults, toolCalls, isError, errorCode, errorSuggestion, errorRetryable, engine, onCitationClick, onActionClick, onRetry }: MessageBubbleProps) {
   const isUser = role === 'user';
   const displayContent = unescapeText(content);
 
@@ -83,12 +87,41 @@ function MessageBubble({ role, content, timestamp, citations, suggestedActions, 
         ) : (
           /* AI message - Markdown rendered or error bubble */
           <div>
+            {/* 引擎来源标签 */}
+            {engine && !isError && (
+              <div className={clsx(
+                'mb-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium border',
+                engine === 'coze'
+                  ? 'bg-gradient-to-r from-violet-50 to-indigo-50 border-violet-200 text-violet-600'
+                  : 'bg-gradient-to-r from-primary-50 to-accent-50 border-primary-100 text-primary-600'
+              )}>
+                {engine === 'coze' ? (
+                  <>
+                    <Bot className="w-3 h-3" />
+                    <span>扣子智能体</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3 h-3" />
+                    <span>TRAE智能体</span>
+                  </>
+                )}
+              </div>
+            )}
+
             {/* 思考过程面板 */}
             {thinkingContent && (
               <ThinkingPanel
                 content={thinkingContent}
                 isThinking={isThinking || false}
               />
+            )}
+
+            {/* 工具调用卡片 */}
+            {toolCalls && toolCalls.length > 0 && (
+              <div className="mb-3">
+                <ToolCallList tools={toolCalls} />
+              </div>
             )}
 
             {/* 参考资料面板 */}
