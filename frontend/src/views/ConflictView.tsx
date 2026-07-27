@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import { useParams } from 'react-router-dom';
 import { AlertTriangle, Shield, Filter, RefreshCw, CheckCircle, XCircle, AlertCircle, Zap } from 'lucide-react';
 import Header from '@/components/layout/Header';
 import ConflictCard from '@/components/conflict/ConflictCard';
@@ -7,9 +8,11 @@ import Button from '@/components/common/Button';
 import Tabs from '@/components/common/Tabs';
 import Badge from '@/components/common/Badge';
 import SearchInput from '@/components/common/SearchInput';
-import { mockConflictResult } from '@/mock/data/conflictData';
 import Modal from '@/components/common/Modal';
 import EmptyState from '@/components/common/EmptyState';
+import { getConflicts } from '@/api/conflict';
+import { useUploadStore } from '@/stores/useUploadStore';
+import type { ConflictResult } from '@/types';
 
 const severityTabs = [
   { key: 'all', label: '全部' },
@@ -27,13 +30,38 @@ const typeTabs = [
 ];
 
 function ConflictView() {
+  const { taskId: urlTaskId } = useParams<{ taskId: string }>();
+  const storeTaskId = useUploadStore((state) => state.currentTaskId);
+  const taskId = urlTaskId ? parseInt(urlTaskId, 10) : storeTaskId;
+
+  const [loading, setLoading] = useState(false);
+  const [conflictData, setConflictData] = useState<ConflictResult | null>(null);
   const [severityFilter, setSeverityFilter] = useState('all');
   const [typeFilter, setTypeFilter] = useState('all');
   const [searchKeyword, setSearchKeyword] = useState('');
   const [selectedConflict, setSelectedConflict] = useState<any>(null);
   const [detailOpen, setDetailOpen] = useState(false);
 
-  const filteredConflicts = mockConflictResult.conflicts.filter((c) => {
+  const fetchData = async () => {
+    if (!taskId) return;
+    setLoading(true);
+    try {
+      const data = await getConflicts(taskId);
+      setConflictData(data);
+    } catch (error) {
+      console.error('获取冲突数据失败:', error);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchData();
+  }, [taskId]);
+
+  const conflicts = conflictData?.conflicts || [];
+
+  const filteredConflicts = conflicts.filter((c) => {
     const severityMatch = severityFilter === 'all' || c.severity === severityFilter;
     const typeMatch = typeFilter === 'all' || c.conflict_type === typeFilter;
     const keywordMatch = !searchKeyword ||
@@ -48,9 +76,9 @@ function ConflictView() {
   };
 
   const severityCounts = {
-    high: mockConflictResult.conflicts.filter((c) => c.severity === 'high').length,
-    medium: mockConflictResult.conflicts.filter((c) => c.severity === 'medium').length,
-    low: mockConflictResult.conflicts.filter((c) => c.severity === 'low').length,
+    high: conflicts.filter((c) => c.severity === 'high').length,
+    medium: conflicts.filter((c) => c.severity === 'medium').length,
+    low: conflicts.filter((c) => c.severity === 'low').length,
   };
 
   return (
@@ -62,6 +90,7 @@ function ConflictView() {
             variant="ghost"
             size="md"
             leftIcon={<RefreshCw className="w-4 h-4" />}
+            onClick={fetchData}
           >
             重新检测
           </Button>
@@ -69,107 +98,129 @@ function ConflictView() {
       />
 
       <div className="page-container space-y-6">
-        {/* 概览卡片 */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          <Card className="p-5">
-            <div className="flex items-center justify-between mb-2">
-              <p className="text-sm text-slate-500">检测项目</p>
-              <Zap className="w-5 h-5 text-primary-500" />
-            </div>
-            <p className="text-2xl font-bold text-slate-900">{mockConflictResult.total_checked}</p>
-            <p className="text-xs text-slate-400 mt-1">项勾稽关系</p>
-          </Card>
-          <Card className="p-5">
-            <div className="flex items-center justify-between mb-2">
-              <p className="text-sm text-slate-500">严重冲突</p>
-              <XCircle className="w-5 h-5 text-red-500" />
-            </div>
-            <p className="text-2xl font-bold text-red-600">{severityCounts.high}</p>
-            <div className="mt-1 h-1.5 bg-red-100 rounded-full overflow-hidden">
-              <div
-                className="h-full bg-red-500 rounded-full"
-                style={{ width: `${(severityCounts.high / mockConflictResult.total_conflicts) * 100}%` }}
-              />
-            </div>
-          </Card>
-          <Card className="p-5">
-            <div className="flex items-center justify-between mb-2">
-              <p className="text-sm text-slate-500">中等冲突</p>
-              <AlertCircle className="w-5 h-5 text-amber-500" />
-            </div>
-            <p className="text-2xl font-bold text-amber-600">{severityCounts.medium}</p>
-            <div className="mt-1 h-1.5 bg-amber-100 rounded-full overflow-hidden">
-              <div
-                className="h-full bg-amber-500 rounded-full"
-                style={{ width: `${(severityCounts.medium / mockConflictResult.total_conflicts) * 100}%` }}
-              />
-            </div>
-          </Card>
-          <Card className="p-5">
-            <div className="flex items-center justify-between mb-2">
-              <p className="text-sm text-slate-500">通过率</p>
-              <Shield className="w-5 h-5 text-emerald-500" />
-            </div>
-            <p className="text-2xl font-bold text-emerald-600">{mockConflictResult.pass_rate}%</p>
-            <p className="text-xs text-slate-400 mt-1">{mockConflictResult.passed_checks} 项通过</p>
-          </Card>
-        </div>
-
-        {/* 筛选栏 */}
-        <Card className="p-4 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="overflow-x-auto -mx-1 px-1 sm:overflow-visible sm:mx-0 sm:px-0">
-              <Tabs
-                tabs={severityTabs}
-                activeKey={severityFilter}
-                onChange={setSeverityFilter}
-                variant="pills"
-                size="sm"
-              />
-            </div>
-            <SearchInput
-              value={searchKeyword}
-              onChange={setSearchKeyword}
-              placeholder="搜索冲突项..."
-              className="w-full sm:w-64"
-            />
+        {/* 加载状态 */}
+        {loading && (
+          <div className="flex items-center justify-center py-20">
+            <p className="text-slate-500">加载中...</p>
           </div>
-          <div className="overflow-x-auto -mx-1 px-1">
-            <Tabs
-              tabs={typeTabs}
-              activeKey={typeFilter}
-              onChange={setTypeFilter}
-              variant="underline"
-              size="sm"
-            />
-          </div>
-        </Card>
+        )}
 
-        {/* 冲突列表 */}
-        <div className="flex items-center justify-between text-sm">
-          <span className="text-slate-500">
-            共发现 <span className="font-medium text-slate-700">{filteredConflicts.length}</span> 处冲突
-          </span>
-        </div>
-
-        {filteredConflicts.length === 0 ? (
+        {/* 无数据空状态 */}
+        {!loading && !conflictData && (
           <Card>
             <EmptyState
-              type="no-results"
-              title="未找到冲突"
-              description="当前筛选条件下没有冲突记录"
+              type="no-data"
+              title="暂无冲突数据"
+              description="当前任务暂无冲突检测数据"
             />
           </Card>
-        ) : (
-          <div className="grid md:grid-cols-2 gap-4">
-            {filteredConflicts.map((conflict) => (
-              <ConflictCard
-                key={conflict.conflict_id}
-                conflict={conflict}
-                onClick={() => handleOpenDetail(conflict)}
-              />
-            ))}
-          </div>
+        )}
+
+        {!loading && conflictData && (
+          <>
+            {/* 概览卡片 */}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              <Card className="p-5">
+                <div className="flex items-center justify-between mb-2">
+                  <p className="text-sm text-slate-500">检测项目</p>
+                  <Zap className="w-5 h-5 text-primary-500" />
+                </div>
+                <p className="text-2xl font-bold text-slate-900">{conflictData?.total_checked ?? 0}</p>
+                <p className="text-xs text-slate-400 mt-1">项勾稽关系</p>
+              </Card>
+              <Card className="p-5">
+                <div className="flex items-center justify-between mb-2">
+                  <p className="text-sm text-slate-500">严重冲突</p>
+                  <XCircle className="w-5 h-5 text-red-500" />
+                </div>
+                <p className="text-2xl font-bold text-red-600">{severityCounts.high}</p>
+                <div className="mt-1 h-1.5 bg-red-100 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-red-500 rounded-full"
+                    style={{ width: `${conflictData?.total_conflicts ? (severityCounts.high / conflictData.total_conflicts) * 100 : 0}%` }}
+                  />
+                </div>
+              </Card>
+              <Card className="p-5">
+                <div className="flex items-center justify-between mb-2">
+                  <p className="text-sm text-slate-500">中等冲突</p>
+                  <AlertCircle className="w-5 h-5 text-amber-500" />
+                </div>
+                <p className="text-2xl font-bold text-amber-600">{severityCounts.medium}</p>
+                <div className="mt-1 h-1.5 bg-amber-100 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-amber-500 rounded-full"
+                    style={{ width: `${conflictData?.total_conflicts ? (severityCounts.medium / conflictData.total_conflicts) * 100 : 0}%` }}
+                  />
+                </div>
+              </Card>
+              <Card className="p-5">
+                <div className="flex items-center justify-between mb-2">
+                  <p className="text-sm text-slate-500">通过率</p>
+                  <Shield className="w-5 h-5 text-emerald-500" />
+                </div>
+                <p className="text-2xl font-bold text-emerald-600">{conflictData?.pass_rate ?? 0}%</p>
+                <p className="text-xs text-slate-400 mt-1">{conflictData?.passed_checks ?? 0} 项通过</p>
+              </Card>
+            </div>
+
+            {/* 筛选栏 */}
+            <Card className="p-4 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="overflow-x-auto -mx-1 px-1 sm:overflow-visible sm:mx-0 sm:px-0">
+                  <Tabs
+                    tabs={severityTabs}
+                    activeKey={severityFilter}
+                    onChange={setSeverityFilter}
+                    variant="pills"
+                    size="sm"
+                  />
+                </div>
+                <SearchInput
+                  value={searchKeyword}
+                  onChange={setSearchKeyword}
+                  placeholder="搜索冲突项..."
+                  className="w-full sm:w-64"
+                />
+              </div>
+              <div className="overflow-x-auto -mx-1 px-1">
+                <Tabs
+                  tabs={typeTabs}
+                  activeKey={typeFilter}
+                  onChange={setTypeFilter}
+                  variant="underline"
+                  size="sm"
+                />
+              </div>
+            </Card>
+
+            {/* 冲突列表 */}
+            <div className="flex items-center justify-between text-sm">
+              <span className="text-slate-500">
+                共发现 <span className="font-medium text-slate-700">{filteredConflicts.length}</span> 处冲突
+              </span>
+            </div>
+
+            {filteredConflicts.length === 0 ? (
+              <Card>
+                <EmptyState
+                  type="no-results"
+                  title="未找到冲突"
+                  description="当前筛选条件下没有冲突记录"
+                />
+              </Card>
+            ) : (
+              <div className="grid md:grid-cols-2 gap-4">
+                {filteredConflicts.map((conflict) => (
+                  <ConflictCard
+                    key={conflict.conflict_id}
+                    conflict={conflict}
+                    onClick={() => handleOpenDetail(conflict)}
+                  />
+                ))}
+              </div>
+            )}
+          </>
         )}
       </div>
 

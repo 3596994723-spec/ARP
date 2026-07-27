@@ -35,9 +35,9 @@ function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
     scrollToBottom();
   }, [messages, isLoading]);
 
-  const handleSubmit = () => {
+  const handleSubmit = (taskId?: number) => {
     if (!inputValue.trim() || isLoading) return;
-    sendMessage(inputValue.trim());
+    sendMessage(inputValue.trim(), taskId);
     setInputValue('');
   };
 
@@ -54,6 +54,10 @@ function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
     if (action.type === 'navigate' && action.path) {
       navigate(action.path);
     }
+  };
+
+  const handleUploadComplete = (taskId: number) => {
+    navigate(`/dashboard/${taskId}`);
   };
 
   return (
@@ -118,6 +122,8 @@ function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
         onSubmit={handleSubmit}
         isLoading={isLoading}
         placeholder="输入您的问题，按 Enter 发送，Shift+Enter 换行..."
+        onUploadComplete={handleUploadComplete}
+        mode="chat"
       />
 
       {/* 溯源抽屉 */}

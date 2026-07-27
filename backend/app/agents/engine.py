@@ -383,7 +383,8 @@ class AgentEngine:
         conversation_id: str,
         user_input: str,
         user_id: Optional[int] = None,
-        db: Optional["Session"] = None
+        db: Optional["Session"] = None,
+        task_id: Optional[int] = None
     ) -> AsyncGenerator[str, None]:
         """
         流式对话
@@ -404,6 +405,16 @@ class AgentEngine:
         if db is not None:
             try:
                 await self._load_conversation_from_db(conversation_id, db)
+                # 如果没有显式传入 task_id，尝试从 conversation 表中读取
+                if task_id is None:
+                    from app.models import Conversation
+                    conv = db.query(Conversation).filter(
+                        Conversation.id == int(conversation_id),
+                        Conversation.is_deleted == False
+                    ).first()
+                    if conv and conv.task_id:
+                        task_id = conv.task_id
+                        logger.info(f"[{request_id}] 从会话中读取到关联任务ID: {task_id}")
             except Exception as e:
                 logger.error(f"[{request_id}] 从数据库加载会话失败: {e}")
                 yield {
@@ -478,6 +489,26 @@ class AgentEngine:
                         "content": original_system + "\n\n" + rag_context
                     }
                     break
+
+        # 如果有关联的任务ID，注入到system prompt中
+        if task_id:
+            task_context = (
+                f"\n\n【当前任务上下文】\n"
+                f"当前对话关联的任务ID：{task_id}\n"
+                f"当用户询问财务数据、指标计算、勾稽校验、报表质量、生成报告、风险分析等问题时，"
+                f"默认使用此 task_id 调用相关工具。\n"
+                f"如果用户明确指定了其他任务ID，则以用户指定的为准。\n"
+                f"注意：调用工具时必须传入正确的 task_id 参数。"
+            )
+            for i, msg in enumerate(messages):
+                if msg.get("role") == "system":
+                    original_system = msg["content"]
+                    messages[i] = {
+                        "role": "system",
+                        "content": original_system + task_context
+                    }
+                    break
+            logger.info(f"[{request_id}] 已注入任务上下文，task_id={task_id}")
 
         tool_calls_count = 0
         full_assistant_content = ""

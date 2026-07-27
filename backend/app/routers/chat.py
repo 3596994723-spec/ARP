@@ -15,6 +15,7 @@ from app.models import Conversation, ChatMessage, User
 from app.utils.response import success_response
 from app.routers.auth import get_current_user
 from app.agents.engine import get_agent_engine
+from app.agents.citation_manager import CitationManager
 from app.exceptions import ERROR_CODES
 from app.config import settings
 
@@ -114,6 +115,25 @@ async def get_messages(conversation_id: int, current_user: User = Depends(get_cu
                     msg_item["tool_calls"] = meta["tool_calls"]
             except (json.JSONDecodeError, TypeError):
                 pass
+        # 解析引用数据
+        if m.msg_citations:
+            try:
+                citations_data = json.loads(m.msg_citations)
+                msg_item["citations"] = citations_data
+                # 计算可信度
+                if citations_data:
+                    high = sum(1 for c in citations_data if c.get("confidence") == "high")
+                    med = sum(1 for c in citations_data if c.get("confidence") == "medium")
+                    low = sum(1 for c in citations_data if c.get("confidence") == "low")
+                    total = len(citations_data)
+                    score = (high * 1 + med * 0.6 + low * 0.2) / total * 100 if total > 0 else 0
+                    msg_item["confidence"] = {
+                        "level": "high" if score >= 80 else "medium" if score >= 50 else "low",
+                        "score": round(score, 1),
+                        "total_citations": total
+                    }
+            except (json.JSONDecodeError, TypeError):
+                pass
         items.append(msg_item)
     
     if not items:
@@ -127,7 +147,7 @@ async def get_messages(conversation_id: int, current_user: User = Depends(get_cu
     return success_response(items)
 
 
-def _save_assistant_message(db: Session, conversation_id: int, content: str, tool_calls_info: list = None):
+def _save_assistant_message(db: Session, conversation_id: int, content: str, tool_calls_info: list = None, citations: list = None, confidence: dict = None):
     """
     保存助手消息到数据库（辅助函数，确保消息持久化）
     
@@ -136,18 +156,22 @@ def _save_assistant_message(db: Session, conversation_id: int, content: str, too
         conversation_id: 会话ID
         content: 消息内容
         tool_calls_info: 工具调用信息
+        citations: 引用数据列表
+        confidence: 可信度信息
     """
     if not content:
         return
     
     try:
         msg_metadata = json.dumps({"tool_calls": tool_calls_info}, ensure_ascii=False) if tool_calls_info else None
+        msg_citations = json.dumps(citations, ensure_ascii=False) if citations else None
         ai_msg = ChatMessage(
             conversation_id=conversation_id,
             role="assistant",
             content=content,
             message_type="text",
-            msg_metadata=msg_metadata
+            msg_metadata=msg_metadata,
+            msg_citations=msg_citations
         )
         db.add(ai_msg)
         
@@ -159,7 +183,7 @@ def _save_assistant_message(db: Session, conversation_id: int, content: str, too
             conv.last_message_at = datetime.now()
         
         db.commit()
-        logger.debug(f"[Chat] 助手消息已保存，长度={len(content)}")
+        logger.debug(f"[Chat] 助手消息已保存，长度={len(content)}, 引用数={len(citations) if citations else 0}")
     except Exception as e:
         logger.error(f"[Chat] 保存助手消息失败: {e}")
         db.rollback()
@@ -188,6 +212,25 @@ async def send_message(
     db.add(user_msg)
     db.commit()
 
+    # 获取会话信息（包含关联的 task_id）
+    conv = db.query(Conversation).filter(
+        Conversation.id == conversation_id,
+        Conversation.is_deleted == False
+    ).first()
+    
+    # 确定最终使用的 task_id：优先使用请求传入的，其次使用会话已有的
+    task_id = conv.task_id if conv and conv.task_id else None
+    if request.task_id and request.task_id != task_id:
+        # 请求中传了新的 task_id，更新会话
+        if conv:
+            conv.task_id = request.task_id
+            db.commit()
+            db.refresh(conv)
+        task_id = request.task_id
+        logger.info(f"[Chat] 会话 {conversation_id} 更新关联任务ID: {task_id}")
+    elif task_id:
+        logger.info(f"[Chat] 会话 {conversation_id} 关联任务ID: {task_id}")
+
     async def event_generator():
         """SSE 事件生成器"""
         full_response = ""
@@ -203,7 +246,8 @@ async def send_message(
                 conversation_id=str(conversation_id),
                 user_input=request.content,
                 user_id=current_user.id,
-                db=db
+                db=db,
+                task_id=task_id
             ):
                 if not isinstance(event, dict):
                     continue
@@ -297,15 +341,24 @@ async def send_message(
                 elif event_type == "done":
                     if "tool_calls" in data and data["tool_calls"]:
                         tool_calls_info = data["tool_calls"]
+                    # 计算引用和可信度
+                    citation_mgr = CitationManager()
+                    for tc in tool_calls_info:
+                        if tc.get("result") and tc.get("name"):
+                            citation_mgr.add_from_tool_result(tc["name"], tc.get("result"), task_id=task_id)
+                    citations = citation_mgr.to_list()
+                    confidence = citation_mgr.calculate_confidence()
                     yield {
                         "event": "done",
                         "data": json.dumps({
                             "done": True,
-                            "tool_calls": tool_calls_info
+                            "tool_calls": tool_calls_info,
+                            "citations": citations,
+                            "confidence": confidence
                         }, ensure_ascii=False)
                     }
                     if full_response and not saved:
-                        _save_assistant_message(db, conversation_id, full_response, tool_calls_info)
+                        _save_assistant_message(db, conversation_id, full_response, tool_calls_info, citations, confidence)
                         saved = True
 
                 elif event_type == "error":
@@ -405,9 +458,20 @@ async def send_message(
                                 pass
                         history_list.append(msg_dict)
 
+                    # 如果有关联任务，在用户消息前注入任务上下文（用于扣子智能体）
+                    coze_user_input = request.content
+                    if task_id:
+                        coze_user_input = (
+                            f"【系统提示：当前对话关联的任务ID为 {task_id}。"
+                            f"当用户询问财务数据、指标计算、勾稽校验、报表质量、生成报告、风险分析等问题时，"
+                            f"默认使用此 task_id 调用相关工具。】\n\n"
+                            f"{request.content}"
+                        )
+                        logger.info(f"[Chat SSE] 扣子模式已注入任务上下文，task_id={task_id}")
+
                     # 调用扣子 API 流式对话
                     async for event in coze_client.chat_stream(
-                        user_input=request.content,
+                        user_input=coze_user_input,
                         user_id=f"user_{current_user.id}",
                         conversation_id=str(conversation_id),
                         history_messages=history_list,
@@ -524,16 +588,25 @@ async def send_message(
                             # 对话结束
                             if "tool_calls" in data and data["tool_calls"]:
                                 tool_calls_info = data["tool_calls"]
+                            # 计算引用和可信度
+                            citation_mgr = CitationManager()
+                            for tc in tool_calls_info:
+                                if tc.get("result") and tc.get("name"):
+                                    citation_mgr.add_from_tool_result(tc["name"], tc.get("result"), task_id=task_id)
+                            citations = citation_mgr.to_list()
+                            confidence = citation_mgr.calculate_confidence()
                             yield {
                                 "event": "done",
                                 "data": json.dumps({
                                     "done": True,
-                                    "tool_calls": tool_calls_info
+                                    "tool_calls": tool_calls_info,
+                                    "citations": citations,
+                                    "confidence": confidence
                                 }, ensure_ascii=False)
                             }
                             # 正常结束时保存消息
                             if full_response and not saved:
-                                _save_assistant_message(db, conversation_id, full_response, tool_calls_info)
+                                _save_assistant_message(db, conversation_id, full_response, tool_calls_info, citations, confidence)
                                 saved = True
 
                         elif event_type == "error":
@@ -611,7 +684,14 @@ async def send_message(
             # 客户端断开连接，保存已生成的内容
             logger.info(f"[Chat] 客户端断开连接，保存已生成内容（{len(full_response)}字）")
             if full_response and not saved:
-                _save_assistant_message(db, conversation_id, full_response, tool_calls_info)
+                # 快速计算引用
+                citation_mgr = CitationManager()
+                for tc in tool_calls_info:
+                    if tc.get("result") and tc.get("name"):
+                        citation_mgr.add_from_tool_result(tc["name"], tc.get("result"), task_id=task_id)
+                citations = citation_mgr.to_list()
+                confidence = citation_mgr.calculate_confidence()
+                _save_assistant_message(db, conversation_id, full_response, tool_calls_info, citations, confidence)
                 saved = True
             raise
         except Exception as e:
@@ -629,7 +709,13 @@ async def send_message(
             # 最终确保：如果有内容且还没保存，就保存
             if full_response and not saved:
                 try:
-                    _save_assistant_message(db, conversation_id, full_response, tool_calls_info)
+                    citation_mgr = CitationManager()
+                    for tc in tool_calls_info:
+                        if tc.get("result") and tc.get("name"):
+                            citation_mgr.add_from_tool_result(tc["name"], tc.get("result"), task_id=task_id)
+                    citations = citation_mgr.to_list()
+                    confidence = citation_mgr.calculate_confidence()
+                    _save_assistant_message(db, conversation_id, full_response, tool_calls_info, citations, confidence)
                 except Exception as save_err:
                     logger.error(f"保存助手消息失败: {save_err}")
 

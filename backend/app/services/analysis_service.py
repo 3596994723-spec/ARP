@@ -555,6 +555,38 @@ class AnalysisService:
         db.query(Report).filter(Report.task_id == task_id).delete()
         db.commit()
 
+        # 构建 report_content，将 chapters 序列化为前端期望的格式
+        chapters_data = []
+        for ch in report_result.chapters:
+            sections_data = []
+            for sec in ch.sections:
+                # 将 content 字符串按换行拆分为 paragraphs
+                paragraphs = []
+                if sec.content:
+                    for line in sec.content.split('\n'):
+                        line = line.strip()
+                        if line:
+                            paragraphs.append({"content": line})
+                
+                sections_data.append({
+                    "section_no": sec.section_no,
+                    "section_title": sec.section_title,
+                    "paragraphs": paragraphs,
+                    "citations": sec.citations,
+                })
+            
+            chapters_data.append({
+                "chapter_no": ch.chapter_no,
+                "chapter_title": ch.chapter_title,
+                "sections": sections_data,
+            })
+        
+        report_content = {
+            "chapters": chapters_data,
+            "citations": [],  # 引用数据单独存储在 citations 表
+            "metadata": report_result.extra or {},
+        }
+
         report = Report(
             task_id=task_id,
             report_no=report_result.report_no,
@@ -564,8 +596,10 @@ class AnalysisService:
             total_citations=report_result.total_citations,
             generation_status="completed",
             is_llm_polished=report_result.is_llm_polished,
+            llm_model_used=report_result.extra.get("llm_model_used", "") if report_result.extra else "",
             quality_score=report_result.quality_score,
             report_summary=report_result.summary,
+            report_content=report_content,
             generated_at=datetime.now(),
             file_format="json",
         )

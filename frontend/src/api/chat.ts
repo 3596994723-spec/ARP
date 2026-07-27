@@ -1,5 +1,5 @@
 import { get, post } from './index';
-import type { Conversation, ChatMessage, ChatEngine } from '@/types';
+import type { Conversation, ChatMessage, ChatEngine, MessageCitation, ConfidenceInfo } from '@/types';
 import { parseError } from '@/utils/errors';
 
 export interface ToolCallInfo {
@@ -25,7 +25,7 @@ interface SendMessageCallbacks {
   onToolStart?: (toolName: string) => void;
   onToolEnd?: (toolName: string, result?: string) => void;
   onToolError?: (toolName: string, error?: string) => void;
-  onComplete?: (fullContent: string, toolCalls?: ToolCallInfo[]) => void;
+  onComplete?: (fullContent: string, toolCalls?: ToolCallInfo[], citations?: MessageCitation[], confidence?: ConfidenceInfo) => void;
   onError?: (error: any) => void;
 }
 
@@ -34,7 +34,7 @@ export const getConversations = () => {
 };
 
 export const createConversation = (data: { title?: string; task_id?: number }) => {
-  return post<Conversation>('/chat/conversations', data);
+  return post<Conversation>('/chat/conversations', null, { params: data });
 };
 
 export const getMessages = (conversationId: number) => {
@@ -62,7 +62,8 @@ export const sendMessage = (
   conversationId: number,
   content: string,
   callbacks: SendMessageCallbacks,
-  engine: ChatEngine = 'local'
+  engine: ChatEngine = 'local',
+  taskId?: number
 ) => {
   return new Promise<ChatMessage>((resolve, reject) => {
     const requestId = `req_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
@@ -70,7 +71,7 @@ export const sendMessage = (
     const url = `/api/v1/chat/conversations/${conversationId}/messages`;
     const token = getAuthToken();
 
-    console.debug(`[SSE ${requestId}] Starting request, conversation: ${conversationId}`);
+    console.debug(`[SSE ${requestId}] Starting request, conversation: ${conversationId}, taskId: ${taskId || 'none'}`);
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -84,6 +85,8 @@ export const sendMessage = (
     let fullContent = '';
     let fullThinking = '';
     let toolCalls: ToolCallInfo[] = [];
+    let citations: MessageCitation[] = [];
+    let confidence: ConfidenceInfo | undefined;
     let completionTimer: number | null = null;
     let doneEventReceived = false;
 
@@ -126,13 +129,15 @@ export const sendMessage = (
         callbacks.onThinking?.(fullThinking, true);
       }
 
-      callbacks.onComplete?.(fullContent, toolCalls);
+      callbacks.onComplete?.(fullContent, toolCalls, citations, confidence);
       const msg: ChatMessage = {
         id: Date.now(),
         role: 'assistant',
         content: fullContent,
         timestamp: new Date().toISOString(),
         tool_calls: toolCalls,
+        citations: citations.length > 0 ? citations : undefined,
+        confidence,
       };
       resolve(msg);
     };
@@ -158,7 +163,11 @@ export const sendMessage = (
     fetch(url, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ content, engine }),
+      body: JSON.stringify({
+        content,
+        engine,
+        ...(taskId ? { task_id: taskId } : {}),
+      }),
     })
       .then((response) => {
         if (!response.ok) {
@@ -242,6 +251,12 @@ export const sendMessage = (
             } else if (eventType === 'done') {
               if (data.tool_calls) {
                 toolCalls = data.tool_calls;
+              }
+              if (data.citations) {
+                citations = data.citations;
+              }
+              if (data.confidence) {
+                confidence = data.confidence;
               }
               complete('done_event');
             } else if (eventType === 'error') {

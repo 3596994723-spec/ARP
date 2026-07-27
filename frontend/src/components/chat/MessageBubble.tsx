@@ -1,10 +1,12 @@
-import { Bot, User, FileText, BarChart3, AlertTriangle, ArrowRight, RefreshCw, Sparkles } from 'lucide-react';
+import { useState } from 'react';
+import { Bot, User, FileText, BarChart3, AlertTriangle, ArrowRight, RefreshCw, Sparkles, Shield, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { formatDateTime, unescapeText } from '@/utils/format';
-import type { MessageCitation as MessageCitationType, SuggestedAction, ChatEngine } from '@/types/chat';
+import type { MessageCitation as MessageCitationType, SuggestedAction, ChatEngine, ConfidenceInfo } from '@/types/chat';
 import type { RagResultItem } from '@/api/chat';
 import MessageCitation from './MessageCitation';
 import ThinkingPanel from './ThinkingPanel';
 import RagReference from './RagReference';
+import CitationDetail from './CitationDetail';
 import { ToolCallList } from './ToolCallCard';
 import type { ToolCallInfo } from './ToolCallCard';
 import ReactMarkdown from 'react-markdown';
@@ -16,6 +18,7 @@ interface MessageBubbleProps {
   content: string;
   timestamp: string;
   citations?: MessageCitationType[];
+  confidence?: ConfidenceInfo;
   suggestedActions?: SuggestedAction[];
   thinkingContent?: string;
   isThinking?: boolean;
@@ -31,9 +34,10 @@ interface MessageBubbleProps {
   onRetry?: () => void;
 }
 
-function MessageBubble({ role, content, timestamp, citations, suggestedActions, thinkingContent, isThinking, ragResults, toolCalls, isError, errorCode, errorSuggestion, errorRetryable, engine, onCitationClick, onActionClick, onRetry }: MessageBubbleProps) {
+function MessageBubble({ role, content, timestamp, citations, confidence, suggestedActions, thinkingContent, isThinking, ragResults, toolCalls, isError, errorCode, errorSuggestion, errorRetryable, engine, onCitationClick, onActionClick, onRetry }: MessageBubbleProps) {
   const isUser = role === 'user';
   const displayContent = unescapeText(content);
+  const [showCitationDetail, setShowCitationDetail] = useState(false);
 
   const getActionIcon = (iconName?: string) => {
     switch (iconName) {
@@ -41,6 +45,45 @@ function MessageBubble({ role, content, timestamp, citations, suggestedActions, 
       case 'chart': return <BarChart3 className="w-4 h-4" />;
       case 'alert': return <AlertTriangle className="w-4 h-4" />;
       default: return <ArrowRight className="w-4 h-4" />;
+    }
+  };
+
+  const getConfidenceIcon = (level?: string) => {
+    switch (level) {
+      case 'high':
+        return <ShieldCheck className="w-3 h-3" />;
+      case 'medium':
+        return <Shield className="w-3 h-3" />;
+      case 'low':
+        return <ShieldAlert className="w-3 h-3" />;
+      default:
+        return <Shield className="w-3 h-3" />;
+    }
+  };
+
+  const getConfidenceStyle = (level?: string) => {
+    switch (level) {
+      case 'high':
+        return 'bg-emerald-50 text-emerald-600 border-emerald-200 hover:bg-emerald-100';
+      case 'medium':
+        return 'bg-amber-50 text-amber-600 border-amber-200 hover:bg-amber-100';
+      case 'low':
+        return 'bg-red-50 text-red-600 border-red-200 hover:bg-red-100';
+      default:
+        return 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100';
+    }
+  };
+
+  const getConfidenceLabel = (level?: string) => {
+    switch (level) {
+      case 'high':
+        return '数据可信';
+      case 'medium':
+        return '部分推导';
+      case 'low':
+        return 'AI分析';
+      default:
+        return '可信度';
     }
   };
 
@@ -87,27 +130,43 @@ function MessageBubble({ role, content, timestamp, citations, suggestedActions, 
         ) : (
           /* AI message - Markdown rendered or error bubble */
           <div>
-            {/* 引擎来源标签 */}
-            {engine && !isError && (
-              <div className={clsx(
-                'mb-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium border',
-                engine === 'coze'
-                  ? 'bg-gradient-to-r from-violet-50 to-indigo-50 border-violet-200 text-violet-600'
-                  : 'bg-gradient-to-r from-primary-50 to-accent-50 border-primary-100 text-primary-600'
-              )}>
-                {engine === 'coze' ? (
-                  <>
-                    <Bot className="w-3 h-3" />
-                    <span>扣子智能体</span>
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-3 h-3" />
-                    <span>TRAE智能体</span>
-                  </>
-                )}
-              </div>
-            )}
+            {/* 标签行：引擎来源 + 可信度 */}
+            <div className="flex items-center gap-2 mb-2 flex-wrap">
+              {engine && !isError && (
+                <div className={clsx(
+                  'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium border',
+                  engine === 'coze'
+                    ? 'bg-gradient-to-r from-violet-50 to-indigo-50 border-violet-200 text-violet-600'
+                    : 'bg-gradient-to-r from-primary-50 to-accent-50 border-primary-100 text-primary-600'
+                )}>
+                  {engine === 'coze' ? (
+                    <>
+                      <Bot className="w-3 h-3" />
+                      <span>扣子智能体</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-3 h-3" />
+                      <span>TRAE智能体</span>
+                    </>
+                  )}
+                </div>
+              )}
+              {confidence && citations && citations.length > 0 && !isError && (
+                <button
+                  onClick={() => setShowCitationDetail(true)}
+                  className={clsx(
+                    'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium border transition-colors',
+                    getConfidenceStyle(confidence.level)
+                  )}
+                >
+                  {getConfidenceIcon(confidence.level)}
+                  <span>{getConfidenceLabel(confidence.level)}</span>
+                  <span className="opacity-70">·</span>
+                  <span className="opacity-80">{citations.length}条引用</span>
+                </button>
+              )}
+            </div>
 
             {/* 思考过程面板 */}
             {thinkingContent && (
@@ -266,6 +325,14 @@ function MessageBubble({ role, content, timestamp, citations, suggestedActions, 
             <User className="w-4 h-4 text-slate-500" />
           </div>
         </div>
+      )}
+
+      {/* Citation Detail Modal */}
+      {showCitationDetail && citations && citations.length > 0 && (
+        <CitationDetail
+          citations={citations}
+          onClose={() => setShowCitationDetail(false)}
+        />
       )}
     </div>
   );

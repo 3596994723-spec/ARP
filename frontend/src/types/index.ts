@@ -8,3 +8,4 @@ export * from './chat';
 export * from './conflict';
 export * from './riskReport';
 export * from './auth';
+export * from './parse';

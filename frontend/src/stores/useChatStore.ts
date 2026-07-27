@@ -111,12 +111,13 @@ interface ChatState {
   isThinking: boolean;
   currentRagResults: RagResultItem[];
   currentEngine: ChatEngine;
+  activeTaskId: number | null;
 
   initConversations: () => Promise<void>;
-  createConversation: () => Promise<number>;
+  createConversation: (taskId?: number) => Promise<number>;
   selectConversation: (id: number) => Promise<void>;
   deleteConversation: (id: number) => void;
-  sendMessage: (content: string) => Promise<void>;
+  sendMessage: (content: string, taskId?: number) => Promise<void>;
   retryLastMessage: () => Promise<void>;
   clearError: () => void;
   switchEngine: (engine: ChatEngine) => void;
@@ -142,6 +143,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   isThinking: false,
   currentRagResults: [],
   currentEngine: 'coze' as ChatEngine,
+  activeTaskId: null,
 
   initConversations: async () => {
     if (get().initialized) return;
@@ -188,13 +190,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
   },
 
-  createConversation: async () => {
+  createConversation: async (taskId?: number) => {
     set({ isLoading: true, error: null, currentToolCalls: [], currentThinking: '', isThinking: false, currentRagResults: [] });
     try {
-      const newConv = await chatApi.createConversation({ title: '新对话' });
+      const newConv = await chatApi.createConversation({ title: '新对话', task_id: taskId });
       set((state) => ({
         conversations: [newConv, ...state.conversations],
         activeConversationId: newConv.id,
+        activeTaskId: taskId || null,
         messages: [
           {
             id: ++messageIdCounter,
@@ -238,6 +241,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set({ activeConversationId: id, isLoading: true, error: null, currentToolCalls: [], currentThinking: '', isThinking: false, currentRagResults: [] });
     try {
       const messages = await chatApi.getMessages(id);
+      // 从对话列表中查找当前对话的 task_id
+      const conv = get().conversations.find((c) => c.id === id);
       set({
         messages:
           messages.length > 0
@@ -251,6 +256,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
                 },
               ],
         isLoading: false,
+        activeTaskId: conv?.task_id || null,
       });
     } catch (error: any) {
       console.error('加载对话消息失败:', error);
@@ -307,7 +313,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     await get().sendMessage(lastUserMessage);
   },
 
-  sendMessage: async (content: string) => {
+  sendMessage: async (content: string, taskId?: number) => {
     if (!content.trim()) return;
     
     // 双重检查：模块级变量 + Zustand state，确保同一时间只有一个发送请求
@@ -330,7 +336,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const currentRequestId = `msg_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
     activeRequestId = currentRequestId;
     isSendingMessage = true;
-    console.debug(`[ChatStore ${currentRequestId}] Starting send message, content length: ${content.length}`);
+    console.debug(`[ChatStore ${currentRequestId}] Starting send message, content length: ${content.length}, taskId: ${taskId || 'none'}`);
+
+    // 如果传入了 taskId 且与当前 activeTaskId 不同，更新 state
+    const finalTaskId = taskId ?? state.activeTaskId ?? undefined;
+    if (taskId && taskId !== state.activeTaskId) {
+      set({ activeTaskId: taskId });
+    }
 
     const userMsg: ChatMessage = {
       id: ++messageIdCounter,
@@ -460,7 +472,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             };
           });
         },
-        onComplete: (fullContent, toolCalls) => {
+        onComplete: (fullContent, toolCalls, citations, confidence) => {
           if (hasCompleted || activeRequestId !== currentRequestId) {
             console.debug(`[Store ${currentRequestId}] onComplete called but request is stale or completed, skipping`);
             return;
@@ -493,6 +505,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
                       requestId: currentRequestId,
                       engine: get().currentEngine,
                       tool_calls: toolCalls && toolCalls.length > 0 ? toolCalls : (m.tool_calls || []),
+                      citations: citations && citations.length > 0 ? citations : m.citations,
+                      confidence: confidence || m.confidence,
                       suggested_actions: generateSuggestedActions(toolCalls || m.tool_calls || []),
                     }
                   : m
@@ -551,7 +565,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           }));
           cleanup();
         },
-      }, engine);
+      }, engine, finalTaskId);
     } catch (error: any) {
       if (!hasCompleted && activeRequestId === currentRequestId) {
         hasCompleted = true;
