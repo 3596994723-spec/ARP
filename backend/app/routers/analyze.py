@@ -113,6 +113,19 @@ async def get_metrics(task_id: int, current_user: User = Depends(get_current_use
             data = DEMO_METRICS.copy()
             data["task_id"] = task_id
         else:
+            # 根据任务状态给出更具体的提示
+            task_status = task.task_status if task else "unknown"
+            task_error = task.error_message if task else None
+            if task_status == "processing":
+                message = f"分析正在进行中（当前阶段：{task.current_stage or '处理中'}），请稍候..."
+            elif task_status == "failed":
+                message = f"分析失败：{task_error or '未知错误'}，请重新上传文件并启动分析"
+            elif task_status == "pending":
+                message = "分析尚未开始，请先上传文件并启动分析"
+            elif task_status == "completed":
+                message = "分析已完成，但未生成指标数据，请联系管理员"
+            else:
+                message = "暂无指标数据，请先完成文件上传和解析"
             return success_response({
                 "task_id": task_id,
                 "total_metrics": 0,
@@ -124,7 +137,7 @@ async def get_metrics(task_id: int, current_user: User = Depends(get_current_use
                 "metric_categories": [],
                 "category_scores": {},
                 "metrics": [],
-                "message": "暂无指标数据，请先完成文件上传和解析"
+                "message": message
             })
     else:
         cat_map = {}
@@ -177,7 +190,7 @@ async def get_metrics(task_id: int, current_user: User = Depends(get_current_use
             }
             
             for m in cat_metrics:
-                if m.evaluation_level == "good":
+                if m.evaluation_level in ("excellent", "good", "normal"):
                     total_healthy += 1
                 elif m.evaluation_level == "warning":
                     total_warning += 1
@@ -306,6 +319,20 @@ async def get_audits(task_id: int, current_user: User = Depends(get_current_user
             data = DEMO_AUDITS.copy()
             data["task_id"] = task_id
         else:
+            # 根据任务状态给出更具体的提示
+            task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
+            task_status = task.task_status if task else "unknown"
+            task_error = task.error_message if task else None
+            if task_status == "processing":
+                message = f"分析正在进行中（当前阶段：{task.current_stage or '处理中'}），请稍候..."
+            elif task_status == "failed":
+                message = f"分析失败：{task_error or '未知错误'}，请重新上传文件并启动分析"
+            elif task_status == "pending":
+                message = "分析尚未开始，请先上传文件并启动分析"
+            elif task_status == "completed":
+                message = "分析已完成，但未生成审核数据，请联系管理员"
+            else:
+                message = "暂无审核数据，请先完成文件上传和解析"
             return success_response({
                 "task_id": task_id,
                 "summary": {
@@ -317,7 +344,7 @@ async def get_audits(task_id: int, current_user: User = Depends(get_current_user
                     "blocking_issues": 0,
                 },
                 "results": [],
-                "message": "暂无审核数据，请先完成文件上传和解析"
+                "message": message
             })
     else:
         data = {

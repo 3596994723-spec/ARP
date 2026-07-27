@@ -29,6 +29,10 @@ EMBEDDING_TIMEOUT = 30
 # 最大重试次数
 MAX_RETRIES = 3
 
+# bge-large-zh-v1.5 模型最大 512 tokens，中文约 1-2 tokens/字符
+# 安全上限设为 500 字符，超出部分截断并记录警告
+MAX_EMBEDDING_CHARS = 500
+
 
 class EmbeddingService:
     """
@@ -92,10 +96,22 @@ class EmbeddingService:
             # 假设向量维度为1024（bge-large-zh-v1.5）
             return [[] for _ in texts]
 
+        # 安全截断：bge-large-zh-v1.5 最大 512 tokens，超长文本截断并记录警告
+        truncated_texts = []
+        for i, text in enumerate(non_empty_texts):
+            if len(text) > MAX_EMBEDDING_CHARS:
+                truncated_texts.append(text[:MAX_EMBEDDING_CHARS])
+                logger.warning(
+                    f"[Embedding] 文本过长被截断: {len(text)} → {MAX_EMBEDDING_CHARS} 字符 "
+                    f"(索引 {non_empty_indices[i]})"
+                )
+            else:
+                truncated_texts.append(text)
+
         # 分批处理（每批不超过 MAX_BATCH_SIZE）
         all_embeddings: List[List[float]] = []
-        for i in range(0, len(non_empty_texts), MAX_BATCH_SIZE):
-            batch = non_empty_texts[i:i + MAX_BATCH_SIZE]
+        for i in range(0, len(truncated_texts), MAX_BATCH_SIZE):
+            batch = truncated_texts[i:i + MAX_BATCH_SIZE]
             batch_embeddings = await self._call_embedding_api(batch)
             all_embeddings.extend(batch_embeddings)
 

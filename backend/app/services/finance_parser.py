@@ -116,6 +116,7 @@ class ParseResult:
     parser_used: str = "excel"
     confidence: str = "high"
     parse_confidence: float = 0.0
+    extra: Dict[str, Any] = field(default_factory=dict)
 
 
 # ============================================================================
@@ -396,8 +397,43 @@ class FinanceParser:
 
             if not result.statements:
                 logger.warning(f"[Parser] 未识别到任何财务报表: {file_path}")
+                # 尝试 LangChain 加载器作为 fallback（所有文件类型）
+                logger.info(f"[Parser] 结构化解析未提取到数据，尝试 LangChain 加载器...")
+                try:
+                    from app.services.langchain_loader import get_langchain_loader
+                    lc_loader = get_langchain_loader()
+                    lc_result = lc_loader.load_file(file_path)
+                    if lc_result.success and lc_result.documents:
+                        full_text = "\n".join([d.content for d in lc_result.documents[:10]])
+                        logger.info(
+                            f"[Parser] LangChain 加载器提取了 {len(lc_result.documents)} 个文本块，"
+                            f"共 {lc_result.total_chars} 字符"
+                        )
+                        # 将文本保存到 result.extra 中，供后续使用
+                        result.extra = {
+                            "langchain_text": full_text,
+                            "total_chunks": len(lc_result.documents),
+                            "total_chars": lc_result.total_chars,
+                            "file_type": ext,
+                        }
+                        result.error_message = (
+                            f"结构化解析未提取到财务报表数据，已通过 LangChain 提取 "
+                            f"{lc_result.total_chars} 字符的文本内容。"
+                            f"您可以在智能对话中直接提问，系统将自动检索文档内容。"
+                        )
+                    else:
+                        logger.warning(f"[Parser] LangChain 加载器也失败了: {lc_result.error_message}")
+                        result.error_message = (
+                            f"结构化解析失败: {result.error_message or '未识别到财务报表'}。"
+                            f"LangChain 加载也失败: {lc_result.error_message}"
+                        )
+                except Exception as e:
+                    logger.warning(f"[Parser] LangChain 加载器异常: {e}")
+                    result.error_message = (
+                        f"结构化解析失败: {result.error_message or '未识别到财务报表'}。"
+                        f"LangChain 加载器不可用: {e}"
+                    )
                 result.success = False
-                result.error_message = "未识别到任何财务报表，请检查文件格式"
             else:
                 # 计算整体置信度数值
                 total_conf = sum(s.parse_confidence for s in result.statements)

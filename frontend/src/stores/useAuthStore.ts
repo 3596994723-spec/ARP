@@ -84,6 +84,7 @@ export const useAuthStore = create<AuthState>()(
             company: data.company,
             captcha_id: data.captcha_id,
             captcha_code: data.captcha_code,
+            agreed_terms: true,
           });
           setAuthToken(result.access_token);
           set({

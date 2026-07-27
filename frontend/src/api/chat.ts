@@ -62,7 +62,7 @@ export const sendMessage = (
   conversationId: number,
   content: string,
   callbacks: SendMessageCallbacks,
-  engine: ChatEngine = 'local',
+  engine: ChatEngine = 'coze',
   taskId?: number
 ) => {
   return new Promise<ChatMessage>((resolve, reject) => {

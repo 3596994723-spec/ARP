@@ -65,3 +65,7 @@ mcp-server/data/
 
 # Temp HTML share packages
 .trae-html-share-packages/
+
+# Test outputs and evaluation reports
+test-output/
+测评报告/

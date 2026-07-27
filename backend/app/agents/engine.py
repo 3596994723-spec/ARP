@@ -491,7 +491,22 @@ class AgentEngine:
                     break
 
         # 如果有关联的任务ID，注入到system prompt中
-        if task_id:
+        if task_id and db is not None:
+            # 查询关联文件，注入文件路径到 system prompt
+            from app.models import UploadFile as UploadFileModel
+            task_files = db.query(UploadFileModel).filter(
+                UploadFileModel.task_id == task_id,
+                UploadFileModel.is_deleted == False
+            ).all()
+            
+            file_info = ""
+            if task_files:
+                file_list = []
+                for f in task_files:
+                    file_list.append(f"- {f.original_filename} (文件路径: {f.file_path}, 解析状态: {f.parse_status})")
+                file_info = "\n\n【可用文件】\n" + "\n".join(file_list) + "\n"
+                logger.info(f"[{request_id}] 已注入 {len(task_files)} 个文件路径，task_id={task_id}")
+            
             task_context = (
                 f"\n\n【当前任务上下文】\n"
                 f"当前对话关联的任务ID：{task_id}\n"
@@ -500,6 +515,8 @@ class AgentEngine:
                 f"如果用户明确指定了其他任务ID，则以用户指定的为准。\n"
                 f"注意：调用工具时必须传入正确的 task_id 参数。"
             )
+            task_context += file_info
+            
             for i, msg in enumerate(messages):
                 if msg.get("role") == "system":
                     original_system = msg["content"]

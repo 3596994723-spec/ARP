@@ -478,6 +478,11 @@ class AnalysisService:
             db.add(mr)
 
         db.commit()
+        logger.info(
+            f"[Analysis] 指标数据已保存: task_id={task_id}, "
+            f"count={len(calc_result.metrics)}, "
+            f"categories={list(set(m.metric_category for m in calc_result.metrics))}"
+        )
 
     def _save_articulation_result(
         self, db: Session, task_id: int, articulation_result: ArticulationResult

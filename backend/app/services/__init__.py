@@ -48,6 +48,20 @@ from app.services.analysis_service import (
     get_analysis_progress,
 )
 
+from app.services.langchain_loader import (
+    LangChainDocumentLoader,
+    LoadedDocument,
+    LoadResult,
+    get_langchain_loader,
+)
+
+from app.services.rag_service import (
+    KnowledgeBase,
+    get_knowledge_base_async,
+    get_knowledge_base,
+    cleanup_knowledge_base,
+)
+
 __all__ = [
     # Parser
     "FinanceParser",
@@ -78,4 +92,14 @@ __all__ = [
     "AnalysisService",
     "start_financial_analysis",
     "get_analysis_progress",
+    # LangChain Loader
+    "LangChainDocumentLoader",
+    "LoadedDocument",
+    "LoadResult",
+    "get_langchain_loader",
+    # RAG Service
+    "KnowledgeBase",
+    "get_knowledge_base_async",
+    "get_knowledge_base",
+    "cleanup_knowledge_base",
 ]

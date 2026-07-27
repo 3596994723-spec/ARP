@@ -49,13 +49,16 @@ export const useUploadStore = create<UploadState>((set, get) => ({
     try {
       const taskList = await uploadApi.getTaskList({ page: 1, page_size: 10 });
       const items = taskList?.items || [];
+      // 优先选择 completed，其次 processing，最后 pending
       const completedTask = items.find((t: any) => t.task_status === 'completed');
-      if (completedTask) {
-        const filesResult = await uploadApi.getFiles(completedTask.task_id);
+      const processingTask = items.find((t: any) => t.task_status === 'processing');
+      const targetTask = completedTask || processingTask || items[0];
+      if (targetTask) {
+        const filesResult = await uploadApi.getFiles(targetTask.task_id);
         const files = Array.isArray(filesResult) ? filesResult : (filesResult as any)?.files || [];
         set({
-          currentTaskId: completedTask.task_id,
-          taskStatus: completedTask.task_status,
+          currentTaskId: targetTask.task_id,
+          taskStatus: targetTask.task_status,
           files,
           initialized: true,
           loading: false,

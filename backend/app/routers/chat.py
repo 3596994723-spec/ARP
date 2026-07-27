@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 logger = logging.getLogger(__name__)
 
 from app.database import get_db
-from app.models import Conversation, ChatMessage, User
+from app.models import Conversation, ChatMessage, User, UploadFile
 from app.utils.response import success_response
 from app.routers.auth import get_current_user
 from app.agents.engine import get_agent_engine
@@ -438,6 +438,56 @@ async def send_message(
                             logger.warning(f"[Chat SSE] RAG检索异常: {e}")
                     # ====================================
 
+                    # ========== 文档 RAG 检索：搜索用户上传文档中的相关内容 ==========
+                    doc_context = ""
+                    if task_id and settings.RAG_ENABLED:
+                        try:
+                            from app.services.rag_service import get_knowledge_base_async
+
+                            async def _do_doc_search():
+                                try:
+                                    kb = await get_knowledge_base_async()
+                                    if kb.is_ready:
+                                        results = await kb.search_by_task(
+                                            request.content, task_id=task_id, top_k=3
+                                        )
+                                        return kb, results
+                                    return None, []
+                                except Exception:
+                                    return None, []
+
+                            result = await asyncio.wait_for(_do_doc_search(), timeout=5.0)
+                            kb, doc_results = result
+                            if kb and doc_results:
+                                doc_context = kb.format_document_context(doc_results)
+                                logger.info(
+                                    f"[Chat SSE] 文档RAG检索完成，task_id={task_id}, "
+                                    f"命中 {len(doc_results)} 个文档块"
+                                )
+                                # 发送文档检索结果给前端
+                                yield {
+                                    "event": "rag_result",
+                                    "data": json.dumps({
+                                        "results": [
+                                            {
+                                                "title": r.get("title", f"文档片段"),
+                                                "content": r.get("content", "")[:200] + "...",
+                                                "source": "上传文档",
+                                                "similarity": r.get("similarity", 0),
+                                                "category": "document",
+                                            }
+                                            for r in doc_results
+                                        ]
+                                    }, ensure_ascii=False)
+                                }
+                            else:
+                                logger.debug(f"[Chat SSE] 文档RAG无匹配结果，task_id={task_id}")
+                        except asyncio.TimeoutError:
+                            logger.warning(f"[Chat SSE] 文档RAG检索超时（5秒），跳过")
+                        except Exception as e:
+                            logger.warning(f"[Chat SSE] 文档RAG检索异常: {e}")
+                    # ====================================
+
                     # 从数据库加载历史消息
                     history_msgs = db.query(ChatMessage).filter(
                         ChatMessage.conversation_id == conversation_id,
@@ -461,13 +511,78 @@ async def send_message(
                     # 如果有关联任务，在用户消息前注入任务上下文（用于扣子智能体）
                     coze_user_input = request.content
                     if task_id:
-                        coze_user_input = (
-                            f"【系统提示：当前对话关联的任务ID为 {task_id}。"
-                            f"当用户询问财务数据、指标计算、勾稽校验、报表质量、生成报告、风险分析等问题时，"
-                            f"默认使用此 task_id 调用相关工具。】\n\n"
-                            f"{request.content}"
-                        )
-                        logger.info(f"[Chat SSE] 扣子模式已注入任务上下文，task_id={task_id}")
+                        from app.models import Statement, MetricsResult
+                        
+                        # 检查任务是否已完成处理
+                        statements = db.query(Statement).filter(
+                            Statement.task_id == task_id
+                        ).all()
+                        
+                        if not statements:
+                            # 任务未处理，触发完整分析管道
+                            logger.info(f"[Chat SSE] 扣子模式检测到任务 {task_id} 未处理，触发分析管道...")
+                            try:
+                                from app.services.analysis_service import AnalysisService
+                                import os as _os
+                                service = AnalysisService(db=db)
+                                task_files = db.query(UploadFile).filter(
+                                    UploadFile.task_id == task_id,
+                                    UploadFile.is_deleted == False
+                                ).all()
+                                if task_files:
+                                    excel_files = [f for f in task_files if f.file_type in ("xlsx", "xls")]
+                                    target_file = excel_files[0] if excel_files else task_files[0]
+                                    if _os.path.exists(target_file.file_path):
+                                        result = await asyncio.to_thread(
+                                            service.start_analysis,
+                                            task_id=task_id,
+                                            file_path=target_file.file_path,
+                                        )
+                                        if result.get("success"):
+                                            logger.info(f"[Chat SSE] 扣子模式自动分析完成，task_id={task_id}")
+                                        else:
+                                            logger.warning(f"[Chat SSE] 扣子模式自动分析失败: {result.get('error_message')}")
+                                    else:
+                                        logger.warning(f"[Chat SSE] 文件不存在: {target_file.file_path}")
+                                else:
+                                    logger.warning(f"[Chat SSE] 任务 {task_id} 没有关联文件")
+                            except Exception as e:
+                                logger.error(f"[Chat SSE] 扣子模式自动分析异常: {e}", exc_info=True)
+                            
+                            # 确保分析结果可见
+                            db.commit()
+                            # 重新查询
+                            statements = db.query(Statement).filter(
+                                Statement.task_id == task_id
+                            ).all()
+                        
+                        # 构建简洁的上下文摘要
+                        data_context = f"\n\n【当前任务：{task_id}】\n"
+                        
+                        if statements:
+                            data_context += f"已解析 {len(statements)} 张报表：\n"
+                            for stmt in statements:
+                                data_context += f"  - {stmt.statement_name} ({stmt.statement_type}), {stmt.total_items} 个科目\n"
+                        
+                        key_metrics = db.query(MetricsResult).filter(
+                            MetricsResult.task_id == task_id,
+                            MetricsResult.is_key_metric == True
+                        ).limit(15).all()
+                        if key_metrics:
+                            data_context += "\n关键指标：\n"
+                            for m in key_metrics:
+                                data_context += f"  - {m.metric_name}: {m.display_value or m.metric_value} (评价: {m.evaluation_level})\n"
+                        
+                        data_context += "\n你可以使用 MCP 工具（如 get_financial_metrics、calculate_metrics、check_articulation）获取更详细的数据。"
+
+                        # 构建最终用户输入（文档上下文 + 任务上下文）
+                        coze_user_input_parts = []
+                        if doc_context:
+                            coze_user_input_parts.append(doc_context)
+                        coze_user_input_parts.append(f"【系统提示】{data_context}")
+                        coze_user_input_parts.append(f"【用户问题】\n{request.content}")
+                        coze_user_input = "\n\n".join(coze_user_input_parts)
+                        logger.info(f"[Chat SSE] 扣子模式已注入任务上下文，task_id={task_id}, 报表数={len(statements)}, 指标数={len(key_metrics)}")
 
                     # 调用扣子 API 流式对话
                     async for event in coze_client.chat_stream(

@@ -32,6 +32,7 @@ export interface RegisterRequest {
   company?: string;
   captcha_id: string;
   captcha_code: string;
+  agreed_terms: boolean;
 }
 
 // 认证响应（登录/注册成功返回）

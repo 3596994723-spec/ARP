@@ -1,6 +1,7 @@
 import { Plus, MessageSquare, Trash2, Search, Info, Sparkles } from 'lucide-react';
 import { useChatStore } from '@/stores/useChatStore';
 import { useUIStore } from '@/stores/useUIStore';
+import { useUploadStore } from '@/stores/useUploadStore';
 import { formatRelativeTime } from '@/utils/format';
 import clsx from 'clsx';
 import { useState } from 'react';
@@ -12,9 +13,14 @@ interface ChatSidebarProps {
 
 function ChatSidebar({ alwaysShow = false }: ChatSidebarProps) {
   const { conversations, activeConversationId, createConversation, selectConversation, deleteConversation } = useChatStore();
+  const { currentTaskId } = useUploadStore();
   const { chatSidebarCollapsed } = useUIStore();
   const [searchQuery, setSearchQuery] = useState('');
   const [aboutOpen, setAboutOpen] = useState(false);
+
+  const handleNewConversation = () => {
+    createConversation(currentTaskId ?? undefined);
+  };
 
   const filteredConversations = conversations.filter((c) =>
     c.title.toLowerCase().includes(searchQuery.toLowerCase())
@@ -32,7 +38,7 @@ function ChatSidebar({ alwaysShow = false }: ChatSidebarProps) {
       <div className={clsx('border-b border-slate-200', chatSidebarCollapsed ? 'p-3' : 'p-4')}>
         {chatSidebarCollapsed ? (
           <button
-            onClick={() => createConversation()}
+            onClick={handleNewConversation}
             className="w-10 h-10 mx-auto flex items-center justify-center bg-primary-500 text-white rounded-lg hover:bg-primary-600 transition-colors"
             title="新建对话"
           >
@@ -40,7 +46,7 @@ function ChatSidebar({ alwaysShow = false }: ChatSidebarProps) {
           </button>
         ) : (
           <button
-            onClick={() => createConversation()}
+            onClick={handleNewConversation}
             className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-white border border-slate-200 text-slate-700 rounded-lg hover:bg-slate-50 hover:border-slate-300 transition-colors font-medium text-sm"
           >
             <Plus className="w-4 h-4" />

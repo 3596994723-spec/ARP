@@ -90,6 +90,9 @@ async def real_processing(task_id: int, db: Session):
         "events": []
     }
 
+    # ========== 启动文档 RAG 索引（后台任务，与结构化分析并行） ==========
+    asyncio.create_task(_index_document_for_rag(task_id, file_path))
+
     # 记录上一个阶段，用于发送 stage_change 事件
     last_stage = {"value": None}
 
@@ -101,6 +104,7 @@ async def real_processing(task_id: int, db: Session):
             logger.warning(f"[Upload] 进度回调异常: {e}")
 
     # 在独立线程中执行 CPU 密集型分析
+    logger.info(f"[Upload] 任务 {task_id} 开始分析，文件: {file_path}")
     try:
         result = await asyncio.to_thread(
             _run_analysis_in_thread,
@@ -116,6 +120,7 @@ async def real_processing(task_id: int, db: Session):
 
     # 分析完成，处理结果
     if result.get("success"):
+        logger.info(f"[Upload] 任务 {task_id} 分析成功，阶段结果: {result.get('stage_results', {})}")
         # 从数据库读取报告 ID
         report = db.query(Report).filter(
             Report.task_id == task_id,
@@ -131,10 +136,13 @@ async def real_processing(task_id: int, db: Session):
         task.completed_at = datetime.now()
         db.commit()
 
+        logger.info(f"[Upload] 任务 {task_id} 状态已更新为 completed，report_id={report_id}")
         # 发送完成事件
         _emit_complete_event(task_id, report_id)
     else:
         error_msg = result.get("error_message", "未知错误")
+        stage_results = result.get("stage_results", {})
+        logger.error(f"[Upload] 任务 {task_id} 分析失败: {error_msg}，阶段结果: {stage_results}")
         _set_task_failed(task_id, db, error_msg)
         _emit_error_event(task_id, error_msg)
 
@@ -157,6 +165,40 @@ def _run_analysis_in_thread(
         report_type="standard",
         progress_callback=progress_callback,
     )
+
+
+# ============================================================================
+# 文档 RAG 索引（后台任务）
+# ============================================================================
+
+async def _index_document_for_rag(task_id: int, file_path: str):
+    """
+    后台任务：将上传文档加载并索引到 RAG 知识库
+
+    使用 LangChain 文档加载器加载文件，分块后通过 FAISS
+    向量索引存储，使智能对话可以检索文档内容。
+
+    此任务与结构化分析并行运行，互不阻塞。
+    """
+    try:
+        from app.services.langchain_loader import get_langchain_loader
+
+        logger.info(f"[Upload] 开始文档 RAG 索引: task_id={task_id}, file={file_path}")
+        loader = get_langchain_loader()
+        result = await loader.load_and_index(file_path, task_id)
+
+        if result.success:
+            logger.info(
+                f"[Upload] 文档 RAG 索引完成: task_id={task_id}, "
+                f"chunks={len(result.documents)}, chars={result.total_chars}"
+            )
+        else:
+            logger.warning(
+                f"[Upload] 文档 RAG 索引失败: task_id={task_id}, "
+                f"error={result.error_message}"
+            )
+    except Exception as e:
+        logger.error(f"[Upload] 文档 RAG 索引异常: task_id={task_id}, error={e}", exc_info=True)
 
 
 # ============================================================================

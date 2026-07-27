@@ -40,8 +40,8 @@ function ChatInput({ value, onChange, onSubmit, isLoading, placeholder, onUpload
     
     isSubmittingRef.current = true;
     
-    // 对话模式下，如果有已上传文件，将 taskId 传递出去
-    const taskId = mode === 'chat' && currentTaskId && hasFiles ? currentTaskId : undefined;
+    // 对话模式下，只要有关联任务就传递 taskId（无论文件是否还在列表中）
+    const taskId = mode === 'chat' && currentTaskId ? currentTaskId : undefined;
     onSubmit(taskId);
     
     setTimeout(() => {

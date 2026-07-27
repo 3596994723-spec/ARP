@@ -3,6 +3,7 @@ import type { Conversation, ChatMessage, SuggestedAction, ChatEngine } from '@/t
 import * as chatApi from '@/api/chat';
 import type { ToolCallInfo, RagResultItem } from '@/api/chat';
 import { parseError, isRetryable } from '@/utils/errors';
+import { useUploadStore } from '@/stores/useUploadStore';
 
 // 根据工具调用生成建议操作
 function generateSuggestedActions(toolCalls?: ToolCallInfo[]): SuggestedAction[] {
@@ -339,9 +340,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
     console.debug(`[ChatStore ${currentRequestId}] Starting send message, content length: ${content.length}, taskId: ${taskId || 'none'}`);
 
     // 如果传入了 taskId 且与当前 activeTaskId 不同，更新 state
-    const finalTaskId = taskId ?? state.activeTaskId ?? undefined;
+    // 如果没有传入 taskId，依次尝试：state.activeTaskId → useUploadStore.currentTaskId
+    const uploadTaskId = useUploadStore.getState().currentTaskId;
+    const finalTaskId = taskId ?? state.activeTaskId ?? uploadTaskId ?? undefined;
     if (taskId && taskId !== state.activeTaskId) {
       set({ activeTaskId: taskId });
+    } else if (!taskId && uploadTaskId && uploadTaskId !== state.activeTaskId) {
+      // 从上uploadStore同步taskId
+      set({ activeTaskId: uploadTaskId });
     }
 
     const userMsg: ChatMessage = {
