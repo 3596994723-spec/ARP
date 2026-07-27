@@ -4,7 +4,7 @@ import { useUploadStore } from '@/stores/useUploadStore';
 import clsx from 'clsx';
 import { formatFileSize } from '@/utils/format';
 
-const ACCEPTED_TYPES = ['.pdf', '.docx', '.doc', '.xlsx', '.xls', '.csv', '.jpg', '.jpeg', '.png'];
+const ACCEPTED_TYPES = ['.xlsx', '.xls', '.csv', '.pdf'];
 
 function UploadPanel() {
   const { files, addFile, removeFile, startProcessing, taskStatus } = useUploadStore();
@@ -89,6 +89,7 @@ function UploadPanel() {
         onDragLeave={handleDragOut}
         onDragOver={handleDrag}
         onDrop={handleDrop}
+        data-onboarding="upload-zone"
         className={clsx(
           'relative border-2 border-dashed rounded-xl p-10 text-center cursor-pointer transition-all duration-200',
           isDragging
@@ -113,7 +114,7 @@ function UploadPanel() {
               拖拽文件到此处，或<span className="text-primary-600">点击上传</span>
             </p>
             <p className="text-sm text-slate-400 mt-1">
-              支持 PDF、Word、Excel、图片等格式，单个文件不超过 50MB
+              支持 Excel(.xlsx/.xls)、CSV、PDF 格式，最大50MB
             </p>
           </div>
         </div>

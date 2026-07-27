@@ -73,45 +73,89 @@ function HomeView() {
       />
 
       <div className="page-container space-y-6 md:space-y-8">
-        {/* Hero 区域 */}
-        {!showProgress ? (
+        {/* 进度面板（处理中或完成时显示） */}
+        {showProgress && (
+          <section>
+            <AgentProgressPanel />
+          </section>
+        )}
+
+        {/* Hero / 上传区域（未处理或已完成时显示） */}
+        {(!showProgress || taskStatus === 'completed') && (
           <section className="grid gap-6 md:gap-8 items-center lg:grid-cols-2">
             {/* Left - 介绍 */}
             <div className="space-y-4 md:space-y-6">
               <div className="inline-flex items-center gap-2 px-3 py-1.5 bg-primary-50 text-primary-600 rounded-full text-xs md:text-sm font-medium">
                 <Sparkles className="w-4 h-4" />
-                AI 驱动的财务分析
+                {taskStatus === 'completed' ? '继续分析新报表' : 'AI 驱动的财务分析'}
               </div>
               <h1 className="text-2xl sm:text-3xl md:text-4xl font-bold text-slate-900 leading-tight">
-                上传报表，
-                <br />
-                <span className="bg-gradient-to-r from-primary-500 to-accent-500 bg-clip-text text-transparent">
-                  一键生成专业分析报告
-                </span>
+                {taskStatus === 'completed' ? (
+                  <>
+                    分析已完成，
+                    <br />
+                    <span className="bg-gradient-to-r from-primary-500 to-accent-500 bg-clip-text text-transparent">
+                      上传新报表继续分析
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    上传报表，
+                    <br />
+                    <span className="bg-gradient-to-r from-primary-500 to-accent-500 bg-clip-text text-transparent">
+                      一键生成专业分析报告
+                    </span>
+                  </>
+                )}
               </h1>
               <p className="text-sm md:text-base text-slate-600 leading-relaxed">
                 基于大模型的财务报表智能分析平台，支持 PDF/Excel/图片等多格式上传，
                 自动解析数据、计算指标、检测冲突，生成专业级财务分析报告。
               </p>
               <div className="flex flex-wrap gap-3">
-                <Button
-                  variant="primary"
-                  size="md"
-                  className="md:px-6 md:py-3 md:text-base bg-gradient-to-r from-primary-500 to-accent-500 hover:shadow-lg hover:shadow-primary-500/25"
-                  onClick={() => navigate(currentTaskId ? `/dashboard/${currentTaskId}` : '/dashboard')}
-                  rightIcon={<ArrowRight className="w-4 h-4" />}
-                >
-                  查看指标看板
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="md"
-                  className="md:px-6 md:py-3 md:text-base"
-                  onClick={() => navigate('/reports')}
-                  leftIcon={<FileText className="w-4 h-4" />}
-                >
-                  报告列表
-                </Button>
+                {taskStatus === 'completed' && currentTaskId ? (
+                  <>
+                    <Button
+                      variant="primary"
+                      size="md"
+                      className="md:px-6 md:py-3 md:text-base bg-gradient-to-r from-primary-500 to-accent-500 hover:shadow-lg hover:shadow-primary-500/25"
+                      onClick={() => navigate(`/dashboard/${currentTaskId}`)}
+                      rightIcon={<ArrowRight className="w-4 h-4" />}
+                    >
+                      查看本次分析结果
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="md"
+                      className="md:px-6 md:py-3 md:text-base"
+                      onClick={() => navigate('/reports')}
+                      leftIcon={<FileText className="w-4 h-4" />}
+                    >
+                      报告列表
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <Button
+                      variant="primary"
+                      size="md"
+                      className="md:px-6 md:py-3 md:text-base bg-gradient-to-r from-primary-500 to-accent-500 hover:shadow-lg hover:shadow-primary-500/25"
+                      onClick={() => navigate(currentTaskId ? `/dashboard/${currentTaskId}` : '/dashboard')}
+                      rightIcon={<ArrowRight className="w-4 h-4" />}
+                    >
+                      查看指标看板
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="md"
+                      className="md:px-6 md:py-3 md:text-base"
+                      onClick={() => navigate('/reports')}
+                      leftIcon={<FileText className="w-4 h-4" />}
+                    >
+                      报告列表
+                    </Button>
+                  </>
+                )}
               </div>
             </div>
 
@@ -119,14 +163,12 @@ function HomeView() {
             <Card className="p-4 md:p-6">
               <div className="flex items-center gap-2 mb-4">
                 <Upload className="w-5 h-5 text-primary-500" />
-                <h2 className="text-base md:text-lg font-semibold text-slate-900">上传财务报表</h2>
+                <h2 className="text-base md:text-lg font-semibold text-slate-900">
+                  {taskStatus === 'completed' ? '上传新的财务报表' : '上传财务报表'}
+                </h2>
               </div>
               <UploadPanel />
             </Card>
-          </section>
-        ) : (
-          <section>
-            <AgentProgressPanel />
           </section>
         )}
 

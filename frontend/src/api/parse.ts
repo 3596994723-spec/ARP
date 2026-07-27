@@ -1,5 +1,5 @@
 import { get } from './index';
-import type { TaskStatus } from '@/types';
+import type { TaskStatus, ParseDiagnosticReport } from '@/types';
 import type { FinancialStatement, FinancialItem } from '@/types';
 
 export interface ParseStatus {
@@ -21,4 +21,8 @@ export const getStatements = (taskId: number) => {
 
 export const getFinancialItems = (taskId: number) => {
   return get<FinancialItem[]>(`/parse/tasks/${taskId}/items`);
+};
+
+export const getParseDiagnostic = (taskId: number | string) => {
+  return get<ParseDiagnosticReport>(`/parse/tasks/${taskId}/diagnostic`);
 };

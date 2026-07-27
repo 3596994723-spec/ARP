@@ -5,27 +5,30 @@ import {
   FileText,
   AlertTriangle,
   MessageSquare,
-  Bot,
   ChevronLeft,
   ChevronRight,
   Sparkles,
   LogOut,
   Building2,
-  Info,
+  type LucideIcon,
 } from 'lucide-react';
 import { useUIStore } from '@/stores/useUIStore';
 import { useAuthStore } from '@/stores/useAuthStore';
 import clsx from 'clsx';
-import { useState } from 'react';
-import AboutModal from '@/components/common/AboutModal';
 
-const navItems = [
+interface NavItem {
+  path: string;
+  label: string;
+  icon: LucideIcon;
+  onboardingId?: string;
+}
+
+const navItems: NavItem[] = [
   { path: '/home', label: '首页', icon: Home },
-  { path: '/dashboard', label: '指标看板', icon: BarChart3 },
-  { path: '/reports', label: '报告列表', icon: FileText },
+  { path: '/dashboard', label: '指标看板', icon: BarChart3, onboardingId: 'nav-dashboard' },
+  { path: '/reports', label: '报告列表', icon: FileText, onboardingId: 'nav-reports' },
   { path: '/conflict', label: '冲突检测', icon: AlertTriangle },
-  { path: '/chat', label: '智能对话', icon: MessageSquare },
-  { path: '/agent-chat', label: 'TRAE智能体', icon: Bot },
+  { path: '/chat', label: '智能对话', icon: MessageSquare, onboardingId: 'nav-chat' },
 ];
 
 function Sidebar() {
@@ -33,7 +36,6 @@ function Sidebar() {
   const { user, logout } = useAuthStore();
   const location = useLocation();
   const navigate = useNavigate();
-  const [aboutOpen, setAboutOpen] = useState(false);
 
   const handleLogout = () => {
     logout();
@@ -77,6 +79,10 @@ function Sidebar() {
         {navItems.map((item) => {
           const Icon = item.icon;
           const isActive = location.pathname.startsWith(item.path);
+          const dataAttrs: Record<string, string> = {};
+          if (item.onboardingId) {
+            dataAttrs['data-onboarding'] = item.onboardingId;
+          }
           return (
             <NavLink
               key={item.path}
@@ -90,6 +96,7 @@ function Sidebar() {
                 sidebarCollapsed && 'justify-center px-2.5'
               )}
               title={sidebarCollapsed ? item.label : undefined}
+              {...dataAttrs}
             >
               {isActive && (
                 <span className="absolute left-0 top-1/2 -translate-y-1/2 w-2 h-8 bg-gradient-to-b from-primary-500 to-accent-500 rounded-r-full shadow-sm shadow-primary-500/30" />
@@ -119,31 +126,6 @@ function Sidebar() {
             )}
           </div>
           {!sidebarCollapsed && <span className="text-xs font-medium">收起侧边栏</span>}
-        </button>
-      </div>
-
-      {/* 关于入口 */}
-      <div className="border-t border-slate-200/60">
-        <button
-          onClick={() => {
-            setAboutOpen(true);
-            closeMobileSidebar();
-          }}
-          className={clsx(
-            'w-full flex items-center py-3 text-xs text-slate-400 hover:text-slate-600 hover:bg-slate-50/60 transition-all duration-200',
-            sidebarCollapsed ? 'justify-center px-2' : 'justify-start px-5 gap-3'
-          )}
-          title={sidebarCollapsed ? '关于审报通' : undefined}
-        >
-          <Info className="w-4 h-4 flex-shrink-0" />
-          {!sidebarCollapsed && (
-            <div className="flex items-center gap-2">
-              <span>关于审报通</span>
-              <span className="px-1.5 py-0.5 rounded bg-primary-50 text-primary-500 text-[10px] font-medium">
-                TRAE
-              </span>
-            </div>
-          )}
         </button>
       </div>
 
@@ -200,8 +182,6 @@ function Sidebar() {
         )}
       </div>
 
-      {/* 关于模态框 */}
-      <AboutModal open={aboutOpen} onClose={() => setAboutOpen(false)} />
     </aside>
   );
 }

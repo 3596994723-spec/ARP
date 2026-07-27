@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Dict, List, Optional, Any
 
+from app.config import settings
 from app.services.finance_calculator import CalculationResult, CalculatedMetric
 from app.services.articulation_checker import ArticulationResult, ArticulationCheckResult
 from app.services.finance_parser import ParsedStatement
@@ -102,6 +103,7 @@ class GeneratedReport:
     generation_time: str = ""
     success: bool = True
     error_message: str = ""
+    extra: Dict[str, Any] = field(default_factory=dict)
 
 
 # ============================================================================
@@ -179,8 +181,30 @@ class ReportGenerator:
         report = generator.generate(metrics_result, articulation_result, statements)
     """
 
-    def __init__(self):
+    def __init__(self, use_llm: bool = None):
         self._citation_counter = 0
+        self._use_llm = use_llm if use_llm is not None else settings.LLM_ENABLED
+        self._llm = None
+        self._llm_fallback = False  # 是否发生了LLM降级
+        self._llm_model_used = ""
+
+        # 延迟导入LLM客户端，避免循环依赖
+        if self._use_llm:
+            try:
+                from app.services.llm_client import get_llm_client
+                self._llm = get_llm_client()
+                if self._llm and not self._llm.is_available():
+                    logger.info("[Report] LLM已配置但不可用（API Key未设置或禁用），将使用模板生成")
+                    self._llm = None
+                else:
+                    self._llm_model_used = self._llm.model if self._llm else ""
+                    logger.info(f"[Report] LLM已启用，使用模型: {self._llm_model_used}")
+            except ImportError:
+                logger.warning("[Report] LLM客户端模块未找到，将使用模板生成")
+                self._llm = None
+            except Exception as e:
+                logger.warning(f"[Report] LLM初始化失败: {e}，将使用模板生成")
+                self._llm = None
 
     def generate(
         self,
@@ -260,7 +284,7 @@ class ReportGenerator:
                 chapters.append(self._generate_chapter8(metrics_by_category["debt"]))
 
             # 第9章：勾稽校验与风险提示
-            chapters.append(self._generate_chapter9(articulation_result))
+            chapters.append(self._generate_chapter9(metrics_result, articulation_result))
 
             # 第10章：结论与建议
             chapters.append(self._generate_chapter10(metrics_result, articulation_result))
@@ -291,6 +315,17 @@ class ReportGenerator:
             report.quality_score = self._calc_quality_score(
                 metrics_result, articulation_result, total_citations
             )
+
+            # 设置LLM润色标记
+            report.is_llm_polished = (
+                self._llm is not None and not self._llm_fallback
+            )
+            report.extra = {
+                "is_llm_polished": report.is_llm_polished,
+                "llm_fallback": self._llm_fallback,
+                "llm_model_used": self._llm_model_used if report.is_llm_polished else "",
+                "llm_enabled": self._use_llm,
+            }
 
         except Exception as e:
             logger.error(f"[Report] 报告生成失败: {e}", exc_info=True)
@@ -333,6 +368,74 @@ class ReportGenerator:
             "description": description,
             "source": source,
         }
+
+    # ------------------------------------------------------------------------
+    # LLM辅助方法
+    # ------------------------------------------------------------------------
+
+    def _metric_to_dict(self, metric: CalculatedMetric) -> Dict[str, Any]:
+        """将CalculatedMetric转换为字典，用于Prompt构建"""
+        return {
+            "metric_code": metric.metric_code,
+            "metric_name": metric.metric_name,
+            "metric_category": metric.metric_category,
+            "metric_value": metric.metric_value,
+            "metric_unit": metric.metric_unit,
+            "health_score": metric.health_score,
+            "health_status": metric.health_status,
+            "calculation_formula": metric.calculation_formula,
+            "source_items": metric.source_items,
+            "previous_value": metric.previous_value,
+            "yoy_change": metric.yoy_change,
+            "is_key_metric": metric.is_key_metric,
+        }
+
+    def _try_llm_generate(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        fallback_content: str,
+        section_label: str = "",
+        temperature: float = 0.3,
+        max_tokens: int = 2048,
+    ) -> str:
+        """
+        尝试使用LLM生成文本，失败则降级为fallback_content
+
+        Args:
+            system_prompt: 系统提示词
+            user_prompt: 用户提示词
+            fallback_content: 降级模板内容
+            section_label: 章节标签（用于日志）
+            temperature: LLM温度
+            max_tokens: 最大token数
+
+        Returns:
+            生成的文本内容
+        """
+        if self._llm is None:
+            return fallback_content
+
+        try:
+            from app.services.report_prompts import SYSTEM_PROMPT as DEFAULT_SYS_PROMPT
+            # 使用report_prompts中定义的专业System Prompt
+            content = self._llm.chat(
+                system_prompt=system_prompt or DEFAULT_SYS_PROMPT,
+                user_prompt=user_prompt,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+            if content and len(content.strip()) > 20:
+                logger.info(f"[Report] LLM生成成功 [{section_label}]，长度={len(content)}")
+                return content
+            else:
+                logger.warning(f"[Report] LLM返回内容过短 [{section_label}]，降级为模板")
+                self._llm_fallback = True
+                return fallback_content
+        except Exception as e:
+            logger.warning(f"[Report] LLM调用失败 [{section_label}]: {e}，降级为模板生成")
+            self._llm_fallback = True
+            return fallback_content
 
     # ------------------------------------------------------------------------
     # 各章节生成
@@ -447,6 +550,47 @@ class ReportGenerator:
                 citations=cits,
             ))
 
+        # 2.3 LLM深度分析（如果LLM可用）
+        if self._llm is not None:
+            try:
+                from app.services.report_prompts import (
+                    build_overview_prompt, SYSTEM_PROMPT
+                )
+                # 构建LLM输入数据
+                status_counts = {
+                    "excellent": sum(1 for m in metrics_result.metrics if m.health_status == "excellent"),
+                    "good": sum(1 for m in metrics_result.metrics if m.health_status == "good"),
+                    "normal": sum(1 for m in metrics_result.metrics if m.health_status == "normal"),
+                    "warning": sum(1 for m in metrics_result.metrics if m.health_status == "warning"),
+                    "poor": sum(1 for m in metrics_result.metrics if m.health_status == "poor"),
+                }
+                metrics_summary = {
+                    "composite_score": metrics_result.composite_score,
+                    "composite_grade": metrics_result.composite_grade,
+                    "total_metrics": metrics_result.total_metrics,
+                    "status_counts": status_counts,
+                }
+                user_prompt = build_overview_prompt(metrics_summary, metrics_result.category_scores)
+                llm_content = self._try_llm_generate(
+                    system_prompt=SYSTEM_PROMPT,
+                    user_prompt=user_prompt,
+                    fallback_content="",
+                    section_label="Ch2-综合概览",
+                    temperature=0.3,
+                    max_tokens=2048,
+                )
+                if llm_content:
+                    cit_llm = self._add_citation("本章节文字分析由AI大模型生成，仅供参考")
+                    sections.append(ReportSection(
+                        section_no="2.3",
+                        section_title="综合分析",
+                        content=llm_content,
+                        citations=[cit_llm],
+                    ))
+            except Exception as e:
+                logger.warning(f"[Report] 第2章LLM分析生成失败: {e}")
+                self._llm_fallback = True
+
         summary = f"综合财务健康度{score:.1f}分（{grade_text}），共分析{total}项指标。"
         return ReportChapter(
             chapter_no="2",
@@ -476,17 +620,53 @@ class ReportGenerator:
         )
         adj = _get_health_adjective(avg_status)
 
-        content = f"公司{chapter_title}{adj}，综合评分为{avg_score:.1f}分。具体分析如下："
+        # 模板降级内容
+        template_content = f"公司{chapter_title}{adj}，综合评分为{avg_score:.1f}分。具体分析如下："
+
+        # 尝试使用LLM生成章节总览分析
+        overview_content = template_content
+        if self._llm is not None:
+            try:
+                from app.services.report_prompts import SYSTEM_PROMPT
+                metrics_dicts = [self._metric_to_dict(m) for m in metrics]
+
+                # 根据章节号选择对应的build函数
+                prompt_builders = {
+                    "3": ("build_profitability_prompt", "Ch3-盈利能力"),
+                    "4": ("build_solvency_prompt", "Ch4-偿债能力"),
+                    "5": ("build_efficiency_prompt", "Ch5-营运效率"),
+                    "6": ("build_growth_prompt", "Ch6-成长能力"),
+                    "7": ("build_cashflow_prompt", "Ch7-现金流"),
+                }
+
+                if chapter_no in prompt_builders:
+                    import app.services.report_prompts as rp
+                    builder_name, label = prompt_builders[chapter_no]
+                    builder_fn = getattr(rp, builder_name)
+                    user_prompt = builder_fn(metrics_dicts)
+                    llm_text = self._try_llm_generate(
+                        system_prompt=SYSTEM_PROMPT,
+                        user_prompt=user_prompt,
+                        fallback_content=template_content,
+                        section_label=label,
+                        temperature=0.3,
+                        max_tokens=2048,
+                    )
+                    if llm_text and llm_text != template_content:
+                        overview_content = llm_text
+            except Exception as e:
+                logger.warning(f"[Report] 第{chapter_no}章LLM总览生成失败: {e}")
+                self._llm_fallback = True
 
         cit = self._add_citation(f"{chapter_title}综合评分：{len(metrics)}项指标平均得分{avg_score:.1f}分")
         sections.append(ReportSection(
             section_no=f"{chapter_no}.1",
             section_title=f"{chapter_title}总体评价",
-            content=content,
+            content=overview_content,
             citations=[cit],
         ))
 
-        # 各指标分析
+        # 各指标分析（保持模板生成，确保数据准确性）
         key_metrics = [m for m in metrics if m.is_key_metric]
         other_metrics = [m for m in metrics if not m.is_key_metric]
 
@@ -598,7 +778,11 @@ class ReportGenerator:
         """第8章：债务结构分析"""
         return self._generate_metric_chapter("8", "债务结构分析", metrics, "债务结构")
 
-    def _generate_chapter9(self, articulation_result: ArticulationResult) -> ReportChapter:
+    def _generate_chapter9(
+        self,
+        metrics_result: CalculationResult,
+        articulation_result: ArticulationResult,
+    ) -> ReportChapter:
         """第9章：勾稽校验与风险提示"""
         sections = []
 
@@ -664,6 +848,70 @@ class ReportGenerator:
             content=quality_content,
         ))
 
+        # 9.4 LLM风险深度分析（如果LLM可用）
+        if self._llm is not None:
+            try:
+                from app.services.report_prompts import build_risk_prompt, SYSTEM_PROMPT
+
+                # 收集异常指标（warning/poor的关键指标）
+                anomaly_metrics = [
+                    self._metric_to_dict(m)
+                    for m in metrics_result.metrics
+                    if m.health_status in ("warning", "poor") and m.is_key_metric
+                ]
+                # 构建勾稽校验数据
+                failed_checks = [
+                    {
+                        "check_code": c.check_code,
+                        "check_name": c.check_name,
+                        "message": c.message,
+                        "severity": c.severity,
+                        "suggestion": c.suggestion,
+                        "check_formula": c.check_formula,
+                    }
+                    for c in articulation_result.checks if c.status == "failed"
+                ]
+                warning_checks = [
+                    {
+                        "check_code": c.check_code,
+                        "check_name": c.check_name,
+                        "message": c.message,
+                        "severity": c.severity,
+                        "suggestion": c.suggestion,
+                        "check_formula": c.check_formula,
+                    }
+                    for c in articulation_result.checks if c.status == "warning"
+                ]
+                audit_data = {
+                    "total_checked": total,
+                    "passed_count": passed,
+                    "warning_count": warning,
+                    "failed_count": failed,
+                    "pass_rate": pass_rate,
+                    "failed_checks": failed_checks,
+                    "warning_checks": warning_checks,
+                }
+                user_prompt = build_risk_prompt(audit_data, anomaly_metrics)
+                llm_content = self._try_llm_generate(
+                    system_prompt=SYSTEM_PROMPT,
+                    user_prompt=user_prompt,
+                    fallback_content="",
+                    section_label="Ch9-风险分析",
+                    temperature=0.3,
+                    max_tokens=2048,
+                )
+                if llm_content:
+                    cit_llm = self._add_citation("本章节风险分析由AI大模型生成，仅供参考，不构成审计意见")
+                    sections.append(ReportSection(
+                        section_no="9.4",
+                        section_title="风险综合分析",
+                        content=llm_content,
+                        citations=[cit_llm],
+                    ))
+            except Exception as e:
+                logger.warning(f"[Report] 第9章LLM风险分析生成失败: {e}")
+                self._llm_fallback = True
+
         summary = f"勾稽校验通过率{pass_rate}%，{failed}项失败，{warning}项警告。"
         return ReportChapter(
             chapter_no="9",
@@ -680,13 +928,15 @@ class ReportGenerator:
         """第10章：结论与建议"""
         sections = []
 
-        # 10.1 综合评价
+        # 10.1 综合评价（模板基础内容）
         grade = _get_health_text(metrics_result.composite_grade)
         score = metrics_result.composite_score
 
-        content = f"综合来看，公司本期财务状况整体评级为\"{grade}\"，综合评分为{score:.1f}分。"
+        template_content = f"综合来看，公司本期财务状况整体评级为\"{grade}\"，综合评分为{score:.1f}分。"
 
         # 找最好和最差的维度
+        best_cat_name = ""
+        worst_cat_name = ""
         if metrics_result.category_scores:
             sorted_cats = sorted(
                 metrics_result.category_scores.items(),
@@ -696,18 +946,12 @@ class ReportGenerator:
             if sorted_cats:
                 best_cat, best_info = sorted_cats[0]
                 worst_cat, worst_info = sorted_cats[-1]
-                content += f"其中，{best_cat}表现最好（{best_info.get('score', 0):.1f}分），"
-                content += f"{worst_cat}相对薄弱（{worst_info.get('score', 0):.1f}分）。"
+                template_content += f"其中，{best_cat}表现最好（{best_info.get('score', 0):.1f}分），"
+                template_content += f"{worst_cat}相对薄弱（{worst_info.get('score', 0):.1f}分）。"
+                best_cat_name = best_cat
+                worst_cat_name = worst_cat
 
-        cit = self._add_citation(f"综合评价：基于{metrics_result.total_metrics}项财务指标综合分析")
-        sections.append(ReportSection(
-            section_no="10.1",
-            section_title="综合评价",
-            content=content,
-            citations=[cit],
-        ))
-
-        # 10.2 风险提示
+        # 10.2 风险提示（模板内容）
         risks = []
         for m in metrics_result.metrics:
             if m.health_status in ["warning", "poor"] and m.is_key_metric:
@@ -724,20 +968,14 @@ class ReportGenerator:
         else:
             risk_content = "未发现重大财务风险，整体财务状况稳健。"
 
-        sections.append(ReportSection(
-            section_no="10.2",
-            section_title="风险提示",
-            content=risk_content,
-        ))
-
-        # 10.3 改进建议
+        # 10.3 改进建议（模板内容）
         suggestions = []
 
         # 根据薄弱维度生成建议
         if metrics_result.category_scores:
             for cat, info in metrics_result.category_scores.items():
-                score = info.get("score", 0)
-                if score < 60:
+                s = info.get("score", 0)
+                if s < 60:
                     if cat == "偿债能力":
                         suggestions.append("优化债务结构，适当降低负债水平，增强短期偿债能力")
                     elif cat == "盈利能力":
@@ -761,10 +999,102 @@ class ReportGenerator:
         for i, sug in enumerate(suggestions, 1):
             sug_content += f"{i}. {sug}\n"
 
+        # 如果LLM可用，生成深度结论与建议，替换模板内容
+        final_evaluation = template_content
+        final_risk = risk_content
+        final_suggestion = sug_content
+
+        if self._llm is not None:
+            try:
+                from app.services.report_prompts import build_conclusion_prompt, SYSTEM_PROMPT
+
+                # 收集优势指标和风险指标
+                strengths = [
+                    self._metric_to_dict(m)
+                    for m in metrics_result.metrics
+                    if m.health_status in ("excellent", "good") and m.is_key_metric
+                ]
+                key_risks = [
+                    self._metric_to_dict(m)
+                    for m in metrics_result.metrics
+                    if m.health_status in ("warning", "poor") and m.is_key_metric
+                ]
+
+                all_metrics_data = {
+                    "composite_score": metrics_result.composite_score,
+                    "composite_grade": metrics_result.composite_grade,
+                    "category_scores": metrics_result.category_scores,
+                    "key_risks": key_risks,
+                    "strengths": strengths[:5],
+                    "articulation_pass_rate": articulation_result.pass_rate,
+                    "articulation_failed_count": articulation_result.failed_count,
+                }
+
+                user_prompt = build_conclusion_prompt(all_metrics_data)
+                llm_content = self._try_llm_generate(
+                    system_prompt=SYSTEM_PROMPT,
+                    user_prompt=user_prompt,
+                    fallback_content="",
+                    section_label="Ch10-结论建议",
+                    temperature=0.3,
+                    max_tokens=3072,
+                )
+
+                if llm_content:
+                    # LLM生成了完整的结论内容，作为10.4节附加
+                    cit_llm = self._add_citation("本章节结论与建议由AI大模型生成，仅供参考，不构成投资或审计意见")
+                    sections.append(ReportSection(
+                        section_no="10.1",
+                        section_title="综合评价",
+                        content=final_evaluation,
+                        citations=[self._add_citation(f"综合评价：基于{metrics_result.total_metrics}项财务指标综合分析")],
+                    ))
+                    sections.append(ReportSection(
+                        section_no="10.2",
+                        section_title="风险提示",
+                        content=final_risk,
+                    ))
+                    sections.append(ReportSection(
+                        section_no="10.3",
+                        section_title="改进建议",
+                        content=final_suggestion,
+                    ))
+                    sections.append(ReportSection(
+                        section_no="10.4",
+                        section_title="AI深度分析与建议",
+                        content=llm_content,
+                        citations=[cit_llm],
+                    ))
+                    summary = f"综合评级\"{grade}\"，评分{score:.1f}分。"
+                    return ReportChapter(
+                        chapter_no="10",
+                        chapter_title="结论与建议",
+                        sections=sections,
+                        summary=summary,
+                    )
+            except Exception as e:
+                logger.warning(f"[Report] 第10章LLM分析生成失败: {e}")
+                self._llm_fallback = True
+
+        # 模板路径（LLM不可用或失败时）
+        cit10 = self._add_citation(f"综合评价：基于{metrics_result.total_metrics}项财务指标综合分析")
+        sections.append(ReportSection(
+            section_no="10.1",
+            section_title="综合评价",
+            content=final_evaluation,
+            citations=[cit10],
+        ))
+
+        sections.append(ReportSection(
+            section_no="10.2",
+            section_title="风险提示",
+            content=final_risk,
+        ))
+
         sections.append(ReportSection(
             section_no="10.3",
             section_title="改进建议",
-            content=sug_content,
+            content=final_suggestion,
         ))
 
         summary = f"综合评级\"{grade}\"，评分{score:.1f}分。"
@@ -849,6 +1179,7 @@ def generate_report(
     report_type: str = "standard",
     company_name: str = "",
     report_period: str = "",
+    use_llm: bool = None,
 ) -> GeneratedReport:
     """
     便捷函数：生成财务分析报告
@@ -860,11 +1191,12 @@ def generate_report(
         report_type: 报告类型
         company_name: 公司名称
         report_period: 报告期间
+        use_llm: 是否使用LLM润色，None则使用配置默认值
 
     Returns:
         GeneratedReport 生成的报告
     """
-    generator = ReportGenerator()
+    generator = ReportGenerator(use_llm=use_llm)
     return generator.generate(
         metrics_result, articulation_result, statements,
         report_type, company_name, report_period,

@@ -24,6 +24,7 @@ class Report(TimestampMixin, Base):
     quality_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     quality_issues: Mapped[list | None] = mapped_column(JSON, nullable=True)
     report_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    report_content: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     generated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     downloaded_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     last_downloaded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

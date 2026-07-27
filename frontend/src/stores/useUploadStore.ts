@@ -1,6 +1,7 @@
 import { create } from 'zustand';
-import type { UploadedFile, TaskStatus, ProcessStage } from '@/types';
+import type { UploadedFile, TaskStatus, ProcessStage, ParseDiagnosticReport } from '@/types';
 import * as uploadApi from '@/api/upload';
+import * as parseApi from '@/api/parse';
 import { createEventSource } from '@/api/source';
 
 interface UploadState {
@@ -13,6 +14,8 @@ interface UploadState {
   showProgress: boolean;
   loading: boolean;
   error: string | null;
+  diagnostic: ParseDiagnosticReport | null;
+  diagnosticLoading: boolean;
   initialized: boolean;
   eventSourceClose: (() => void) | null;
 
@@ -20,6 +23,7 @@ interface UploadState {
   addFile: (file: File) => Promise<void>;
   removeFile: (fileId: number) => Promise<void>;
   startProcessing: () => Promise<void>;
+  fetchDiagnostic: () => Promise<void>;
   reset: () => void;
   setShowProgress: (show: boolean) => void;
 }
@@ -34,6 +38,8 @@ export const useUploadStore = create<UploadState>((set, get) => ({
   showProgress: false,
   loading: false,
   error: null,
+  diagnostic: null,
+  diagnosticLoading: false,
   initialized: false,
   eventSourceClose: null,
 
@@ -172,6 +178,8 @@ export const useUploadStore = create<UploadState>((set, get) => ({
             taskStatus: 'error',
             error: '处理过程中发生错误',
           });
+          // 尝试获取诊断报告
+          get().fetchDiagnostic();
         },
       });
 
@@ -183,6 +191,22 @@ export const useUploadStore = create<UploadState>((set, get) => ({
         error: error.message || '启动处理失败',
         showProgress: false,
       });
+    }
+  },
+
+  fetchDiagnostic: async () => {
+    const state = get();
+    const taskId = state.currentTaskId;
+    if (!taskId) return;
+
+    set({ diagnosticLoading: true });
+    try {
+      const result = await parseApi.getParseDiagnostic(taskId);
+      set({ diagnostic: result as ParseDiagnosticReport });
+    } catch (err: any) {
+      console.error('获取诊断报告失败:', err);
+    } finally {
+      set({ diagnosticLoading: false });
     }
   },
 
@@ -199,6 +223,8 @@ export const useUploadStore = create<UploadState>((set, get) => ({
       progressMessage: '',
       showProgress: false,
       error: null,
+      diagnostic: null,
+      diagnosticLoading: false,
       eventSourceClose: null,
     });
   },

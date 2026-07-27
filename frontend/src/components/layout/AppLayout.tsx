@@ -5,6 +5,7 @@ import clsx from 'clsx';
 import { X } from 'lucide-react';
 import { useUIStore } from '@/stores/useUIStore';
 import { useSystemStore } from '@/stores/useSystemStore';
+import { OnboardingProvider } from '@/components/onboarding';
 
 function AppLayout() {
   const { mobileSidebarOpen, closeMobileSidebar, sidebarCollapsed, setSidebarCollapsed } = useUIStore();
@@ -64,7 +65,9 @@ function AppLayout() {
 
       {/* 主内容区 */}
       <main className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 w-full">
-        <Outlet />
+        <OnboardingProvider>
+          <Outlet />
+        </OnboardingProvider>
       </main>
     </div>
   );
