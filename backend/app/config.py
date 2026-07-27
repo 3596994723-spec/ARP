@@ -13,6 +13,7 @@ class Settings:
     API_V1_PREFIX: str = "/api/v1"
     PROJECT_NAME: str = "审报通"
     VERSION: str = "1.0.0"
+    ENV: str = os.getenv("ENV", "development")
 
     DATABASE_URL: str = os.getenv(
         "DATABASE_URL",
@@ -26,11 +27,14 @@ class Settings:
 
     MAX_FILE_SIZE_MB: int = int(os.getenv("MAX_FILE_SIZE_MB", "50"))
     MAX_FILE_SIZE: int = MAX_FILE_SIZE_MB * 1024 * 1024
-    ALLOWED_EXTENSIONS: list = ["xlsx", "xls", "pdf"]
+    ALLOWED_EXTENSIONS: list = ["xlsx", "xls", "csv", "pdf"]
     MAX_FILES_PER_TASK: int = int(os.getenv("MAX_FILES_PER_TASK", "10"))
 
     # 是否使用真实财务分析引擎（否则使用模拟模式）
     USE_REAL_ENGINE: bool = os.getenv("USE_REAL_ENGINE", "true").lower() == "true"
+
+    # 是否启用demo数据（开发环境true，生产环境false）
+    ENABLE_DEMO_DATA: bool = os.getenv("ENABLE_DEMO_DATA", "false").lower() == "true"
 
     UPLOAD_DIR: Path = BASE_DIR / "uploads"
     OUTPUT_DIR: Path = BASE_DIR / "output"

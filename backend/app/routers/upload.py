@@ -385,7 +385,8 @@ async def upload_file(
 
     ext = file.filename.split(".")[-1].lower() if "." in file.filename else ""
     if ext not in settings.ALLOWED_EXTENSIONS:
-        raise HTTPException(status_code=400, detail=f"不支持的文件格式: {ext}")
+        allowed_str = ", ".join(settings.ALLOWED_EXTENSIONS)
+        raise HTTPException(status_code=400, detail=f"不支持的文件格式: .{ext}，仅支持: {allowed_str}")
 
     stored_filename = f"{uuid.uuid4()}.{ext}"
     file_path = settings.UPLOAD_DIR / stored_filename

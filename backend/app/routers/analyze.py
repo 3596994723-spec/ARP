@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
+from app.config import settings
 from app.database import get_db
 from app.models import UploadTask, MetricsResult, AuditResult, User
 from app.utils.response import success_response
@@ -108,8 +109,23 @@ async def get_metrics(task_id: int, current_user: User = Depends(get_current_use
     ).all()
     
     if not metrics:
-        data = DEMO_METRICS.copy()
-        data["task_id"] = task_id
+        if settings.ENABLE_DEMO_DATA:
+            data = DEMO_METRICS.copy()
+            data["task_id"] = task_id
+        else:
+            return success_response({
+                "task_id": task_id,
+                "total_metrics": 0,
+                "healthy_count": 0,
+                "warning_count": 0,
+                "poor_count": 0,
+                "composite_score": 0,
+                "composite_grade": "none",
+                "metric_categories": [],
+                "category_scores": {},
+                "metrics": [],
+                "message": "暂无指标数据，请先完成文件上传和解析"
+            })
     else:
         cat_map = {}
         for m in metrics:
@@ -226,43 +242,6 @@ async def get_metric_detail(task_id: int, metric_code: str, current_user: User =
         MetricsResult.is_deleted == False
     ).first()
     
-    for m in DEMO_METRICS["metrics"]:
-        if m["metric_code"] == metric_code:
-            detail = {
-                **m,
-                "formula": m.get("formula_desc", f"{m['metric_name']}计算公式"),
-                "description": f"{m['metric_name']}是衡量企业{m['metric_category']}的重要指标。",
-                "trend_data": [
-                    {"period": "2021", "value": m["metric_value"] * 0.75},
-                    {"period": "2022", "value": m["metric_value"] * 0.85},
-                    {"period": "2023", "value": m["metric_value"] * 0.92},
-                    {"period": "2024", "value": m["metric_value"] * 0.95},
-                    {"period": "2025", "value": m["metric_value"]},
-                ],
-                "formula_desc": m.get("formula_desc", f"{m['metric_name']} = ..."),
-                "calculation_process": {
-                    "formula": f"{m['metric_name']}计算公式",
-                    "input_values": {},
-                    "calculation_steps": []
-                },
-                "trend_comparison": {
-                    "current": m["metric_value"],
-                    "previous": m["metric_value"] * 0.95,
-                    "yoy_change": m.get("trend", 0),
-                    "industry_avg": m["metric_value"] * 0.8,
-                    "evaluation": "表现良好"
-                },
-                "source_citations": [
-                    {"citation_id": 1, "citation_no": "[1]", "description": "来源1"},
-                    {"citation_id": 2, "citation_no": "[2]", "description": "来源2"},
-                ]
-            }
-            if metric_code == "ROE":
-                detail["description"] = "净资产收益率（Return on Equity，简称ROE）是净利润与平均股东权益的百分比，是公司税后利润除以净资产得到的百分比率，该指标反映股东权益的收益水平，用以衡量公司运用自有资本的效率。"
-                detail["formula"] = "ROE = 净利润 / 平均净资产 × 100%"
-                detail["formula_desc"] = "ROE = 净利润 / 平均净资产 × 100%"
-            return success_response(detail)
-    
     if metric:
         return success_response({
             "metric_id": metric.id,
@@ -273,6 +252,44 @@ async def get_metric_detail(task_id: int, metric_code: str, current_user: User =
             "metric_unit": metric.metric_unit,
             "display_value": metric.display_value,
         })
+    
+    if settings.ENABLE_DEMO_DATA:
+        for m in DEMO_METRICS["metrics"]:
+            if m["metric_code"] == metric_code:
+                detail = {
+                    **m,
+                    "formula": m.get("formula_desc", f"{m['metric_name']}计算公式"),
+                    "description": f"{m['metric_name']}是衡量企业{m['metric_category']}的重要指标。",
+                    "trend_data": [
+                        {"period": "2021", "value": m["metric_value"] * 0.75},
+                        {"period": "2022", "value": m["metric_value"] * 0.85},
+                        {"period": "2023", "value": m["metric_value"] * 0.92},
+                        {"period": "2024", "value": m["metric_value"] * 0.95},
+                        {"period": "2025", "value": m["metric_value"]},
+                    ],
+                    "formula_desc": m.get("formula_desc", f"{m['metric_name']} = ..."),
+                    "calculation_process": {
+                        "formula": f"{m['metric_name']}计算公式",
+                        "input_values": {},
+                        "calculation_steps": []
+                    },
+                    "trend_comparison": {
+                        "current": m["metric_value"],
+                        "previous": m["metric_value"] * 0.95,
+                        "yoy_change": m.get("trend", 0),
+                        "industry_avg": m["metric_value"] * 0.8,
+                        "evaluation": "表现良好"
+                    },
+                    "source_citations": [
+                        {"citation_id": 1, "citation_no": "[1]", "description": "来源1"},
+                        {"citation_id": 2, "citation_no": "[2]", "description": "来源2"},
+                    ]
+                }
+                if metric_code == "ROE":
+                    detail["description"] = "净资产收益率（Return on Equity，简称ROE）是净利润与平均股东权益的百分比，是公司税后利润除以净资产得到的百分比率，该指标反映股东权益的收益水平，用以衡量公司运用自有资本的效率。"
+                    detail["formula"] = "ROE = 净利润 / 平均净资产 × 100%"
+                    detail["formula_desc"] = "ROE = 净利润 / 平均净资产 × 100%"
+                return success_response(detail)
     
     raise HTTPException(status_code=404, detail="指标不存在")
 
@@ -285,8 +302,23 @@ async def get_audits(task_id: int, current_user: User = Depends(get_current_user
     ).all()
     
     if not audits:
-        data = DEMO_AUDITS.copy()
-        data["task_id"] = task_id
+        if settings.ENABLE_DEMO_DATA:
+            data = DEMO_AUDITS.copy()
+            data["task_id"] = task_id
+        else:
+            return success_response({
+                "task_id": task_id,
+                "summary": {
+                    "total_rules": 0,
+                    "passed": 0,
+                    "warning": 0,
+                    "failed": 0,
+                    "skipped": 0,
+                    "blocking_issues": 0,
+                },
+                "results": [],
+                "message": "暂无审核数据，请先完成文件上传和解析"
+            })
     else:
         data = {
             "task_id": task_id,

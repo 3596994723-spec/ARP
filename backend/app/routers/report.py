@@ -1,8 +1,9 @@
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
-from app.database import get_db
-from app.models import Report, Citation, ConflictItem, MetricsResult, UploadTask, User
+from app.config import settings
+from app.database import get_db, SessionLocal
+from app.models import Report, Citation, ConflictItem, MetricsResult, UploadTask, UploadFile, User
 from app.utils.response import success_response
 from app.utils.helpers import generate_report_no
 from app.routers.auth import get_current_user
@@ -741,6 +742,28 @@ DEMO_REPORT_DETAIL_4003 = {
 }
 
 
+DEMO_REPORT_DETAIL_MAP = {
+    4001: DEMO_REPORT_DETAIL,
+    4002: DEMO_REPORT_DETAIL_4002,
+    4003: DEMO_REPORT_DETAIL_4003,
+    4004: {
+        "report_id": 4004,
+        "report_title": "ABC贸易有限公司2025年Q3财务简报",
+        "title": "ABC贸易有限公司2025年Q3财务简报",
+        "company_name": "ABC贸易有限公司",
+        "report_type_name": "简版报告",
+        "report_period": "2025年Q3",
+        "chapter_count": 0,
+        "metric_count": 0,
+        "conflict_count": 0,
+        "generated_at": "",
+        "chapters": [],
+        "citations": [],
+        "generating": True
+    }
+}
+
+
 @router.get("")
 async def list_reports(
     page: int = 1,
@@ -753,13 +776,23 @@ async def list_reports(
     reports = query.order_by(Report.created_at.desc()).offset((page-1)*page_size).limit(page_size).all()
     
     if not reports:
-        return success_response({
-            "items": DEMO_REPORT_LIST,
-            "total": len(DEMO_REPORT_LIST),
-            "page": page,
-            "page_size": page_size,
-            "total_pages": 1
-        })
+        if settings.ENABLE_DEMO_DATA:
+            return success_response({
+                "items": DEMO_REPORT_LIST,
+                "total": len(DEMO_REPORT_LIST),
+                "page": page,
+                "page_size": page_size,
+                "total_pages": 1
+            })
+        else:
+            return success_response({
+                "items": [],
+                "total": 0,
+                "page": page,
+                "page_size": page_size,
+                "total_pages": 0,
+                "message": "暂无报告数据，请先上传文件并生成报告"
+            })
     
     items = []
     type_names = {"standard": "标准报告", "detailed": "详细报告", "brief": "简版报告"}
@@ -802,28 +835,9 @@ async def get_report(report_id: int, current_user: User = Depends(get_current_us
     report = db.query(Report).filter(Report.id == report_id, Report.is_deleted == False).first()
     
     if not report:
-        if report_id == 4001:
-            return success_response(DEMO_REPORT_DETAIL)
-        elif report_id == 4002:
-            return success_response(DEMO_REPORT_DETAIL_4002)
-        elif report_id == 4003:
-            return success_response(DEMO_REPORT_DETAIL_4003)
-        elif report_id == 4004:
-            return success_response({
-                "report_id": 4004,
-                "report_title": "ABC贸易有限公司2025年Q3财务简报",
-                "title": "ABC贸易有限公司2025年Q3财务简报",
-                "company_name": "ABC贸易有限公司",
-                "report_type_name": "简版报告",
-                "report_period": "2025年Q3",
-                "chapter_count": 0,
-                "metric_count": 0,
-                "conflict_count": 0,
-                "generated_at": "",
-                "chapters": [],
-                "citations": [],
-                "generating": True
-            })
+        # DB中无此报告，检查是否为demo报告
+        if settings.ENABLE_DEMO_DATA and report_id in DEMO_REPORT_DETAIL_MAP:
+            return success_response(DEMO_REPORT_DETAIL_MAP[report_id])
         raise HTTPException(status_code=404, detail="报告不存在")
     
     citations = db.query(Citation).filter(Citation.report_id == report.id).all()
@@ -839,20 +853,6 @@ async def get_report(report_id: int, current_user: User = Depends(get_current_us
     task = report.task
     conflict_count = db.query(ConflictItem).filter(ConflictItem.task_id == report.task_id).count() if task else 0
     metric_count = db.query(MetricsResult).filter(MetricsResult.task_id == report.task_id).count() if task else 0
-    
-    if report_id == 4001 or (task and task.task_no == "SBTDEMO2025001"):
-        detail = DEMO_REPORT_DETAIL.copy()
-        detail["citations"] = citations_data if citations_data else DEMO_REPORT_DETAIL["citations"]
-        if citations_data:
-            for i in range(min(9, len(citations_data))):
-                if not detail["citations"][i].get("citation_id"):
-                    detail["citations"][i]["citation_id"] = citations_data[i]["citation_id"]
-        return success_response(detail)
-    
-    if report_id == 4002 or (task and task.task_no == "SBTDEMO2025002"):
-        detail = DEMO_REPORT_DETAIL_4002.copy()
-        detail["citations"] = citations_data
-        return success_response(detail)
     
     if report.generation_status == "generating":
         return success_response({
@@ -871,17 +871,68 @@ async def get_report(report_id: int, current_user: User = Depends(get_current_us
             "generating": True
         })
     
-    detail = DEMO_REPORT_DETAIL.copy()
-    detail["report_id"] = report.id
-    detail["report_title"] = report.report_title
-    detail["title"] = report.report_title
-    detail["company_name"] = task.company_name if task else ""
-    detail["report_period"] = task.report_period if task else ""
-    detail["citations"] = citations_data
-    detail["conflict_count"] = conflict_count
-    detail["metric_count"] = metric_count
+    type_names = {
+        "standard": "标准报告",
+        "detailed": "详细报告",
+        "brief": "简版报告",
+    }
     
-    return success_response(detail)
+    # 如果 report 有 report_content，优先使用真实数据
+    if report.report_content and report.generation_status == "completed":
+        chapters = report.report_content.get("chapters", [])
+        chapter_count = len(chapters)
+        
+        detail = {
+            "report_id": report.id,
+            "report_title": report.report_title,
+            "title": report.report_title,
+            "company_name": task.company_name if task else "",
+            "report_type_name": type_names.get(report.report_type, report.report_type),
+            "report_period": task.report_period if task else "",
+            "chapter_count": chapter_count,
+            "metric_count": metric_count,
+            "conflict_count": conflict_count,
+            "generated_at": report.generated_at.isoformat() if report.generated_at else "",
+            "chapters": chapters,
+            "citations": citations_data,
+            "report_summary": report.report_summary,
+            "total_words": report.total_words,
+            "quality_score": report.quality_score,
+            "is_llm_polished": report.is_llm_polished,
+            "llm_model_used": report.llm_model_used,
+            "metadata": report.report_content.get("metadata", {}) if report.report_content else {},
+        }
+        return success_response(detail)
+    
+    # DB有记录但没有完整内容，条件化返回demo
+    if settings.ENABLE_DEMO_DATA:
+        # 对于已有DB记录但内容为空的情况，使用DEMO_REPORT_DETAIL作为模板填充
+        detail = DEMO_REPORT_DETAIL.copy()
+        detail["report_id"] = report.id
+        detail["report_title"] = report.report_title
+        detail["title"] = report.report_title
+        detail["company_name"] = task.company_name if task else ""
+        detail["report_period"] = task.report_period if task else ""
+        detail["citations"] = citations_data
+        detail["conflict_count"] = conflict_count
+        detail["metric_count"] = metric_count
+        return success_response(detail)
+    else:
+        return success_response({
+            "report_id": report.id,
+            "report_title": report.report_title,
+            "title": report.report_title,
+            "company_name": task.company_name if task else "",
+            "report_type_name": type_names.get(report.report_type, report.report_type),
+            "report_period": task.report_period if task else "",
+            "chapter_count": 0,
+            "metric_count": metric_count,
+            "conflict_count": conflict_count,
+            "generated_at": report.generated_at.isoformat() if report.generated_at else "",
+            "chapters": [],
+            "citations": citations_data,
+            "message": "报告内容尚未生成，请先完成文件分析"
+        })
 
 @router.post("/tasks/{task_id}/generate")
 async def generate_report(task_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
@@ -889,32 +940,91 @@ async def generate_report(task_id: int, current_user: User = Depends(get_current
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
     
-    import asyncio
+    # 检查是否已有生成完成的报告
+    existing_report = db.query(Report).filter(
+        Report.task_id == task_id,
+        Report.is_deleted == False,
+        Report.generation_status == "completed"
+    ).order_by(Report.created_at.desc()).first()
     
-    async def do_generate():
-        await asyncio.sleep(3)
+    if existing_report:
+        return success_response({
+            "task_id": task_id,
+            "report_id": existing_report.id,
+            "status": "completed",
+            "message": "报告已生成"
+        })
+    
+    # 检查是否有正在生成中的报告
+    generating_report = db.query(Report).filter(
+        Report.task_id == task_id,
+        Report.is_deleted == False,
+        Report.generation_status == "generating"
+    ).first()
+    
+    if generating_report:
+        return success_response({
+            "task_id": task_id,
+            "report_id": generating_report.id,
+            "status": "generating",
+            "message": "报告正在生成中"
+        })
+    
+    # 检查任务状态，只有完成解析和分析的任务才能生成报告
+    if task.task_status != "completed":
+        return success_response({
+            "task_id": task_id,
+            "status": "error",
+            "message": "请先完成文件上传和解析"
+        })
+    
+    # 任务已完成但没有报告，尝试调用真实分析服务生成
+    try:
+        from app.services.analysis_service import AnalysisService
+        import asyncio
+        
+        # 创建一个generating状态的报告记录
         report = Report(
             task_id=task_id,
             report_no=generate_report_no(),
             report_title=f"{task.company_name or '企业'}{task.report_period or ''}财务分析报告",
             report_version=1,
             report_type="standard",
-            total_citations=45,
-            generation_status="completed",
-            is_llm_polished=True,
-            llm_model_used="doubao-pro",
-            quality_score=85,
-            report_summary=f"{task.company_name or '企业'}{task.report_period or ''}经营状况良好。",
-            generated_at=datetime.now(),
-            file_size=256000
+            generation_status="generating",
+            is_llm_polished=False,
         )
         db.add(report)
         db.commit()
-    
-    asyncio.create_task(do_generate())
-    
-    return success_response({
-        "task_id": task_id,
-        "status": "generating",
-        "message": "报告正在生成中"
-    })
+        db.refresh(report)
+        
+        def run_analysis():
+            service = AnalysisService(db=None)
+            # 获取任务关联的文件路径
+            with SessionLocal() as thread_db:
+                file_obj = thread_db.query(UploadFile).filter(
+                    UploadFile.task_id == task_id,
+                    UploadFile.is_deleted == False
+                ).first()
+                if file_obj:
+                    return service.start_analysis(
+                        task_id=task_id,
+                        file_path=file_obj.file_path,
+                        report_type="standard",
+                    )
+            return None
+        
+        asyncio.create_task(asyncio.to_thread(run_analysis))
+        
+        return success_response({
+            "task_id": task_id,
+            "report_id": report.id,
+            "status": "generating",
+            "message": "报告正在生成中"
+        })
+    except Exception as e:
+        # 如果无法调用真实服务，返回提示
+        return success_response({
+            "task_id": task_id,
+            "status": "error",
+            "message": "请先完成文件上传和解析"
+        })
