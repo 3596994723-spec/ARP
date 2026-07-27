@@ -3,6 +3,7 @@ import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { Eye, EyeOff, Mail, Lock, Sparkles, Building2, User, CheckCircle2, Shield } from 'lucide-react';
 import { useAuthStore } from '@/stores/useAuthStore';
 import Button from '@/components/common/Button';
+import CaptchaField from '@/components/auth/CaptchaField';
 
 function RegisterView() {
   const navigate = useNavigate();
@@ -20,6 +21,8 @@ function RegisterView() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [agreed, setAgreed] = useState(false);
+  const [captchaCode, setCaptchaCode] = useState('');
+  const [captchaId, setCaptchaId] = useState('');
 
   const from = (location.state as any)?.from || '/home';
 
@@ -56,6 +59,16 @@ function RegisterView() {
       return;
     }
 
+    if (!captchaCode) {
+      setError('请输入验证码');
+      return;
+    }
+
+    if (!captchaId) {
+      setError('验证码加载失败，请刷新页面重试');
+      return;
+    }
+
     if (formData.password.length < 6) {
       setError('密码长度不能少于6位');
       return;
@@ -73,7 +86,11 @@ function RegisterView() {
 
     setLoading(true);
     try {
-      const success = await register(formData);
+      const success = await register({
+        ...formData,
+        captcha_id: captchaId,
+        captcha_code: captchaCode,
+      });
       if (success) {
         navigate(from, { replace: true });
       } else {
@@ -297,6 +314,14 @@ function RegisterView() {
                   </button>
                 </div>
               </div>
+
+              {/* 验证码 */}
+              <CaptchaField
+                value={captchaCode}
+                onChange={setCaptchaCode}
+                captchaId={captchaId}
+                onCaptchaIdChange={setCaptchaId}
+              />
 
               {/* 服务条款 */}
               <div className="flex items-start gap-2 pt-1">

@@ -11,6 +11,8 @@ export interface User {
   avatar_url?: string | null;
   role: UserRole;
   is_active: boolean;
+  onboarding_completed: boolean;
+  onboarding_step?: number;
   last_login_at?: string | null;
   created_at: string;
 }
@@ -28,6 +30,8 @@ export interface RegisterRequest {
   email: string;
   password: string;
   company?: string;
+  captcha_id: string;
+  captcha_code: string;
 }
 
 // 认证响应（登录/注册成功返回）

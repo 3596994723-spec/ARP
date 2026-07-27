@@ -1,20 +1,51 @@
 from datetime import datetime, timedelta
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.responses import StreamingResponse
 from jose import JWTError, jwt
 import bcrypt
-from pydantic import BaseModel, EmailStr
+import re
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db
 from app.models import User
 from app.utils.response import success_response
+from app.services.captcha_service import get_captcha_service
 import hashlib
+import logging
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/auth", tags=["认证"])
 
 security = HTTPBearer()
+
+
+def validate_password_strength(password: str) -> tuple[bool, str]:
+    """
+    校验密码强度
+    
+    Args:
+        password: 密码
+        
+    Returns:
+        (是否通过, 错误信息)
+    """
+    if len(password) < 8:
+        return False, "密码长度不能少于8位"
+    
+    if not re.search(r'[A-Za-z]', password):
+        return False, "密码必须包含字母"
+    
+    if not re.search(r'[0-9]', password):
+        return False, "密码必须包含数字"
+    
+    if len(password) > 128:
+        return False, "密码长度不能超过128位"
+    
+    return True, ""
 
 
 def verify_password(plain_password: str, hashed_password: str) -> tuple[bool, bool]:
@@ -56,6 +87,8 @@ class LoginRequest(BaseModel):
     email: str | None = None
     username: str | None = None
     password: str
+    captcha_id: str | None = None
+    captcha_code: str | None = None
 
 
 class RegisterRequest(BaseModel):
@@ -64,6 +97,9 @@ class RegisterRequest(BaseModel):
     password: str
     nickname: str | None = None
     company: str | None = None
+    captcha_id: str
+    captcha_code: str
+    agreed_terms: bool = False
 
 
 class UpdateProfileRequest(BaseModel):
@@ -76,6 +112,17 @@ class UpdateProfileRequest(BaseModel):
 class ChangePasswordRequest(BaseModel):
     old_password: str
     new_password: str
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str
+    new_password: str
+    captcha_id: str | None = None
+    captcha_code: str | None = None
 
 
 # ========== 辅助函数 ==========
@@ -91,6 +138,8 @@ def user_to_dict(user: User) -> dict:
         "role": user.role or "user",
         "avatar_url": user.avatar_url,
         "is_active": user.is_active,
+        "onboarding_completed": user.onboarding_completed if hasattr(user, 'onboarding_completed') else False,
+        "onboarding_step": user.onboarding_step if hasattr(user, 'onboarding_step') else 0,
         "last_login_at": user.last_login_at.isoformat() if user.last_login_at else None,
         "created_at": user.created_at.isoformat() if user.created_at else "",
     }
@@ -121,10 +170,72 @@ async def get_current_user(
     return user
 
 
+# ========== 验证码接口 ==========
+
+@router.get("/captcha")
+async def get_captcha(request: Request):
+    """
+    获取图形验证码
+    
+    返回验证码图片和验证码ID，注册和登录失败时需要验证码。
+    """
+    # 获取客户端IP
+    client_ip = request.client.host if request.client else "unknown"
+    
+    try:
+        captcha_service = get_captcha_service()
+        captcha_id, image_bytes, _ = captcha_service.create_captcha(client_ip)
+        
+        # 判断是否是SVG
+        if image_bytes.startswith(b'<?xml') or image_bytes.startswith(b'<svg'):
+            media_type = "image/svg+xml"
+        else:
+            media_type = "image/png"
+        
+        # 返回图片和验证码ID（通过自定义header返回ID）
+        headers = {
+            "X-Captcha-Id": captcha_id,
+            "Access-Control-Expose-Headers": "X-Captcha-Id"
+        }
+        
+        return StreamingResponse(
+            iter([image_bytes]),
+            media_type=media_type,
+            headers=headers
+        )
+    except RuntimeError as e:
+        raise HTTPException(status_code=429, detail=str(e))
+    except Exception as e:
+        logger.error(f"[Auth] 生成验证码失败: {e}")
+        raise HTTPException(status_code=500, detail="验证码生成失败")
+
+
 # ========== 注册接口 ==========
 
 @router.post("/register")
-async def register(data: RegisterRequest, db: Session = Depends(get_db)):
+async def register(data: RegisterRequest, request: Request, db: Session = Depends(get_db)):
+    # 校验用户协议
+    if not data.agreed_terms:
+        raise HTTPException(status_code=400, detail="请阅读并同意用户协议和隐私政策")
+    
+    # 校验验证码
+    client_ip = request.client.host if request.client else "unknown"
+    captcha_service = get_captcha_service()
+    valid, msg = captcha_service.verify_captcha(data.captcha_id, data.captcha_code, client_ip)
+    if not valid:
+        raise HTTPException(status_code=400, detail=msg)
+    
+    # 校验密码强度
+    valid_pwd, pwd_msg = validate_password_strength(data.password)
+    if not valid_pwd:
+        raise HTTPException(status_code=400, detail=pwd_msg)
+    
+    # 校验用户名
+    if len(data.username) < 3 or len(data.username) > 50:
+        raise HTTPException(status_code=400, detail="用户名长度应在3-50个字符之间")
+    if not re.match(r'^[a-zA-Z0-9_]+$', data.username):
+        raise HTTPException(status_code=400, detail="用户名只能包含字母、数字和下划线")
+    
     existing = db.query(User).filter(User.username == data.username).first()
     if existing:
         raise HTTPException(status_code=400, detail="用户名已存在")
@@ -272,10 +383,119 @@ async def change_password(
     if not is_valid:
         raise HTTPException(status_code=400, detail="原密码错误")
     
-    if len(data.new_password) < 6:
-        raise HTTPException(status_code=400, detail="新密码长度至少6位")
+    # 校验新密码强度
+    valid_pwd, pwd_msg = validate_password_strength(data.new_password)
+    if not valid_pwd:
+        raise HTTPException(status_code=400, detail=pwd_msg)
     
     current_user.password_hash = get_password_hash(data.new_password)
     db.commit()
     
     return success_response(None, message="密码修改成功")
+
+
+# ========== 忘记密码 ==========
+
+@router.post("/forgot-password")
+async def forgot_password(
+    data: ForgotPasswordRequest,
+    request: Request,
+    db: Session = Depends(get_db)
+):
+    """
+    忘记密码 - 发送重置邮件
+    
+    为了安全，无论邮箱是否存在，都返回成功提示。
+    开发环境下直接返回重置token（便于测试）。
+    """
+    client_ip = request.client.host if request.client else "unknown"
+    
+    # 查找用户
+    user = db.query(User).filter(User.email == data.email).first()
+    
+    if user:
+        # 生成重置token（JWT，有效期1小时）
+        reset_token = create_access_token(
+            data={"sub": str(user.id), "type": "password_reset"},
+            expires_delta=timedelta(hours=1)
+        )
+        
+        # 开发环境：直接返回token（生产环境应该发送邮件）
+        logger.info(f"[Auth] 密码重置请求: email={data.email}, ip={client_ip}")
+        
+        if settings.ENV == "development":
+            # 开发环境直接返回token
+            return success_response({
+                "reset_token": reset_token,
+                "message": "开发环境：重置token已生成（生产环境将发送到邮箱）"
+            }, message="重置链接已发送到您的邮箱")
+    
+    # 无论是否找到用户，都返回相同提示（防止邮箱枚举）
+    return success_response(None, message="重置链接已发送到您的邮箱，请注意查收")
+
+
+# ========== 重置密码 ==========
+
+@router.post("/reset-password")
+async def reset_password(
+    data: ResetPasswordRequest,
+    request: Request,
+    db: Session = Depends(get_db)
+):
+    """
+    重置密码
+    
+    使用忘记密码返回的token来设置新密码。
+    """
+    client_ip = request.client.host if request.client else "unknown"
+    
+    # 验证token
+    try:
+        payload = jwt.decode(data.token, settings.SECRET_KEY, algorithms=["HS256"])
+        token_type = payload.get("type")
+        user_id_str = payload.get("sub")
+        
+        if token_type != "password_reset" or not user_id_str:
+            raise HTTPException(status_code=400, detail="无效的重置链接")
+        
+        user_id = int(user_id_str)
+    except (JWTError, ValueError):
+        raise HTTPException(status_code=400, detail="重置链接无效或已过期")
+    
+    # 查找用户
+    user = db.query(User).filter(User.id == user_id, User.is_active == True).first()
+    if not user:
+        raise HTTPException(status_code=400, detail="用户不存在")
+    
+    # 校验新密码强度
+    valid_pwd, pwd_msg = validate_password_strength(data.new_password)
+    if not valid_pwd:
+        raise HTTPException(status_code=400, detail=pwd_msg)
+    
+    # 更新密码
+    user.password_hash = get_password_hash(data.new_password)
+    db.commit()
+    
+    logger.info(f"[Auth] 密码重置成功: user_id={user_id}, ip={client_ip}")
+    
+    return success_response(None, message="密码重置成功，请使用新密码登录")
+
+
+# ========== 新用户引导 ==========
+
+@router.post("/onboarding/complete")
+async def complete_onboarding(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """标记新用户引导已完成"""
+    current_user.onboarding_completed = True
+    db.commit()
+    db.refresh(current_user)
+    return success_response(user_to_dict(current_user), message="引导已完成")
+
+
+@router.put("/onboarding/step")
+async def update_onboarding_step(step: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """更新当前用户的引导步骤"""
+    current_user.onboarding_step = step
+    db.commit()
+    db.refresh(current_user)
+    return success_response(user_to_dict(current_user))

@@ -23,3 +23,28 @@ export const updateProfile = (data: UpdateProfileRequest) => {
 export const changePassword = (data: ChangePasswordRequest) => {
   return put<void>('/auth/password', data);
 };
+
+// 忘记密码 - 发送重置邮件
+export const forgotPassword = (data: { email: string }) => {
+  return post<{ reset_token?: string }>('/auth/forgot-password', data);
+};
+
+// 重置密码
+export const resetPassword = (data: {
+  token: string;
+  new_password: string;
+  captcha_id: string;
+  captcha_code: string;
+}) => {
+  return post<void>('/auth/reset-password', data);
+};
+
+// 完成新手引导
+export function completeOnboarding() {
+  return post<{ user: User }>('/auth/onboarding/complete');
+}
+
+// 更新引导步骤
+export function updateOnboardingStep(step: number) {
+  return put<{ user: User }>(`/auth/onboarding/step?step=${step}`);
+}

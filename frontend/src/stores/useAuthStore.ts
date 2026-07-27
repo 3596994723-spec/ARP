@@ -18,6 +18,8 @@ interface AuthState {
   updateProfile: (data: UpdateProfileRequest) => Promise<boolean>;
   changePassword: (oldPassword: string, newPassword: string) => Promise<boolean>;
   fetchProfile: () => Promise<boolean>;
+  completeOnboarding: () => Promise<boolean>;
+  updateOnboardingStep: (step: number) => Promise<boolean>;
 }
 
 export interface RegisterData {
@@ -26,6 +28,8 @@ export interface RegisterData {
   company?: string;
   password: string;
   confirmPassword: string;
+  captcha_id: string;
+  captcha_code: string;
 }
 
 export const useAuthStore = create<AuthState>()(
@@ -78,6 +82,8 @@ export const useAuthStore = create<AuthState>()(
             email: data.email,
             password: data.password,
             company: data.company,
+            captcha_id: data.captcha_id,
+            captcha_code: data.captcha_code,
           });
           setAuthToken(result.access_token);
           set({
@@ -156,6 +162,32 @@ export const useAuthStore = create<AuthState>()(
           return true;
         } catch (error: any) {
           console.error('获取用户信息失败:', error);
+          return false;
+        }
+      },
+
+      completeOnboarding: async () => {
+        try {
+          const result = await authApi.completeOnboarding();
+          set((state) => ({
+            user: state.user ? { ...state.user, onboarding_completed: true } : result.user,
+          }));
+          return true;
+        } catch (error: any) {
+          console.error('完成引导失败:', error);
+          return false;
+        }
+      },
+
+      updateOnboardingStep: async (step: number) => {
+        try {
+          const result = await authApi.updateOnboardingStep(step);
+          set((state) => ({
+            user: state.user ? { ...state.user, onboarding_step: step } : result.user,
+          }));
+          return true;
+        } catch (error: any) {
+          console.error('更新引导步骤失败:', error);
           return false;
         }
       },

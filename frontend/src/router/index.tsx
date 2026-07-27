@@ -9,9 +9,9 @@ import ReportListView from '@/views/ReportListView';
 import ReportDetailView from '@/views/ReportDetailView';
 import ConflictView from '@/views/ConflictView';
 import ChatView from '@/views/ChatView';
-import AgentChatView from '@/views/AgentChatView';
 import LoginView from '@/views/LoginView';
 import RegisterView from '@/views/RegisterView';
+import ForgotPasswordView from '@/views/ForgotPasswordView';
 import RiskAnalysisDetailView from '@/views/RiskAnalysisDetailView';
 import ProfileView from '@/views/ProfileView';
 import RootRedirect from '@/components/auth/RootRedirect';
@@ -39,6 +39,13 @@ export const router = createBrowserRouter([
           { index: true, element: <RegisterView /> },
         ],
       },
+      {
+        path: '/forgot-password',
+        element: <AuthLayout />,
+        children: [
+          { index: true, element: <ForgotPasswordView /> },
+        ],
+      },
     ],
   },
 
@@ -58,7 +65,6 @@ export const router = createBrowserRouter([
           { path: 'conflict/:taskId', element: <ConflictView /> },
           { path: 'chat', element: <ChatView /> },
           { path: 'chat/:conversationId', element: <ChatView /> },
-          { path: 'agent-chat', element: <AgentChatView /> },
           { path: 'profile', element: <ProfileView /> },
         ],
       },
