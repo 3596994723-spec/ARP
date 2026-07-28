@@ -1175,6 +1175,22 @@ class FinanceCalculator:
     def __init__(self):
         self._metrics = METRIC_DEFINITIONS
 
+    def _get_previous_for_metric(
+        self,
+        data_provider: 'FinancialDataProvider',
+        metric_def: 'MetricDefinition',
+        source_items: list,
+    ):
+        if metric_def.category_key == "growth":
+            return None
+        statement_types = [BS, IS, CF]
+        for stmt_type in statement_types:
+            for item_name in source_items:
+                prev = data_provider.get_previous_value(stmt_type, item_name)
+                if prev is not None:
+                    return prev
+        return None
+
     def calculate(
         self,
         statements: List[ParsedStatement],
@@ -1204,6 +1220,16 @@ class FinanceCalculator:
                 try:
                     value, formula, source_items = metric_def.calc_fn(data_provider)
 
+                    # 计算上期值和同比变化
+                    previous_value = None
+                    yoy_change = None
+                    if value is not None and source_items:
+                        previous_value = self._get_previous_for_metric(
+                            data_provider, metric_def, source_items
+                        )
+                        if previous_value is not None and previous_value != 0:
+                            yoy_change = round((value - previous_value) / abs(previous_value) * 100, 2)
+
                     metric = CalculatedMetric(
                         metric_code=metric_def.code,
                         metric_name=metric_def.name,
@@ -1212,6 +1238,8 @@ class FinanceCalculator:
                         metric_unit=metric_def.unit,
                         calculation_formula=formula,
                         source_items=source_items,
+                        previous_value=previous_value,
+                        yoy_change=yoy_change,
                         is_key_metric=metric_def.is_key,
                         calculation_order=metric_def.order,
                     )

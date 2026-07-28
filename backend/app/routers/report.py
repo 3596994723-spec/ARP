@@ -771,28 +771,25 @@ async def list_reports(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    query = db.query(Report).filter(Report.is_deleted == False)
+    # 通过 JOIN UploadTask 按当前用户过滤报告
+    query = db.query(Report).join(
+        UploadTask, Report.task_id == UploadTask.id
+    ).filter(
+        Report.is_deleted == False,
+        UploadTask.user_id == current_user.id
+    )
     total = query.count()
     reports = query.order_by(Report.created_at.desc()).offset((page-1)*page_size).limit(page_size).all()
     
     if not reports:
-        if settings.ENABLE_DEMO_DATA:
-            return success_response({
-                "items": DEMO_REPORT_LIST,
-                "total": len(DEMO_REPORT_LIST),
-                "page": page,
-                "page_size": page_size,
-                "total_pages": 1
-            })
-        else:
-            return success_response({
-                "items": [],
-                "total": 0,
-                "page": page,
-                "page_size": page_size,
-                "total_pages": 0,
-                "message": "暂无报告数据，请先上传文件并生成报告"
-            })
+        return success_response({
+            "items": [],
+            "total": 0,
+            "page": page,
+            "page_size": page_size,
+            "total_pages": 0,
+            "message": "暂无报告数据，请先上传文件并生成报告"
+        })
     
     items = []
     type_names = {"standard": "标准报告", "detailed": "详细报告", "brief": "简版报告"}
@@ -801,6 +798,13 @@ async def list_reports(
     for r in reports:
         conflict_count = db.query(ConflictItem).filter(ConflictItem.task_id == r.task_id).count()
         metric_count = db.query(MetricsResult).filter(MetricsResult.task_id == r.task_id).count()
+        # 获取关联任务信息
+        task = db.query(UploadTask).filter(UploadTask.id == r.task_id).first()
+        # 获取源文件名
+        source_file = db.query(UploadFile).filter(
+            UploadFile.task_id == r.task_id,
+            UploadFile.is_deleted == False
+        ).order_by(UploadFile.created_at.asc()).first()
         
         items.append({
             "report_id": r.id,
@@ -820,6 +824,11 @@ async def list_reports(
             "generated_at": r.generated_at.isoformat() if r.generated_at else "",
             "preview_url": f"/api/v1/report/{r.id}/preview",
             "download_url": f"/api/v1/report/{r.id}/download",
+            # 新增：项目关键识别信息
+            "company_name": task.company_name if task else "",
+            "report_period": task.report_period if task else "",
+            "task_id": r.task_id,
+            "source_filename": source_file.original_filename if source_file else "",
         })
     
     return success_response({
@@ -832,12 +841,16 @@ async def list_reports(
 
 @router.get("/{report_id}")
 async def get_report(report_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    report = db.query(Report).filter(Report.id == report_id, Report.is_deleted == False).first()
+    # 通过 JOIN UploadTask 验证报告归属当前用户
+    report = db.query(Report).join(
+        UploadTask, Report.task_id == UploadTask.id
+    ).filter(
+        Report.id == report_id,
+        Report.is_deleted == False,
+        UploadTask.user_id == current_user.id
+    ).first()
     
     if not report:
-        # DB中无此报告，检查是否为demo报告
-        if settings.ENABLE_DEMO_DATA and report_id in DEMO_REPORT_DETAIL_MAP:
-            return success_response(DEMO_REPORT_DETAIL_MAP[report_id])
         raise HTTPException(status_code=404, detail="报告不存在")
     
     citations = db.query(Citation).filter(Citation.report_id == report.id).all()
@@ -904,39 +917,64 @@ async def get_report(report_id: int, current_user: User = Depends(get_current_us
         }
         return success_response(detail)
     
-    # DB有记录但没有完整内容，条件化返回demo
-    if settings.ENABLE_DEMO_DATA:
-        # 对于已有DB记录但内容为空的情况，使用DEMO_REPORT_DETAIL作为模板填充
-        detail = DEMO_REPORT_DETAIL.copy()
-        detail["report_id"] = report.id
-        detail["report_title"] = report.report_title
-        detail["title"] = report.report_title
-        detail["company_name"] = task.company_name if task else ""
-        detail["report_period"] = task.report_period if task else ""
-        detail["citations"] = citations_data
-        detail["conflict_count"] = conflict_count
-        detail["metric_count"] = metric_count
-        return success_response(detail)
-    else:
-        return success_response({
-            "report_id": report.id,
-            "report_title": report.report_title,
-            "title": report.report_title,
-            "company_name": task.company_name if task else "",
-            "report_type_name": type_names.get(report.report_type, report.report_type),
-            "report_period": task.report_period if task else "",
-            "chapter_count": 0,
-            "metric_count": metric_count,
-            "conflict_count": conflict_count,
-            "generated_at": report.generated_at.isoformat() if report.generated_at else "",
-            "chapters": [],
-            "citations": citations_data,
-            "message": "报告内容尚未生成，请先完成文件分析"
-        })
+    # DB有记录但没有完整内容，返回空内容提示
+    return success_response({
+        "report_id": report.id,
+        "report_title": report.report_title,
+        "title": report.report_title,
+        "company_name": task.company_name if task else "",
+        "report_type_name": type_names.get(report.report_type, report.report_type),
+        "report_period": task.report_period if task else "",
+        "chapter_count": 0,
+        "metric_count": metric_count,
+        "conflict_count": conflict_count,
+        "generated_at": report.generated_at.isoformat() if report.generated_at else "",
+        "chapters": [],
+        "citations": citations_data,
+        "message": "报告内容尚未生成，请先完成文件分析"
+    })
+
+@router.patch("/{report_id}")
+async def update_report_title(
+    report_id: int,
+    body: dict,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """更新报告名称"""
+    report = db.query(Report).join(
+        UploadTask, Report.task_id == UploadTask.id
+    ).filter(
+        Report.id == report_id,
+        Report.is_deleted == False,
+        UploadTask.user_id == current_user.id
+    ).first()
+    
+    if not report:
+        raise HTTPException(status_code=404, detail="报告不存在")
+    
+    new_title = body.get("report_title", "").strip()
+    if not new_title:
+        raise HTTPException(status_code=400, detail="报告名称不能为空")
+    if len(new_title) > 300:
+        raise HTTPException(status_code=400, detail="报告名称不能超过300字")
+    
+    report.report_title = new_title
+    db.commit()
+    
+    return success_response({
+        "report_id": report.id,
+        "report_title": report.report_title,
+        "message": "报告名称已更新"
+    })
+
 
 @router.post("/tasks/{task_id}/generate")
 async def generate_report(task_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
+    task = db.query(UploadTask).filter(
+        UploadTask.id == task_id,
+        UploadTask.user_id == current_user.id
+    ).first()
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
     
@@ -983,11 +1021,24 @@ async def generate_report(task_id: int, current_user: User = Depends(get_current
         from app.services.analysis_service import AnalysisService
         import asyncio
         
+        # 获取源文件名，用于生成默认报告名称
+        source_file = db.query(UploadFile).filter(
+            UploadFile.task_id == task_id,
+            UploadFile.is_deleted == False
+        ).order_by(UploadFile.created_at.asc()).first()
+        
+        # 默认报告名称：优先使用源文件名（去掉扩展名），否则使用公司名+期间
+        if source_file and source_file.original_filename:
+            base_name = source_file.original_filename.rsplit('.', 1)[0]
+            default_title = f"{base_name} - 财务分析报告"
+        else:
+            default_title = f"{task.company_name or '企业'}{task.report_period or ''}财务分析报告"
+        
         # 创建一个generating状态的报告记录
         report = Report(
             task_id=task_id,
             report_no=generate_report_no(),
-            report_title=f"{task.company_name or '企业'}{task.report_period or ''}财务分析报告",
+            report_title=default_title,
             report_version=1,
             report_type="standard",
             generation_status="generating",

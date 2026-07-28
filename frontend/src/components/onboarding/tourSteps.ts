@@ -15,17 +15,17 @@ export const tourSteps: TourStep[] = [
     position: 'bottom',
   },
   {
-    id: 'reports',
-    title: '查看分析报告',
-    description: '分析完成后，点击"查看报告"即可浏览包含盈利、偿债、营运等多维度的专业财务分析报告。',
-    targetSelector: '[data-onboarding="nav-reports"]',
-    position: 'right',
-  },
-  {
     id: 'dashboard',
     title: '指标看板',
     description: '指标看板直观展示32项财务指标的健康状态，红色异常指标一眼可见。',
     targetSelector: '[data-onboarding="nav-dashboard"]',
+    position: 'right',
+  },
+  {
+    id: 'reports',
+    title: '查看分析报告',
+    description: '分析完成后，点击"查看报告"即可浏览包含盈利、偿债、营运等多维度的专业财务分析报告。',
+    targetSelector: '[data-onboarding="nav-reports"]',
     position: 'right',
   },
   {

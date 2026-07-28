@@ -26,7 +26,10 @@ async def get_task_progress(
     如果任务已完成，直接发送 complete 事件后关闭连接。
     如果任务还未开始或正在处理中，则轮询 processing_tasks 获取新事件。
     """
-    task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
+    task = db.query(UploadTask).filter(
+        UploadTask.id == task_id,
+        UploadTask.user_id == current_user.id
+    ).first()
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
 

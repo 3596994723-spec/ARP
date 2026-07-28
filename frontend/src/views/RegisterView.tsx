@@ -1,14 +1,15 @@
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { Eye, EyeOff, Mail, Lock, Sparkles, Building2, User, CheckCircle2, Shield } from 'lucide-react';
 import { useAuthStore } from '@/stores/useAuthStore';
 import Button from '@/components/common/Button';
-import CaptchaField from '@/components/auth/CaptchaField';
+import CaptchaField, { type CaptchaFieldRef } from '@/components/auth/CaptchaField';
 
 function RegisterView() {
   const navigate = useNavigate();
   const location = useLocation();
   const { register } = useAuthStore();
+  const captchaRef = useRef<CaptchaFieldRef>(null);
   const [formData, setFormData] = useState({
     username: '',
     email: '',
@@ -36,8 +37,8 @@ function RegisterView() {
     const pwd = formData.password;
     if (!pwd) return { level: 0, label: '', color: '' };
     let score = 0;
-    if (pwd.length >= 6) score++;
-    if (pwd.length >= 10) score++;
+    if (pwd.length >= 8) score++;
+    if (pwd.length >= 12) score++;
     if (/[A-Z]/.test(pwd)) score++;
     if (/[0-9]/.test(pwd)) score++;
     if (/[^A-Za-z0-9]/.test(pwd)) score++;
@@ -69,8 +70,18 @@ function RegisterView() {
       return;
     }
 
-    if (formData.password.length < 6) {
-      setError('密码长度不能少于6位');
+    if (formData.password.length < 8) {
+      setError('密码长度不能少于8位');
+      return;
+    }
+
+    if (!/[A-Za-z]/.test(formData.password)) {
+      setError('密码必须包含字母');
+      return;
+    }
+
+    if (!/[0-9]/.test(formData.password)) {
+      setError('密码必须包含数字');
       return;
     }
 
@@ -86,18 +97,24 @@ function RegisterView() {
 
     setLoading(true);
     try {
-      const success = await register({
+      const result = await register({
         ...formData,
         captcha_id: captchaId,
         captcha_code: captchaCode,
       });
-      if (success) {
+      if (result.success) {
         navigate(from, { replace: true });
       } else {
-        setError('注册失败，请稍后重试');
+        // 显示后端返回的具体错误信息
+        setError(result.error || '注册失败，请稍后重试');
+        // 自动刷新验证码
+        setCaptchaCode('');
+        setTimeout(() => captchaRef.current?.refreshCaptcha(), 100);
       }
     } catch {
-      setError('注册失败，请稍后重试');
+      setError('网络异常，请检查网络后重试');
+      setCaptchaCode('');
+      setTimeout(() => captchaRef.current?.refreshCaptcha(), 100);
     } finally {
       setLoading(false);
     }
@@ -211,7 +228,7 @@ function RegisterView() {
                     type="text"
                     value={formData.company}
                     onChange={handleChange('company')}
-                    placeholder="请输入企业名称"
+                    placeholder="请输入企业名称（必填）"
                     className="w-full pl-10 pr-4 py-3 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-primary-300 focus:ring-4 focus:ring-primary-500/10 transition-all placeholder:text-slate-400"
                   />
                 </div>
@@ -228,10 +245,11 @@ function RegisterView() {
                     type="text"
                     value={formData.username}
                     onChange={handleChange('username')}
-                    placeholder="请输入用户名"
+                    placeholder="3-50个字符，仅字母、数字、下划线"
                     className="w-full pl-10 pr-4 py-3 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-primary-300 focus:ring-4 focus:ring-primary-500/10 transition-all placeholder:text-slate-400"
                   />
                 </div>
+                <p className="text-xs text-slate-400">3-50个字符，仅支持字母、数字、下划线</p>
               </div>
 
               {/* 邮箱 */}
@@ -245,7 +263,7 @@ function RegisterView() {
                     type="email"
                     value={formData.email}
                     onChange={handleChange('email')}
-                    placeholder="请输入邮箱地址"
+                    placeholder="请输入有效的邮箱地址（必填）"
                     className="w-full pl-10 pr-4 py-3 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-primary-300 focus:ring-4 focus:ring-primary-500/10 transition-all placeholder:text-slate-400"
                   />
                 </div>
@@ -262,7 +280,7 @@ function RegisterView() {
                     type={showPassword ? 'text' : 'password'}
                     value={formData.password}
                     onChange={handleChange('password')}
-                    placeholder="请设置密码（至少6位）"
+                    placeholder="至少8位，必须包含字母和数字"
                     className="w-full pl-10 pr-12 py-3 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-primary-300 focus:ring-4 focus:ring-primary-500/10 transition-all placeholder:text-slate-400"
                   />
                   <button
@@ -273,6 +291,7 @@ function RegisterView() {
                     {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
                   </button>
                 </div>
+                <p className="text-xs text-slate-400">至少8位，必须包含字母和数字</p>
                 {/* 密码强度 */}
                 {formData.password && (
                   <div className="flex items-center gap-2">
@@ -286,7 +305,7 @@ function RegisterView() {
                         />
                       ))}
                     </div>
-                    <span className="text-xs text-slate-500 w-8">密码强度：{strength.label}</span>
+                    <span className="text-xs text-slate-500">强度：{strength.label}</span>
                   </div>
                 )}
               </div>
@@ -317,6 +336,7 @@ function RegisterView() {
 
               {/* 验证码 */}
               <CaptchaField
+                ref={captchaRef}
                 value={captchaCode}
                 onChange={setCaptchaCode}
                 captchaId={captchaId}

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, forwardRef, useImperativeHandle } from 'react';
 import { RefreshCw } from 'lucide-react';
 
 interface CaptchaFieldProps {
@@ -9,13 +9,17 @@ interface CaptchaFieldProps {
   placeholder?: string;
 }
 
-function CaptchaField({
+export interface CaptchaFieldRef {
+  refreshCaptcha: () => void;
+}
+
+const CaptchaField = forwardRef<CaptchaFieldRef, CaptchaFieldProps>(function CaptchaField({
   value,
   onChange,
   captchaId,
   onCaptchaIdChange,
   placeholder = '请输入验证码',
-}: CaptchaFieldProps) {
+}: CaptchaFieldProps, ref) {
   const [imageUrl, setImageUrl] = useState('');
   const [loading, setLoading] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -56,6 +60,11 @@ function CaptchaField({
       setLoading(false);
     }
   }, [onCaptchaIdChange]);
+
+  // 暴露 refreshCaptcha 给父组件
+  useImperativeHandle(ref, () => ({
+    refreshCaptcha,
+  }), [refreshCaptcha]);
 
   useEffect(() => {
     refreshCaptcha();
@@ -120,6 +129,6 @@ function CaptchaField({
       </div>
     </div>
   );
-}
+});
 
 export default CaptchaField;

@@ -25,8 +25,8 @@ interface NavItem {
 
 const navItems: NavItem[] = [
   { path: '/home', label: '首页', icon: Home },
-  { path: '/dashboard', label: '指标看板', icon: BarChart3, onboardingId: 'nav-dashboard' },
   { path: '/reports', label: '报告列表', icon: FileText, onboardingId: 'nav-reports' },
+  { path: '/dashboard', label: '指标看板', icon: BarChart3, onboardingId: 'nav-dashboard' },
   { path: '/conflict', label: '冲突检测', icon: AlertTriangle },
   { path: '/chat', label: '智能对话', icon: MessageSquare, onboardingId: 'nav-chat' },
 ];

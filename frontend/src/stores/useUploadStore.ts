@@ -6,6 +6,7 @@ import { createEventSource } from '@/api/source';
 
 interface UploadState {
   currentTaskId: number | null;
+  currentReportId: number | null;
   taskStatus: TaskStatus;
   files: UploadedFile[];
   currentStage: ProcessStage | null;
@@ -30,6 +31,7 @@ interface UploadState {
 
 export const useUploadStore = create<UploadState>((set, get) => ({
   currentTaskId: null,
+  currentReportId: null,
   taskStatus: 'pending',
   files: [],
   currentStage: null,
@@ -172,6 +174,7 @@ export const useUploadStore = create<UploadState>((set, get) => ({
             stageProgress: 100,
             progressMessage: '处理完成',
             showProgress: true,
+            currentReportId: (event as any).report_id || null,
           });
         },
         onError: (error) => {
@@ -219,6 +222,7 @@ export const useUploadStore = create<UploadState>((set, get) => ({
     }
     set({
       currentTaskId: null,
+      currentReportId: null,
       files: [],
       taskStatus: 'pending',
       currentStage: null,

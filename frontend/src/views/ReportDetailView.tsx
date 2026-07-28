@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Download, Share2, BookOpen, ChevronRight, FileText, BarChart3, AlertTriangle, Sparkles, X, Menu, List } from 'lucide-react';
+import { ArrowLeft, Download, Share2, BookOpen, ChevronRight, FileText, BarChart3, AlertTriangle, Sparkles, X, Menu, List, Pencil, Check } from 'lucide-react';
 import { useReportStore } from '@/stores/useReportStore';
 import CitationDrawer from '@/components/report/CitationDrawer';
 import Badge from '@/components/common/Badge';
@@ -9,11 +9,60 @@ import Button from '@/components/common/Button';
 import { unescapeText } from '@/utils/format';
 import clsx from 'clsx';
 
+/**
+ * 清洗文本中的 Markdown 标记、乱码和占位符
+ * 作为后端清洗的补充，确保前端渲染干净
+ */
+function cleanMarkdown(text: string): string {
+  if (!text) return text;
+  let cleaned = text;
+
+  // 1. 移除 Markdown 标题标记
+  cleaned = cleaned.replace(/^#{1,6}\s+/gm, '');
+
+  // 2. 移除加粗/斜体标记
+  cleaned = cleaned.replace(/\*\*([^*]+)\*\*/g, '$1');
+  cleaned = cleaned.replace(/\*([^*]+)\*/g, '$1');
+  cleaned = cleaned.replace(/__([^_]+)__/g, '$1');
+  cleaned = cleaned.replace(/_([^_]+)_/g, '$1');
+
+  // 3. 移除列表标记
+  cleaned = cleaned.replace(/^[\s]*[-*+]\s+/gm, '');
+
+  // 4. 移除字符计数标记
+  cleaned = cleaned.replace(/[（(]~?\d{2,5}[-~]?\d{0,5}[字]?[）)]/g, '');
+  cleaned = cleaned.replace(/【~?\d{2,5}[-~]?\d{0,5}[字]?】/g, '');
+  cleaned = cleaned.replace(/~\d{2,5}字/g, '');
+  cleaned = cleaned.replace(/\d{2,5}-\d{2,5}字/g, '');
+
+  // 5. 移除占位符模式
+  cleaned = cleaned.replace(/([Nn]；?\s*){3,}/g, '');
+  cleaned = cleaned.replace(/([Nn];\s*){3,}/g, '');
+  cleaned = cleaned.replace(/^[\s]*[Nn;；\s]{5,}[\s]*$/gm, '');
+
+  // 6. 移除杂散文本
+  cleaned = cleaned.replace(/user\/\S*/g, '');
+  cleaned = cleaned.replace(/请\s*[kK][uU][kK]\S*/g, '');
+  cleaned = cleaned.replace(/\bD\b/g, '');
+
+  // 7. 移除独立数字标记（如 "(1)" 开头但不是引用标记的行）
+  cleaned = cleaned.replace(/^\(\d+\)\s*/gm, '');
+
+  // 8. 清理多余空行
+  cleaned = cleaned.replace(/\n{4,}/g, '\n\n\n');
+  cleaned = cleaned.trim();
+
+  return cleaned;
+}
+
 function ReportDetailView() {
   const { reportId } = useParams();
   const navigate = useNavigate();
-  const { currentReport, detailLoading, fetchReportDetail, activeChapter, setActiveChapter, openCitationDetail } = useReportStore();
+  const { currentReport, detailLoading, fetchReportDetail, activeChapter, setActiveChapter, openCitationDetail, updateReportTitle } = useReportStore();
   const [tocDrawerOpen, setTocDrawerOpen] = useState(false);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [editTitleValue, setEditTitleValue] = useState('');
+  const [savingTitle, setSavingTitle] = useState(false);
   const mainRef = useRef<HTMLElement>(null);
   const chapterRefs = useRef<Record<string, HTMLElement | null>>({});
   const isScrollingRef = useRef(false);
@@ -23,6 +72,27 @@ function ReportDetailView() {
       fetchReportDetail(Number(reportId));
     }
   }, [reportId, fetchReportDetail]);
+
+  const handleStartEditTitle = () => {
+    const currentTitle = currentReport?.report_title || currentReport?.title || '';
+    setEditTitleValue(currentTitle);
+    setEditingTitle(true);
+  };
+
+  const handleSaveTitle = async () => {
+    if (!reportId || !editTitleValue.trim()) return;
+    setSavingTitle(true);
+    const success = await updateReportTitle(Number(reportId), editTitleValue.trim());
+    setSavingTitle(false);
+    if (success) {
+      setEditingTitle(false);
+    }
+  };
+
+  const handleCancelEditTitle = () => {
+    setEditingTitle(false);
+    setEditTitleValue('');
+  };
 
   useEffect(() => {
     if (currentReport?.chapters?.length && !activeChapter) {
@@ -89,15 +159,16 @@ function ReportDetailView() {
 
   const renderContentWithCitations = (text: string) => {
     if (!text) return null;
-    const processedText = unescapeText(text);
-    if (!currentReport?.citations) return processedText;
+    // 先清洗文本再渲染
+    const cleanedText = cleanMarkdown(unescapeText(text));
+    if (!currentReport?.citations) return cleanedText;
     
     const citationMap: Record<string, any> = {};
     currentReport.citations.forEach((c) => {
       citationMap[String(c.citation_no)] = c;
     });
 
-    const parts = processedText.split(/(\[\d+\])/g);
+    const parts = cleanedText.split(/(\[\d+\])/g);
     return parts.map((part, index) => {
       const match = part.match(/\[(\d+)\]/);
       if (match) {
@@ -221,8 +292,51 @@ function ReportDetailView() {
                 <List className="w-5 h-5" />
               </button>
               <div className="min-w-0 flex-1">
-                <h1 className="text-lg md:text-xl font-semibold text-slate-900 truncate">
-                  {unescapeText(currentReport?.report_title || currentReport?.title || '加载中...')}
+                <h1 className="text-lg md:text-xl font-semibold text-slate-900 truncate flex items-center gap-2">
+                  {editingTitle ? (
+                    <span className="flex items-center gap-2 flex-1 min-w-0">
+                      <input
+                        type="text"
+                        value={editTitleValue}
+                        onChange={(e) => setEditTitleValue(e.target.value)}
+                        className="flex-1 min-w-0 px-3 py-1.5 text-lg font-semibold border border-primary-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white"
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleSaveTitle();
+                          if (e.key === 'Escape') handleCancelEditTitle();
+                        }}
+                        autoFocus
+                        maxLength={300}
+                      />
+                      <button
+                        onClick={handleSaveTitle}
+                        disabled={savingTitle || !editTitleValue.trim()}
+                        className="p-1.5 text-green-600 hover:bg-green-50 rounded-lg transition-colors disabled:opacity-50 flex-shrink-0"
+                        title="保存"
+                      >
+                        <Check className="w-5 h-5" />
+                      </button>
+                      <button
+                        onClick={handleCancelEditTitle}
+                        className="p-1.5 text-slate-400 hover:bg-slate-100 rounded-lg transition-colors flex-shrink-0"
+                        title="取消"
+                      >
+                        <X className="w-5 h-5" />
+                      </button>
+                    </span>
+                  ) : (
+                    <span className="flex items-center gap-2 min-w-0">
+                      <span className="truncate">
+                        {unescapeText(currentReport?.report_title || currentReport?.title || '加载中...')}
+                      </span>
+                      <button
+                        onClick={handleStartEditTitle}
+                        className="p-1 text-slate-400 hover:text-primary-500 hover:bg-slate-100 rounded transition-colors flex-shrink-0"
+                        title="编辑报告名称"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                    </span>
+                  )}
                 </h1>
                 <div className="flex items-center gap-2 mt-1 flex-wrap">
                   <span className="text-xs md:text-sm text-slate-500">

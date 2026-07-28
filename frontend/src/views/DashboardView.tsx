@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { BarChart3, Filter, RefreshCw, Download, Info } from 'lucide-react';
+import { BarChart3, Filter, RefreshCw, Download, Info, TrendingUp, TrendingDown, Activity, Shield, AlertTriangle, Zap, DollarSign, Target } from 'lucide-react';
 import Header from '@/components/layout/Header';
 import MetricCard from '@/components/metrics/MetricCard';
 import Card from '@/components/common/Card';
@@ -8,6 +8,7 @@ import Tabs from '@/components/common/Tabs';
 import Badge from '@/components/common/Badge';
 import { useMetricsStore } from '@/stores/useMetricsStore';
 import { useUploadStore } from '@/stores/useUploadStore';
+import { useReportStore } from '@/stores/useReportStore';
 import Modal from '@/components/common/Modal';
 import { useParams } from 'react-router-dom';
 
@@ -25,6 +26,7 @@ function DashboardView() {
   const { taskId } = useParams();
   const { currentTaskId, initDemoTask } = useUploadStore();
   const { data, loading, fetchMetrics, openMetricDetail, detailModalOpen, closeMetricDetail, metricDetail } = useMetricsStore();
+  const { reportList, fetchReportList } = useReportStore();
   const [activeCategory, setActiveCategory] = useState('all');
 
   useEffect(() => {
@@ -40,8 +42,18 @@ function DashboardView() {
     }
   }, [taskId, currentTaskId, fetchMetrics]);
 
+  useEffect(() => {
+    fetchReportList();
+  }, [fetchReportList]);
+
   const metrics = data?.metrics || [];
   const metricCategories = data?.metric_categories || [];
+
+  // 获取当前报告信息
+  const targetTaskId = Number(taskId) || currentTaskId;
+  const currentReport = reportList.find((r: any) => r.task_id === targetTaskId);
+  const companyName = (currentReport as any)?.company_name || '';
+  const reportPeriod = (currentReport as any)?.report_period || '';
 
   const filteredMetrics = metrics.filter(
     (m) => activeCategory === 'all' || m.metric_category_key === activeCategory
@@ -55,6 +67,17 @@ function DashboardView() {
     acc[key].push(metric);
     return acc;
   }, {} as Record<string, typeof filteredMetrics>);
+
+  // 计算综合财务健康评分
+  const healthyCount = data?.healthy_count || 0;
+  const warningCount = data?.warning_count || 0;
+  const poorCount = data?.poor_count || 0;
+  const totalMetrics = data?.total_metrics || 1;
+  const healthScore = data?.composite_score || 0;
+
+  // 识别关键风险指标
+  const criticalMetrics = metrics.filter((m: any) => m.health_status === 'poor');
+  const attentionMetrics = metrics.filter((m: any) => m.health_status === 'warning');
 
   return (
     <div className="min-h-full">
@@ -81,45 +104,111 @@ function DashboardView() {
       />
 
       <div className="page-container space-y-6">
-        {/* 概览卡片 */}
+        {/* 项目信息概览 */}
+        {(companyName || reportPeriod) && (
+          <Card className="p-5 bg-gradient-to-r from-primary-50/50 to-slate-50 border-primary-100">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-primary-100 flex items-center justify-center">
+                <Target className="w-5 h-5 text-primary-600" />
+              </div>
+              <div>
+                <h2 className="text-lg font-semibold text-slate-900">
+                  {companyName || '待分析公司'}
+                </h2>
+                <p className="text-sm text-slate-500">
+                  报告期间：{reportPeriod || '--'} · 指标类别：{metricCategories.length || 0}个
+                </p>
+              </div>
+            </div>
+          </Card>
+        )}
+
+        {/* 财务健康评估概览 */}
         {data && (
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-            <Card className="p-5">
-              <p className="text-sm text-slate-500 mb-1">总指标数</p>
-              <p className="text-2xl font-bold text-slate-900">{data.total_metrics || 0}</p>
-              <p className="text-xs text-slate-400 mt-1">覆盖 {metricCategories.length} 个类别</p>
+            <Card className="p-5 relative overflow-hidden">
+              <div className="absolute top-0 right-0 w-20 h-20 rounded-bl-full bg-primary-50/50 -mr-4 -mt-4" />
+              <div className="relative">
+                <div className="flex items-center gap-2 mb-2">
+                  <Activity className="w-4 h-4 text-primary-500" />
+                  <p className="text-sm text-slate-500">综合健康评分</p>
+                </div>
+                <p className="text-3xl font-bold text-primary-600">{healthScore}</p>
+                <p className="text-xs text-slate-400 mt-1">满分100 · 基于{totalMetrics}项指标</p>
+              </div>
             </Card>
             <Card className="p-5">
-              <p className="text-sm text-slate-500 mb-1">健康指标</p>
-              <p className="text-2xl font-bold text-emerald-600">{data.healthy_count || 0}</p>
-              <div className="mt-1 h-1.5 bg-emerald-100 rounded-full overflow-hidden">
+              <div className="flex items-center gap-2 mb-2">
+                <Shield className="w-4 h-4 text-emerald-500" />
+                <p className="text-sm text-slate-500">健康指标</p>
+              </div>
+              <p className="text-3xl font-bold text-emerald-600">{healthyCount}</p>
+              <div className="mt-2 h-2 bg-emerald-100 rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-emerald-500 rounded-full"
-                  style={{ width: `${((data.healthy_count || 0) / (data.total_metrics || 1)) * 100}%` }}
+                  className="h-full bg-emerald-500 rounded-full transition-all duration-500"
+                  style={{ width: `${(healthyCount / totalMetrics) * 100}%` }}
                 />
               </div>
             </Card>
             <Card className="p-5">
-              <p className="text-sm text-slate-500 mb-1">需关注</p>
-              <p className="text-2xl font-bold text-amber-600">{data.warning_count || 0}</p>
-              <div className="mt-1 h-1.5 bg-amber-100 rounded-full overflow-hidden">
+              <div className="flex items-center gap-2 mb-2">
+                <AlertTriangle className="w-4 h-4 text-amber-500" />
+                <p className="text-sm text-slate-500">需关注</p>
+              </div>
+              <p className="text-3xl font-bold text-amber-600">{warningCount}</p>
+              <div className="mt-2 h-2 bg-amber-100 rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-amber-500 rounded-full"
-                  style={{ width: `${((data.warning_count || 0) / (data.total_metrics || 1)) * 100}%` }}
+                  className="h-full bg-amber-500 rounded-full transition-all duration-500"
+                  style={{ width: `${(warningCount / totalMetrics) * 100}%` }}
                 />
               </div>
             </Card>
             <Card className="p-5">
-              <p className="text-sm text-slate-500 mb-1">异常指标</p>
-              <p className="text-2xl font-bold text-red-600">{data.poor_count || 0}</p>
-              <div className="mt-1 h-1.5 bg-red-100 rounded-full overflow-hidden">
+              <div className="flex items-center gap-2 mb-2">
+                <Zap className="w-4 h-4 text-red-500" />
+                <p className="text-sm text-slate-500">异常指标</p>
+              </div>
+              <p className="text-3xl font-bold text-red-600">{poorCount}</p>
+              <div className="mt-2 h-2 bg-red-100 rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-red-500 rounded-full"
-                  style={{ width: `${((data.poor_count || 0) / (data.total_metrics || 1)) * 100}%` }}
+                  className="h-full bg-red-500 rounded-full transition-all duration-500"
+                  style={{ width: `${(poorCount / totalMetrics) * 100}%` }}
                 />
               </div>
             </Card>
           </div>
+        )}
+
+        {/* 关键风险提示 */}
+        {(criticalMetrics.length > 0 || attentionMetrics.length > 0) && (
+          <Card className="p-4 border-l-4 border-amber-400 bg-amber-50/50">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
+              <div>
+                <h3 className="font-semibold text-amber-800 mb-1">重点关注提醒</h3>
+                <p className="text-sm text-amber-700">
+                  {criticalMetrics.length > 0 && (
+                    <span>{criticalMetrics.length}项指标处于异常状态，建议立即关注。</span>
+                  )}
+                  {attentionMetrics.length > 0 && (
+                    <span>{attentionMetrics.length}项指标处于预警状态，建议持续跟踪。</span>
+                  )}
+                </p>
+                {criticalMetrics.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {criticalMetrics.slice(0, 5).map((m: any) => (
+                      <Badge key={m.metric_name} variant="danger" size="sm">
+                        {m.metric_name || m.metric_key}
+                      </Badge>
+                    ))}
+                    {criticalMetrics.length > 5 && (
+                      <Badge variant="danger" size="sm">+{criticalMetrics.length - 5}项</Badge>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </Card>
         )}
 
         {/* 加载状态 */}

@@ -46,7 +46,7 @@ const stats = [
 
 function HomeView() {
   const navigate = useNavigate();
-  const { showProgress, taskStatus, currentTaskId, initDemoTask } = useUploadStore();
+  const { showProgress, taskStatus, currentTaskId, currentReportId, initDemoTask } = useUploadStore();
   const { fetchReportList } = useReportStore();
   const { isAuthenticated } = useAuthStore();
 
@@ -119,7 +119,13 @@ function HomeView() {
                       variant="primary"
                       size="md"
                       className="md:px-6 md:py-3 md:text-base bg-gradient-to-r from-primary-500 to-accent-500 hover:shadow-lg hover:shadow-primary-500/25"
-                      onClick={() => navigate(`/dashboard/${currentTaskId}`)}
+                      onClick={() => {
+                        if (currentReportId) {
+                          navigate(`/reports/${currentReportId}`);
+                        } else {
+                          navigate(`/dashboard/${currentTaskId}`);
+                        }
+                      }}
                       rightIcon={<ArrowRight className="w-4 h-4" />}
                     >
                       查看本次分析结果

@@ -225,12 +225,14 @@ async def http_exception_handler(request: Request, exc: HTTPException):
     # 日志中记录原始 detail 以便排查
     logger.info(f"[{request_id}] HTTPException [{status_code}] detail={detail} -> biz_code={biz_code}")
 
+    # 将原始 detail 放入 data 中，前端可据此显示具体错误信息
+    detail_str = str(detail) if detail else ""
     return JSONResponse(
         status_code=status_code,
         content=error_response(
             code=biz_code,
             message=friendly_msg,
-            data={"request_id": request_id}
+            data={"request_id": request_id, "detail": detail_str}
         )
     )
 

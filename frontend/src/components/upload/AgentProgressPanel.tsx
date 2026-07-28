@@ -16,7 +16,7 @@ const stageConfig = [
 
 function AgentProgressPanel() {
   const navigate = useNavigate();
-  const { currentStage, stageProgress, showProgress, taskStatus, progressMessage, currentTaskId, reset, diagnostic, diagnosticLoading, error, fetchDiagnostic } = useUploadStore();
+  const { currentStage, stageProgress, showProgress, taskStatus, progressMessage, currentTaskId, currentReportId, reset, diagnostic, diagnosticLoading, error, fetchDiagnostic } = useUploadStore();
   const [displayedLogs, setDisplayedLogs] = useState<string[]>([]);
 
   useEffect(() => {
@@ -174,7 +174,13 @@ function AgentProgressPanel() {
             <div className="flex flex-col sm:flex-row gap-3 justify-center mb-5">
               <Button
                 variant="primary"
-                onClick={() => navigate('/reports')}
+                onClick={() => {
+                  if (currentReportId) {
+                    navigate(`/reports/${currentReportId}`);
+                  } else {
+                    navigate('/reports');
+                  }
+                }}
                 leftIcon={<FileText className="w-4 h-4" />}
                 rightIcon={<ArrowRight className="w-4 h-4" />}
                 className="w-full sm:w-auto"

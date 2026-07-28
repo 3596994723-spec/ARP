@@ -24,6 +24,7 @@ interface ReportState {
 
   fetchReportList: (params?: { page?: number; keyword?: string; status?: string }) => Promise<void>;
   fetchReportDetail: (reportId: number) => Promise<void>;
+  updateReportTitle: (reportId: number, title: string) => Promise<boolean>;
   setActiveChapter: (chapterNo: string) => void;
   openCitationDetail: (citationId: number) => Promise<void>;
   closeCitationDrawer: () => void;
@@ -128,14 +129,39 @@ export const useReportStore = create<ReportState>((set, get) => ({
         sections: chapter.sections || chapter.sub_sections || [],
       }));
       
-      // 规范化 sections 数据
+      // 规范化 sections 数据：处理 content 字符串和 paragraphs 数组两种格式
       chapters = chapters.map((chapter: any) => ({
         ...chapter,
-        sections: (chapter.sections || []).map((section: any, sIdx: number) => ({
-          ...section,
-          section_title: section.section_title || section.title || '',
-          paragraphs: section.paragraphs || section.content || [],
-        })),
+        sections: (chapter.sections || []).map((section: any, sIdx: number) => {
+          let paragraphs: any[] = [];
+
+          // 优先使用 paragraphs 数组
+          if (Array.isArray(section.paragraphs)) {
+            paragraphs = section.paragraphs;
+          }
+          // 兼容 content 字符串格式
+          else if (typeof section.content === 'string' && section.content.trim()) {
+            paragraphs = section.content.split('\n')
+              .filter((line: string) => line.trim())
+              .map((line: string) => ({ content: line.trim() }));
+          }
+          // 兼容 content 数组格式
+          else if (Array.isArray(section.content)) {
+            paragraphs = section.content.map((item: any) =>
+              typeof item === 'string' ? { content: item } : item
+            );
+          }
+          // 如果 section 本身是一个字符串，也尝试处理
+          else if (typeof section === 'string' && section.trim()) {
+            paragraphs = [{ content: section.trim() }];
+          }
+
+          return {
+            ...section,
+            section_title: section.section_title || section.title || '',
+            paragraphs,
+          };
+        }),
       }));
       
       const normalizedReport = {
@@ -155,6 +181,32 @@ export const useReportStore = create<ReportState>((set, get) => ({
         detailError: error.message || '获取报告详情失败',
         detailLoading: false,
       });
+    }
+  },
+
+  updateReportTitle: async (reportId: number, title: string) => {
+    try {
+      await reportApi.updateReportTitle(reportId, title);
+      // 更新列表中的报告标题
+      const { reportList } = get();
+      set({
+        reportList: reportList.map((r) =>
+          (r.report_id ?? (r as any).id) === reportId
+            ? { ...r, report_title: title }
+            : r
+        ),
+      });
+      // 更新当前打开的详情报告标题
+      const { currentReport } = get();
+      if (currentReport && currentReport.report_id === reportId) {
+        set({
+          currentReport: { ...currentReport, report_title: title },
+        });
+      }
+      return true;
+    } catch (error: any) {
+      console.error('更新报告名称失败:', error);
+      return false;
     }
   },
 

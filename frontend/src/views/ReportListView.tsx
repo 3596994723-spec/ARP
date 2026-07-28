@@ -192,6 +192,7 @@ function ReportListView() {
             variant="primary"
             size="md"
             leftIcon={<Plus className="w-4 h-4" />}
+            onClick={() => navigate('/')}
           >
             新建报告
           </Button>
@@ -357,7 +358,9 @@ function ReportListView() {
                         </span>
                       </div>
                       <p className="text-xs md:text-sm text-slate-500 truncate mt-0.5">
-                        {report.summary}
+                        {(report as any).company_name ? `${(report as any).company_name} · ` : ''}
+                        {(report as any).report_period ? `${(report as any).report_period} · ` : ''}
+                        {(report as any).source_filename || report.summary || ''}
                       </p>
                     </div>
                     <div className="hidden md:flex items-center gap-6 flex-shrink-0">

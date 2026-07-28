@@ -130,7 +130,9 @@ request.interceptors.response.use(
     if (error.response?.data?.code) {
       const errorInfo = parseError(error.response.data);
       error.bizCode = errorInfo.code;
-      error.friendlyMessage = errorInfo.message;
+      // 优先使用后端返回的具体错误描述（如"密码长度不能少于8位"）
+      const serverDetail = error.response.data?.data?.detail;
+      error.friendlyMessage = serverDetail || errorInfo.message;
       error.suggestion = errorInfo.suggestion;
       error.isRetryable = errorInfo.category === 'retryable';
       error.requestId = error.response.data.request_id;
@@ -162,6 +164,10 @@ export const post = <T = any>(url: string, data?: any, config?: AxiosRequestConf
 
 export const put = <T = any>(url: string, data?: any, config?: AxiosRequestConfig): Promise<T> => {
   return request.put(url, data, config);
+};
+
+export const patch = <T = any>(url: string, data?: any, config?: AxiosRequestConfig): Promise<T> => {
+  return request.patch(url, data, config);
 };
 
 export const del = <T = any>(url: string, config?: AxiosRequestConfig): Promise<T> => {

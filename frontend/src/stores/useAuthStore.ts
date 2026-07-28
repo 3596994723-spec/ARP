@@ -12,7 +12,7 @@ interface AuthState {
   error: string | null;
 
   login: (params: { email?: string; username?: string; password: string }) => Promise<boolean>;
-  register: (data: RegisterData) => Promise<boolean>;
+  register: (data: RegisterData) => Promise<{ success: boolean; error?: string }>;
   logout: () => void;
   clearError: () => void;
   updateProfile: (data: UpdateProfileRequest) => Promise<boolean>;
@@ -68,12 +68,22 @@ export const useAuthStore = create<AuthState>()(
 
         if (data.password !== data.confirmPassword) {
           set({ error: '两次输入的密码不一致', loading: false });
-          return false;
+          return { success: false, error: '两次输入的密码不一致' };
         }
 
-        if (data.password.length < 6) {
-          set({ error: '密码长度至少6位', loading: false });
-          return false;
+        if (data.password.length < 8) {
+          set({ error: '密码长度至少8位', loading: false });
+          return { success: false, error: '密码长度至少8位' };
+        }
+
+        if (!/[A-Za-z]/.test(data.password)) {
+          set({ error: '密码必须包含字母', loading: false });
+          return { success: false, error: '密码必须包含字母' };
+        }
+
+        if (!/[0-9]/.test(data.password)) {
+          set({ error: '密码必须包含数字', loading: false });
+          return { success: false, error: '密码必须包含数字' };
         }
 
         try {
@@ -93,14 +103,15 @@ export const useAuthStore = create<AuthState>()(
             isAuthenticated: true,
             loading: false,
           });
-          return true;
+          return { success: true };
         } catch (error: any) {
+          const errMsg = error.message || '注册失败';
           console.error('注册失败:', error);
           set({
-            error: error.message || '注册失败',
+            error: errMsg,
             loading: false,
           });
-          return false;
+          return { success: false, error: errMsg };
         }
       },
 

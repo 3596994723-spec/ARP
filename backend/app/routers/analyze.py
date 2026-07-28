@@ -101,7 +101,10 @@ CATEGORY_KEY_MAP = {
 
 @router.get("/tasks/{task_id}/metrics")
 async def get_metrics(task_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
+    task = db.query(UploadTask).filter(
+        UploadTask.id == task_id,
+        UploadTask.user_id == current_user.id
+    ).first()
     
     metrics = db.query(MetricsResult).filter(
         MetricsResult.task_id == task_id,
@@ -157,16 +160,19 @@ async def get_metrics(task_id: int, current_user: User = Depends(get_current_use
             cat_key = CATEGORY_KEY_MAP.get(cat_name, cat_name)
             cat_scores = []
             for m in cat_metrics:
-                if m.evaluation_level == "excellent":
-                    cat_scores.append(90)
-                elif m.evaluation_level == "good":
-                    cat_scores.append(80)
-                elif m.evaluation_level == "normal":
-                    cat_scores.append(65)
-                elif m.evaluation_level == "warning":
-                    cat_scores.append(55)
+                if m.health_score is not None and m.health_score > 0:
+                    cat_scores.append(m.health_score)
                 else:
-                    cat_scores.append(40)
+                    if m.evaluation_level == "excellent":
+                        cat_scores.append(90)
+                    elif m.evaluation_level == "good":
+                        cat_scores.append(80)
+                    elif m.evaluation_level == "normal":
+                        cat_scores.append(65)
+                    elif m.evaluation_level == "warning":
+                        cat_scores.append(55)
+                    else:
+                        cat_scores.append(40)
             avg_score = sum(cat_scores) / len(cat_scores) if cat_scores else 70
             
             if avg_score >= 85:
@@ -199,16 +205,19 @@ async def get_metrics(task_id: int, current_user: User = Depends(get_current_use
         
         all_scores = []
         for m in metrics:
-            if m.evaluation_level == "excellent":
-                all_scores.append(90)
-            elif m.evaluation_level == "good":
-                all_scores.append(80)
-            elif m.evaluation_level == "normal":
-                all_scores.append(65)
-            elif m.evaluation_level == "warning":
-                all_scores.append(55)
+            if m.health_score is not None and m.health_score > 0:
+                all_scores.append(m.health_score)
             else:
-                all_scores.append(40)
+                if m.evaluation_level == "excellent":
+                    all_scores.append(90)
+                elif m.evaluation_level == "good":
+                    all_scores.append(80)
+                elif m.evaluation_level == "normal":
+                    all_scores.append(65)
+                elif m.evaluation_level == "warning":
+                    all_scores.append(55)
+                else:
+                    all_scores.append(40)
         composite_score = round(sum(all_scores) / len(all_scores)) if all_scores else 78
         if composite_score >= 85:
             composite_grade = "excellent"
@@ -241,7 +250,7 @@ async def get_metrics(task_id: int, current_user: User = Depends(get_current_use
                 "trend": m.yoy_change or 0,
                 "trend_direction": "up" if (m.yoy_change or 0) > 0 else "down" if (m.yoy_change or 0) < 0 else "flat",
                 "health_status": m.evaluation_level or "normal",
-                "health_score": 90 if m.evaluation_level == "excellent" else 80 if m.evaluation_level == "good" else 65 if m.evaluation_level == "normal" else 55 if m.evaluation_level == "warning" else 40
+                "health_score": m.health_score if m.health_score and m.health_score > 0 else (90 if m.evaluation_level == "excellent" else 80 if m.evaluation_level == "good" else 65 if m.evaluation_level == "normal" else 55 if m.evaluation_level == "warning" else 40)
             } for m in metrics]
         }
     
@@ -249,6 +258,14 @@ async def get_metrics(task_id: int, current_user: User = Depends(get_current_use
 
 @router.get("/tasks/{task_id}/metrics/{metric_code}")
 async def get_metric_detail(task_id: int, metric_code: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    # 验证任务归属
+    task = db.query(UploadTask).filter(
+        UploadTask.id == task_id,
+        UploadTask.user_id == current_user.id
+    ).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    
     metric = db.query(MetricsResult).filter(
         MetricsResult.task_id == task_id,
         MetricsResult.metric_code == metric_code,
@@ -309,6 +326,14 @@ async def get_metric_detail(task_id: int, metric_code: str, current_user: User =
 @router.get("/tasks/{task_id}/audits")
 @router.get("/tasks/{task_id}/audit")
 async def get_audits(task_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    # 验证任务归属
+    task = db.query(UploadTask).filter(
+        UploadTask.id == task_id,
+        UploadTask.user_id == current_user.id
+    ).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    
     audits = db.query(AuditResult).filter(
         AuditResult.task_id == task_id,
         AuditResult.is_deleted == False
@@ -320,7 +345,6 @@ async def get_audits(task_id: int, current_user: User = Depends(get_current_user
             data["task_id"] = task_id
         else:
             # 根据任务状态给出更具体的提示
-            task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
             task_status = task.task_status if task else "unknown"
             task_error = task.error_message if task else None
             if task_status == "processing":

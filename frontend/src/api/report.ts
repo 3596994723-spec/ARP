@@ -1,4 +1,4 @@
-import { get, post } from './index';
+import { get, post, patch } from './index';
 import type { ReportItem, ReportDetail, CitationDetail } from '@/types';
 
 export interface ReportListParams {
@@ -21,6 +21,19 @@ export const getReportList = (params?: ReportListParams) => {
 
 export const getReportDetail = (reportId: number) => {
   return get<ReportDetail>(`/report/${reportId}`);
+};
+
+export const updateReportTitle = (reportId: number, reportTitle: string) => {
+  return patch<{ report_id: number; report_title: string; message: string }>(
+    `/report/${reportId}`,
+    { report_title: reportTitle }
+  );
+};
+
+export const generateReport = (taskId: number) => {
+  return post<{ task_id: number; report_id: number; status: string; message: string }>(
+    `/report/tasks/${taskId}/generate`
+  );
 };
 
 // 溯源引用相关接口

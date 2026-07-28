@@ -91,7 +91,10 @@ def _get_demo_items() -> list:
 
 @router.get("/tasks/{task_id}/status")
 async def get_parse_status(task_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
+    task = db.query(UploadTask).filter(
+        UploadTask.id == task_id,
+        UploadTask.user_id == current_user.id
+    ).first()
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
     
@@ -124,7 +127,10 @@ async def get_parse_diagnostic(task_id: int, current_user: User = Depends(get_cu
     
     当解析失败时，返回详细的错误分类、原因分析和修复建议。
     """
-    task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
+    task = db.query(UploadTask).filter(
+        UploadTask.id == task_id,
+        UploadTask.user_id == current_user.id
+    ).first()
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
     

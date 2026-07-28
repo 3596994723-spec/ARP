@@ -17,6 +17,7 @@ class MetricsResult(TimestampMixin, Base):
     yoy_change: Mapped[float | None] = mapped_column(Float, nullable=True)
     industry_avg: Mapped[float | None] = mapped_column(Float, nullable=True)
     evaluation_level: Mapped[str] = mapped_column(String(20), default="unknown", nullable=False)
+    health_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     evaluation_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     formula_desc: Mapped[str | None] = mapped_column(String(500), nullable=True)
     calculation_status: Mapped[str] = mapped_column(String(20), default="success", nullable=False)

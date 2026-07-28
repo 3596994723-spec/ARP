@@ -17,6 +17,7 @@
 """
 
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -390,6 +391,155 @@ class ReportGenerator:
             "is_key_metric": metric.is_key_metric,
         }
 
+    def _clean_llm_output(self, text: str) -> str:
+        """
+        对LLM输出进行多层清洗，移除乱码、Markdown标记、占位符等
+
+        清洗层级：
+        1. 移除 Markdown 标题标记（#、##、### ）
+        2. 移除字符计数标记（(300-500字)、~55字 等）
+        3. 移除纯占位符模式（N; N; N; 等）
+        4. 移除纯乱码行（连续特殊字符超过50%的行）
+        5. 移除杂散提示词残留（user/请 kuk 等）
+        6. 移除独立 "D" 乱码
+        7. 移除 LLM 开场白/结束语
+        8. 清理多余空行
+
+        Args:
+            text: LLM原始输出文本
+
+        Returns:
+            清洗后的干净文本
+        """
+        if not text or not text.strip():
+            return text
+
+        original_len = len(text)
+        cleaned = text
+
+        # 第1层：移除 Markdown 标题标记（行首的 # 符号）
+        cleaned = re.sub(r'^#{1,6}\s+', '', cleaned, flags=re.MULTILINE)
+
+        # 第2层：移除字符计数标记
+        # 匹配: (xxx字), (xxx-xxx字), (~xxx字), 【xxx字】, 等
+        cleaned = re.sub(r'[（(]~?\d{2,5}[-~]?\d{0,5}[字]?[）)]', '', cleaned)
+        cleaned = re.sub(r'【~?\d{2,5}[-~]?\d{0,5}[字]?】', '', cleaned)
+        cleaned = re.sub(r'~\d{2,5}字', '', cleaned)
+        cleaned = re.sub(r'\d{2,5}-\d{2,5}字', '', cleaned)
+
+        # 第3层：移除纯占位符模式
+        # N; N; N; 或 N;N;N; 等占位符
+        cleaned = re.sub(r'([Nn]；?\s*){3,}', '', cleaned)
+        cleaned = re.sub(r'([Nn];\s*){3,}', '', cleaned)
+        # 纯占位符行
+        cleaned = re.sub(r'^[\s]*[Nn;；\s]{5,}[\s]*$', '', cleaned, flags=re.MULTILINE)
+
+        # 第4层：移除纯乱码行（连续特殊字符超过50%的行）
+        def _is_garbled_line(line: str) -> bool:
+            """判断一行是否为乱码"""
+            stripped = line.strip()
+            if not stripped:
+                return False
+            # 统计非正常字符（非中文、非英文、非数字、非标点、非空格）
+            normal_chars = re.findall(r'[\u4e00-\u9fff\u3000-\u303f\uff00-\uffefa-zA-Z0-9\s.,;:!?，。；：！？、""''（）()【】\[\]《》<>/\-+=%]', stripped)
+            if len(stripped) > 3:
+                # 如果正常字符占比低于50%，视为乱码行
+                return len(normal_chars) / len(stripped) < 0.5
+            return False
+
+        lines = cleaned.split('\n')
+        cleaned_lines = [line for line in lines if not _is_garbled_line(line)]
+        cleaned = '\n'.join(cleaned_lines)
+
+        # 第5层：移除杂散提示词残留
+        # 移除 "user/" 开头的杂散
+        cleaned = re.sub(r'user/\S*', '', cleaned)
+        # 移除 "请 kuk" 等杂散
+        cleaned = re.sub(r'请\s*[kK][uU][kK]\S*', '', cleaned)
+        cleaned = re.sub(r'[kK][uU][kK]\S*', '', cleaned)
+
+        # 第6层：移除独立 "D" 乱码
+        cleaned = re.sub(r'\bD\b', '', cleaned)
+
+        # 第7层：移除 LLM 开场白/结束语
+        # 常见的开场白模式
+        opening_patterns = [
+            r'^好的[，,].*?\n',
+            r'^以下是.*?(分析|报告|内容).*?\n',
+            r'^根据.*?数据.*?\n',
+            r'^我来.*?\n',
+        ]
+        for pattern in opening_patterns:
+            cleaned = re.sub(pattern, '', cleaned, count=1, flags=re.MULTILINE)
+
+        # 常见的结束语模式
+        ending_patterns = [
+            r'\n以上是.*?(分析|报告|内容).*?[。.]?$',
+            r'\n希望.*?有帮助.*?[。.]?$',
+            r'\n如有.*?问题.*?[。.]?$',
+        ]
+        for pattern in ending_patterns:
+            cleaned = re.sub(pattern, '', cleaned, flags=re.MULTILINE)
+
+        # 第8层：清理多余空行
+        cleaned = re.sub(r'\n{4,}', '\n\n\n', cleaned)  # 最多保留2个空行
+        cleaned = cleaned.strip()
+
+        if len(cleaned) < original_len * 0.3:
+            # 清洗后内容过短，说明清洗过度，返回原始内容
+            logger.warning("[Report] LLM输出清洗后内容过短（<30%），返回原始内容")
+            return text.strip()
+
+        if len(cleaned) != original_len:
+            logger.info(f"[Report] LLM输出清洗: 原始{original_len}字符 -> 清洗后{len(cleaned)}字符")
+
+        return cleaned
+
+    def _check_llm_output_quality(self, text: str, min_length: int = 50) -> bool:
+        """
+        检查LLM输出质量
+
+        检查项：
+        - 最小长度检查
+        - 乱码比例检查
+        - 提示词残留检查
+
+        Args:
+            text: LLM输出文本
+            min_length: 最小有效长度
+
+        Returns:
+            是否通过质量检查
+        """
+        if not text or len(text.strip()) < min_length:
+            return False
+
+        # 检查乱码比例
+        normal_chars = len(re.findall(
+            r'[\u4e00-\u9fff\u3000-\u303f\uff00-\uffefa-zA-Z0-9\s.,;:!?，。；：！？、""''（）()【】\[\]《》<>/\-+=%]',
+            text
+        ))
+        total_chars = len(text.replace(' ', '').replace('\n', ''))
+        if total_chars > 0 and normal_chars / total_chars < 0.7:
+            logger.warning(f"[Report] LLM输出乱码比例过高: {normal_chars}/{total_chars} = {normal_chars/total_chars:.2%}")
+            return False
+
+        # 检查是否还包含提示词残留
+        prompt_residual_patterns = [
+            r'##\s*分析要求',
+            r'##\s*行业参考值',
+            r'字数控制',
+            r'分析要求',
+            r'请撰写',
+            r'章节的分析正文',
+        ]
+        for pattern in prompt_residual_patterns:
+            if re.search(pattern, text):
+                logger.warning(f"[Report] LLM输出包含提示词残留: {pattern}")
+                return False
+
+        return True
+
     def _try_llm_generate(
         self,
         system_prompt: str,
@@ -411,7 +561,7 @@ class ReportGenerator:
             max_tokens: 最大token数
 
         Returns:
-            生成的文本内容
+            生成的文本内容（已清洗）
         """
         if self._llm is None:
             return fallback_content
@@ -426,8 +576,15 @@ class ReportGenerator:
                 max_tokens=max_tokens,
             )
             if content and len(content.strip()) > 20:
-                logger.info(f"[Report] LLM生成成功 [{section_label}]，长度={len(content)}")
-                return content
+                # 清洗LLM输出
+                cleaned = self._clean_llm_output(content)
+                # 质量检查
+                if not self._check_llm_output_quality(cleaned):
+                    logger.warning(f"[Report] LLM输出质量检查未通过 [{section_label}]，降级为模板")
+                    self._llm_fallback = True
+                    return fallback_content
+                logger.info(f"[Report] LLM生成成功 [{section_label}]，原始长度={len(content)}，清洗后={len(cleaned)}")
+                return cleaned
             else:
                 logger.warning(f"[Report] LLM返回内容过短 [{section_label}]，降级为模板")
                 self._llm_fallback = True
@@ -667,8 +824,10 @@ class ReportGenerator:
         ))
 
         # 各指标分析（保持模板生成，确保数据准确性）
-        key_metrics = [m for m in metrics if m.is_key_metric]
-        other_metrics = [m for m in metrics if not m.is_key_metric]
+        # 过滤掉值为None的指标，避免生成"数据不足"占位内容
+        valid_metrics = [m for m in metrics if m.metric_value is not None]
+        key_metrics = [m for m in valid_metrics if m.is_key_metric]
+        other_metrics = [m for m in valid_metrics if not m.is_key_metric]
 
         for i, metric in enumerate(key_metrics + other_metrics, 2):
             sec_no = f"{chapter_no}.{i}"

@@ -392,6 +392,7 @@ async def create_task(
 ):
     task_no = f"SBT{datetime.now().strftime('%Y%m%d%H%M%S')}"
     task = UploadTask(
+        user_id=current_user.id,
         task_no=task_no,
         task_name=task_name,
         report_period=report_period,
@@ -421,7 +422,10 @@ async def upload_file(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
+    task = db.query(UploadTask).filter(
+        UploadTask.id == task_id,
+        UploadTask.user_id == current_user.id
+    ).first()
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
 
@@ -507,7 +511,10 @@ async def delete_file(file_id: int, current_user: User = Depends(get_current_use
 
 @router.post("/tasks/{task_id}/process")
 async def process_task(task_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
+    task = db.query(UploadTask).filter(
+        UploadTask.id == task_id,
+        UploadTask.user_id == current_user.id
+    ).first()
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
 
@@ -539,7 +546,10 @@ async def list_tasks(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    query = db.query(UploadTask).filter(UploadTask.is_deleted == False)
+    query = db.query(UploadTask).filter(
+        UploadTask.is_deleted == False,
+        UploadTask.user_id == current_user.id
+    )
     total = query.count()
     tasks = query.order_by(UploadTask.created_at.desc()).offset((page-1)*page_size).limit(page_size).all()
 
@@ -560,7 +570,10 @@ async def list_tasks(
 
 @router.get("/tasks/{task_id}")
 async def get_task(task_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
+    task = db.query(UploadTask).filter(
+        UploadTask.id == task_id,
+        UploadTask.user_id == current_user.id
+    ).first()
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
 

@@ -13,6 +13,7 @@
 """
 
 import logging
+import re
 import uuid
 from datetime import datetime
 from typing import Dict, List, Optional, Any, Callable
@@ -22,12 +23,16 @@ from sqlalchemy.orm import Session
 from app.database import SessionLocal
 from app.models import (
     UploadTask,
+    UploadFile,
     Statement,
     FinancialItem,
     MetricsResult,
     AuditResult,
     ConflictItem,
     Report,
+    RiskReport,
+    RiskCategory,
+    RiskItem,
 )
 from app.services.finance_parser import (
     FinanceParser,
@@ -77,6 +82,34 @@ STAGES = [
 # ============================================================================
 # 财务分析服务
 # ============================================================================
+
+def _clean_paragraph_text(text: str) -> str:
+    """
+    清洗段落文本，移除 Markdown 标记、字数计数等格式噪声
+
+    Args:
+        text: 原始文本
+
+    Returns:
+        清洗后的文本
+    """
+    if not text or not text.strip():
+        return text
+
+    cleaned = text
+    # 移除 Markdown 标题标记
+    cleaned = re.sub(r'^#{1,6}\s+', '', cleaned, flags=re.MULTILINE)
+    # 移除加粗/斜体标记
+    cleaned = re.sub(r'\*\*([^*]+)\*\*', r'\1', cleaned)
+    cleaned = re.sub(r'\*([^*]+)\*', r'\1', cleaned)
+    # 移除字符计数标记
+    cleaned = re.sub(r'[（(]~?\d{2,5}[-~]?\d{0,5}[字]?[）)]', '', cleaned)
+    cleaned = re.sub(r'【~?\d{2,5}[-~]?\d{0,5}[字]?】', '', cleaned)
+    # 移除占位符
+    cleaned = re.sub(r'([Nn]；?\s*){3,}', '', cleaned)
+    cleaned = cleaned.strip()
+    return cleaned
+
 
 class AnalysisService:
     """
@@ -258,6 +291,19 @@ class AnalysisService:
 
             # 保存报告
             self._save_report_result(db, task_id, report_result, report_type)
+
+            # 自动生成风险报告（基于分析结果）
+            self._report_progress(progress_callback, "saving", 97, "正在生成风险分析报告...")
+            try:
+                self._generate_risk_report(
+                    db=db, task_id=task_id, report_id=0,
+                    calc_result=calc_result,
+                    articulation_result=articulation_result,
+                    company_name=company_name, report_period=report_period,
+                    industry_type=task.industry_type if task and task.industry_type else "",
+                )
+            except Exception as e:
+                logger.warning(f"[Analysis] 风险报告生成失败(非阻塞): {e}")
 
             # ========== 完成 ==========
             self._report_progress(progress_callback, "saving", 100, "分析完成")
@@ -468,6 +514,7 @@ class AnalysisService:
                 previous_value=metric.previous_value,
                 yoy_change=metric.yoy_change,
                 evaluation_level=metric.health_status,
+                health_score=metric.health_score,
                 evaluation_text=eval_text,
                 formula_desc=metric.calculation_formula,
                 calculation_status="success" if metric.metric_value is not None else "failed",
@@ -565,11 +612,11 @@ class AnalysisService:
         for ch in report_result.chapters:
             sections_data = []
             for sec in ch.sections:
-                # 将 content 字符串按换行拆分为 paragraphs
+                # 将 content 字符串按换行拆分为 paragraphs，并清洗每个段落
                 paragraphs = []
                 if sec.content:
                     for line in sec.content.split('\n'):
-                        line = line.strip()
+                        line = _clean_paragraph_text(line)
                         if line:
                             paragraphs.append({"content": line})
                 
@@ -592,10 +639,22 @@ class AnalysisService:
             "metadata": report_result.extra or {},
         }
 
+        # 获取源文件名，用于生成更有意义的报告标题
+        source_file = db.query(UploadFile).filter(
+            UploadFile.task_id == task_id,
+            UploadFile.is_deleted == False
+        ).order_by(UploadFile.created_at.asc()).first()
+        
+        if source_file and source_file.original_filename:
+            base_name = source_file.original_filename.rsplit('.', 1)[0]
+            report_title = f"{base_name} - 财务分析报告"
+        else:
+            report_title = report_result.report_title
+
         report = Report(
             task_id=task_id,
             report_no=report_result.report_no,
-            report_title=report_result.report_title,
+            report_title=report_title,
             report_type=report_type,
             total_words=report_result.total_words,
             total_citations=report_result.total_citations,
@@ -610,6 +669,343 @@ class AnalysisService:
         )
         db.add(report)
         db.commit()
+
+    # ------------------------------------------------------------------------
+    # 风险报告生成
+    # ------------------------------------------------------------------------
+
+    def _generate_risk_report(
+        self,
+        db: Session,
+        task_id: int,
+        report_id: int,
+        calc_result: CalculationResult,
+        articulation_result: ArticulationResult,
+        company_name: str,
+        report_period: str,
+        industry_type: str = "",
+    ) -> Optional[int]:
+        """
+        基于分析结果自动生成风险报告
+
+        从指标计算结果和勾稽校验结果中提取风险项，
+        创建与demo数据格式一致的风险报告。
+
+        Returns:
+            风险报告ID，如果无风险项则返回None
+        """
+        import json
+        from datetime import datetime as dt
+
+        # 统计风险等级
+        high_count = 0
+        medium_count = 0
+        low_count = 0
+
+        # 1. 从指标中提取风险项
+        indicator_risk_items = []
+        sub_category_items = {}  # code -> list of items
+
+        for metric in calc_result.metrics:
+            status = metric.health_status
+            if status in ("unknown", "excellent", "good"):
+                continue
+
+            # 映射风险等级
+            if status == "poor":
+                risk_level = "high"
+                high_count += 1
+            elif status == "warning":
+                risk_level = "medium"
+                medium_count += 1
+            else:  # normal
+                risk_level = "low"
+                low_count += 1
+
+            # 映射分类
+            cat_code = metric.metric_category or "other"
+            if cat_code not in sub_category_items:
+                sub_category_items[cat_code] = []
+
+            # 生成建议
+            suggestion = self._generate_risk_suggestion(metric)
+
+            # 生成数据表格
+            data_table = json.dumps([
+                ["指标", "数值", "单位", "状态"],
+                [
+                    metric.metric_name,
+                    self._format_metric_display(metric),
+                    metric.metric_unit,
+                    {"excellent": "优秀", "good": "良好", "normal": "一般", "warning": "警示", "poor": "较差"}.get(status, "未知"),
+                ]
+            ], ensure_ascii=False)
+
+            indicator_risk_items.append({
+                "cat_code": cat_code,
+                "item_code": f"ind_{metric.metric_code}",
+                "item_title": f"{metric.metric_name}风险",
+                "risk_level": risk_level,
+                "description": f"{metric.metric_name}为{self._format_metric_display(metric)}",
+                "analysis_text": self._get_evaluation_text(metric),
+                "data_table": data_table,
+                "suggestion": suggestion,
+                "sort_order": metric.calculation_order,
+            })
+
+        # 2. 从勾稽校验中提取风险项
+        cross_risk_items = []
+        for check in articulation_result.checks:
+            if check.status == "passed":
+                continue
+
+            if check.status == "failed":
+                risk_level = "high" if check.is_blocking else "medium"
+                if risk_level == "high":
+                    high_count += 1
+                else:
+                    medium_count += 1
+            else:  # warning
+                risk_level = "medium"
+                medium_count += 1
+
+            # 生成数据表格
+            data_table = json.dumps([
+                ["项目", "数值"],
+                ["期望值", self._format_value(check.expected_value)],
+                ["实际值", self._format_value(check.actual_value)],
+                ["差异", self._format_value(check.difference)],
+            ], ensure_ascii=False)
+
+            cross_risk_items.append({
+                "item_code": f"cross_{check.check_code}",
+                "item_title": check.check_name,
+                "risk_level": risk_level,
+                "description": check.message or f"勾稽校验未通过: {check.check_name}",
+                "analysis_text": check.message or "",
+                "data_table": data_table,
+                "suggestion": check.suggestion or "建议核查相关数据，确保报表勾稽关系正确。",
+                "sort_order": len(cross_risk_items) + 1,
+            })
+
+        # 3. 从指标趋势中提取风险项（同比变化异常的指标）
+        trend_risk_items = []
+        for metric in calc_result.metrics:
+            if metric.yoy_change is not None and abs(metric.yoy_change) > 20:
+                risk_level = "medium" if abs(metric.yoy_change) > 50 else "low"
+                if risk_level == "medium":
+                    medium_count += 1
+                else:
+                    low_count += 1
+
+                direction = "增长" if metric.yoy_change > 0 else "下降"
+                trend_risk_items.append({
+                    "item_code": f"trend_{metric.metric_code}",
+                    "item_title": f"{metric.metric_name}同比{direction}异常",
+                    "risk_level": risk_level,
+                    "description": f"{metric.metric_name}同比{direction}{abs(metric.yoy_change):.1f}%",
+                    "analysis_text": f"{metric.metric_name}同比{direction}{abs(metric.yoy_change):.1f}%，需关注变化趋势及其对经营的影响。",
+                    "data_table": json.dumps([
+                        ["指标", "本期", "上期", "同比变化"],
+                        [metric.metric_name, self._format_metric_display(metric),
+                         f"{metric.previous_value or '-'}", f"{metric.yoy_change:.1f}%"],
+                    ], ensure_ascii=False),
+                    "suggestion": f"建议分析{metric.metric_name}变化原因，评估对经营的影响。",
+                    "sort_order": len(trend_risk_items) + 1,
+                })
+
+        # 如果没有风险项，不创建风险报告
+        total_risks = len(indicator_risk_items) + len(cross_risk_items) + len(trend_risk_items)
+        if total_risks == 0:
+            logger.info(f"[Analysis] 任务 {task_id} 未检测到风险项，跳过风险报告生成")
+            return None
+
+        # 确定整体风险等级
+        if high_count > 0:
+            overall_level = "high"
+        elif medium_count > 0:
+            overall_level = "medium"
+        else:
+            overall_level = "low"
+
+        # 生成风险摘要
+        summary_parts = []
+        if high_count > 0:
+            summary_parts.append(f"发现{high_count}个高风险项")
+        if medium_count > 0:
+            summary_parts.append(f"{medium_count}个中风险项")
+        if low_count > 0:
+            summary_parts.append(f"{low_count}个低风险项")
+        level_text = "高风险" if overall_level == "high" else ("中等" if overall_level == "medium" else "低风险")
+        summary = f"经综合分析，{company_name or '企业'}{report_period or ''}财务风险等级为{level_text}。{'；'.join(summary_parts)}。建议重点关注高风险项并及时整改。"
+
+        # 创建风险报告
+        risk_report = RiskReport(
+            task_id=task_id,
+            user_id=None,  # 后续从task获取
+            report_no=f"RISK{dt.now().strftime('%Y%m%d%H%M%S')}",
+            report_title=f"{company_name or '企业'}{report_period or ''}财务风险分析报告",
+            company_name=company_name or "",
+            report_period=report_period or "",
+            industry_type=industry_type or "",
+            overall_risk_level=overall_level,
+            total_risks=total_risks,
+            high_risk_count=high_count,
+            medium_risk_count=medium_count,
+            low_risk_count=low_count,
+            summary=summary,
+            generated_at=dt.now(),
+        )
+        db.add(risk_report)
+        db.flush()
+
+        # 创建分类和风险项
+        sort_order = 1
+
+        # 分类1：财务指标风险
+        if indicator_risk_items:
+            cat_indicator = RiskCategory(
+                report_id=risk_report.id,
+                category_code="indicator",
+                category_name="财务指标风险",
+                risk_level="medium",
+                risk_count=len(indicator_risk_items),
+                description="基于财务比率计算的风险点，涵盖偿债、盈利、营运、成长、现金流、债务结构六大维度。",
+                sort_order=sort_order,
+            )
+            db.add(cat_indicator)
+            db.flush()
+            sort_order += 1
+
+            # 为每个子分类创建子分类
+            sub_cat_order = 1
+            sub_cat_name_map = {
+                "profitability": "盈利能力风险",
+                "solvency": "偿债能力风险",
+                "operation": "营运效率风险",
+                "growth": "成长能力风险",
+                "cashflow": "现金流风险",
+                "debt": "债务结构风险",
+                "other": "其他风险",
+            }
+
+            for cat_code, cat_name in sub_cat_name_map.items():
+                cat_items = [it for it in indicator_risk_items if it.get("cat_code") == cat_code]
+                if not cat_items:
+                    continue
+
+                sub_high = sum(1 for it in cat_items if it["risk_level"] == "high")
+                sub_level = "high" if sub_high > 0 else "medium" if any(it["risk_level"] == "medium" for it in cat_items) else "low"
+
+                sub = RiskCategory(
+                    report_id=risk_report.id,
+                    parent_id=cat_indicator.id,
+                    category_code=cat_code,
+                    category_name=cat_name,
+                    risk_level=sub_level,
+                    risk_count=len(cat_items),
+                    sort_order=sub_cat_order,
+                )
+                db.add(sub)
+                db.flush()
+                sub_cat_order += 1
+
+                for it in cat_items:
+                    item = RiskItem(
+                        report_id=risk_report.id,
+                        category_id=sub.id,
+                        item_code=it["item_code"],
+                        item_title=it["item_title"],
+                        risk_level=it["risk_level"],
+                        risk_description=it["description"],
+                        data_table=it.get("data_table"),
+                        analysis_text=it["analysis_text"],
+                        suggestion=it["suggestion"],
+                        sort_order=it["sort_order"],
+                    )
+                    db.add(item)
+
+        # 分类2：跨表勾稽风险
+        if cross_risk_items:
+            cat_cross = RiskCategory(
+                report_id=risk_report.id,
+                category_code="cross_table",
+                category_name="跨表勾稽风险",
+                risk_level="high" if any(it["risk_level"] == "high" for it in cross_risk_items) else "medium",
+                risk_count=len(cross_risk_items),
+                description="财务报表之间存在勾稽关系不一致的问题，可能影响数据准确性。",
+                sort_order=sort_order,
+            )
+            db.add(cat_cross)
+            db.flush()
+            sort_order += 1
+
+            for it in cross_risk_items:
+                item = RiskItem(
+                    report_id=risk_report.id,
+                    category_id=cat_cross.id,
+                    item_code=it["item_code"],
+                    item_title=it["item_title"],
+                    risk_level=it["risk_level"],
+                    risk_description=it["description"],
+                    data_table=it.get("data_table"),
+                    analysis_text=it["analysis_text"],
+                    suggestion=it["suggestion"],
+                    sort_order=it["sort_order"],
+                )
+                db.add(item)
+
+        # 分类3：趋势异常风险
+        if trend_risk_items:
+            cat_trend = RiskCategory(
+                report_id=risk_report.id,
+                category_code="trend",
+                category_name="趋势异常风险",
+                risk_level="medium" if any(it["risk_level"] == "medium" for it in trend_risk_items) else "low",
+                risk_count=len(trend_risk_items),
+                description="财务指标趋势出现异常波动，需要关注。",
+                sort_order=sort_order,
+            )
+            db.add(cat_trend)
+            db.flush()
+
+            for it in trend_risk_items:
+                item = RiskItem(
+                    report_id=risk_report.id,
+                    category_id=cat_trend.id,
+                    item_code=it["item_code"],
+                    item_title=it["item_title"],
+                    risk_level=it["risk_level"],
+                    risk_description=it["description"],
+                    data_table=it.get("data_table"),
+                    analysis_text=it["analysis_text"],
+                    suggestion=it["suggestion"],
+                    sort_order=it["sort_order"],
+                )
+                db.add(item)
+
+        db.commit()
+        logger.info(f"[Analysis] 任务 {task_id} 风险报告已生成: risk_report_id={risk_report.id}, "
+                    f"total_risks={total_risks}, high={high_count}, medium={medium_count}, low={low_count}")
+        return risk_report.id
+
+    def _generate_risk_suggestion(self, metric: CalculatedMetric) -> str:
+        """根据指标状态生成风险建议"""
+        name = metric.metric_name
+        status = metric.health_status
+
+        suggestions = {
+            "poor": f"建议重点关注{name}，分析具体原因并制定改善方案，必要时咨询专业财务顾问。",
+            "warning": f"建议关注{name}的变化趋势，建立预警机制，定期评估指标变化对经营的影响。",
+            "normal": f"建议持续监控{name}，确保指标维持在合理水平。",
+        }
+        return suggestions.get(status, f"建议关注{name}的变化情况。")
+
+    def _format_value(self, value: Optional[float]) -> str:
+        """格式化数值显示"""
+        if value is None:
+            return "-"
+        return f"{value:,.2f}"
 
     # ------------------------------------------------------------------------
     # 辅助方法
@@ -658,17 +1054,17 @@ def start_financial_analysis(
     progress_callback: Optional[ProgressCallback] = None,
 ) -> Dict[str, Any]:
     """
-    便捷函数：启动财务分析
+    Convenience wrapper for start_financial_analysis
 
     Args:
-        task_id: 任务ID
-        file_path: 财务报表文件路径
-        report_type: 报告类型
-        db: 数据库会话
-        progress_callback: 进度回调
+        task_id: Task ID
+        file_path: Financial report file path
+        report_type: Report type
+        db: Database session
+        progress_callback: Progress callback
 
     Returns:
-        分析结果字典
+        Analysis result dictionary
     """
     service = AnalysisService(db=db)
     return service.start_analysis(
@@ -680,16 +1076,7 @@ def start_financial_analysis(
 
 
 def get_analysis_progress(task_id: int, db: Optional[Session] = None) -> Dict[str, Any]:
-    """
-    获取分析任务进度
-
-    Args:
-        task_id: 任务ID
-        db: 数据库会话
-
-    Returns:
-        进度信息字典
-    """
+    # Get analysis task progress
     own_db = db is None
     if own_db:
         db = SessionLocal()

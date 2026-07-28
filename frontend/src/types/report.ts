@@ -22,6 +22,11 @@ export interface ReportItem {
   generated_at: string;
   preview_url: string;
   download_url: string;
+  /** 关键识别信息 */
+  company_name?: string;
+  report_period?: string;
+  task_id?: number;
+  source_filename?: string;
 }
 
 // 报告内容段落片段

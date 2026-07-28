@@ -19,7 +19,10 @@ async def get_conflicts(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
+    task = db.query(UploadTask).filter(
+        UploadTask.id == task_id,
+        UploadTask.user_id == current_user.id
+    ).first()
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
     

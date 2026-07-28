@@ -182,9 +182,15 @@ function ReportCard({ report, onClickPath, accent = 'default' }: ReportCardProps
         </div>
 
         {/* Summary */}
-        <p className="text-sm text-slate-600 line-clamp-2 mb-4 leading-relaxed">
-          {report.summary}
+        <p className="text-sm text-slate-600 line-clamp-2 mb-2 leading-relaxed">
+          {(report as any).company_name || (report as any).source_filename || report.summary || '暂无描述'}
         </p>
+        {(report as any).report_period && (
+          <p className="text-xs text-slate-400 mb-3">
+            <Calendar className="w-3 h-3 inline mr-1" />
+            {(report as any).report_period}
+          </p>
+        )}
 
         {/* Stats */}
         <div className="grid grid-cols-3 gap-2 mb-4">

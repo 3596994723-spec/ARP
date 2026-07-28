@@ -14,25 +14,42 @@ RISK_LEVEL_MAP = {
     "low": "normal"
 }
 
-def resolve_risk_report(db: Session, report_id: int):
-    report = db.query(RiskReport).filter(RiskReport.id == report_id, RiskReport.is_deleted == False).first()
+def resolve_risk_report(db: Session, report_id: int, user_id: int):
+    report = db.query(RiskReport).filter(
+        RiskReport.id == report_id,
+        RiskReport.is_deleted == False,
+        RiskReport.user_id == user_id
+    ).first()
     if report:
         return report
     
-    fin_report = db.query(ReportModel).filter(ReportModel.id == report_id, ReportModel.is_deleted == False).first()
+    fin_report = db.query(ReportModel).filter(
+        ReportModel.id == report_id,
+        ReportModel.is_deleted == False
+    ).first()
     if fin_report and fin_report.task_id:
-        report = db.query(RiskReport).filter(RiskReport.task_id == fin_report.task_id, RiskReport.is_deleted == False).first()
-        if report:
-            return report
+        task = db.query(UploadTask).filter(
+            UploadTask.id == fin_report.task_id,
+            UploadTask.user_id == user_id
+        ).first()
+        if task:
+            report = db.query(RiskReport).filter(
+                RiskReport.task_id == fin_report.task_id,
+                RiskReport.is_deleted == False
+            ).first()
+            if report:
+                return report
     
-    task = db.query(UploadTask).filter(UploadTask.id == report_id, UploadTask.is_deleted == False).first()
+    task = db.query(UploadTask).filter(
+        UploadTask.id == report_id,
+        UploadTask.is_deleted == False,
+        UploadTask.user_id == user_id
+    ).first()
     if task:
-        report = db.query(RiskReport).filter(RiskReport.task_id == task.id, RiskReport.is_deleted == False).first()
-        if report:
-            return report
-    
-    if report_id == 4001 or report_id == 1:
-        report = db.query(RiskReport).filter(RiskReport.is_deleted == False).order_by(RiskReport.id).first()
+        report = db.query(RiskReport).filter(
+            RiskReport.task_id == task.id,
+            RiskReport.is_deleted == False
+        ).first()
         if report:
             return report
     
@@ -218,25 +235,24 @@ async def list_risk_reports(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    query = db.query(RiskReport).filter(RiskReport.is_deleted == False)
+    query = db.query(RiskReport).filter(
+        RiskReport.is_deleted == False,
+        RiskReport.user_id == current_user.id
+    )
     total = query.count()
     reports = query.order_by(RiskReport.created_at.desc()).offset((page-1)*page_size).limit(page_size).all()
     
-    items = get_risk_list_data(reports) if reports else [{
-        "report_id": 1,
-        "report_title": "XX科技有限公司2025年度财务风险分析报告",
-        "report_type": "risk",
-        "report_type_name": "风险分析报告",
-        "enterprise_name": "XX科技有限公司",
-        "report_period": "2025年度",
-        "report_status": "completed",
-        "total_risk_count": 12,
-        "high_risk_count": 2,
-        "overall_level": "medium",
-        "category_count": 3,
-        "summary": "经综合分析，XX科技有限公司2025年度财务风险等级为“中等”。",
-        "generated_at": "2025-01-15T11:00:00Z"
-    }]
+    if not reports:
+        return success_response({
+            "items": [],
+            "total": 0,
+            "page": page,
+            "page_size": page_size,
+            "total_pages": 0,
+            "message": "暂无风险报告"
+        })
+    
+    items = get_risk_list_data(reports)
     
     return success_response({
         "items": items,
@@ -249,7 +265,7 @@ async def list_risk_reports(
 
 @router.get("/{report_id}/overview")
 async def get_risk_overview(report_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    report = resolve_risk_report(db, report_id)
+    report = resolve_risk_report(db, report_id, current_user.id)
     
     if not report:
         raise HTTPException(status_code=404, detail="风险报告不存在")
@@ -308,7 +324,7 @@ async def get_risk_overview(report_id: int, current_user: User = Depends(get_cur
 
 @router.get("/{report_id}")
 async def get_risk_report(report_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    report = resolve_risk_report(db, report_id)
+    report = resolve_risk_report(db, report_id, current_user.id)
     
     if not report:
         raise HTTPException(status_code=404, detail="风险报告不存在")

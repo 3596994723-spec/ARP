@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle, XCircle, FileText, ChevronRight, Eye } from 'lucide-react';
+import { AlertTriangle, CheckCircle, XCircle, FileText, ChevronRight, Eye, BookOpen } from 'lucide-react';
 import clsx from 'clsx';
 import type { ConflictItem } from '@/types';
 import Badge from '@/components/common/Badge';
@@ -6,9 +6,23 @@ import Badge from '@/components/common/Badge';
 interface ConflictCardProps {
   conflict: ConflictItem;
   onClick?: () => void;
+  onChapterClick?: (chapterNo: string) => void;
+  isHighlighted?: boolean;
+  relatedChapterNo?: string;
+  relatedChapterTitle?: string;
 }
 
-function ConflictCard({ conflict, onClick }: ConflictCardProps) {
+/** 冲突类型到报告章节的映射 */
+const CONFLICT_TO_CHAPTER: Record<string, { chapterNo: string; title: string }> = {
+  arithmetic: { chapterNo: '9', title: '勾稽校验与风险提示' },
+  identity: { chapterNo: '9', title: '勾稽校验与风险提示' },
+  cross_table: { chapterNo: '9', title: '勾稽校验与风险提示' },
+  cross_statement: { chapterNo: '9', title: '勾稽校验与风险提示' },
+  consistency: { chapterNo: '9', title: '勾稽校验与风险提示' },
+  validation: { chapterNo: '9', title: '勾稽校验与风险提示' },
+};
+
+function ConflictCard({ conflict, onClick, onChapterClick, isHighlighted, relatedChapterNo, relatedChapterTitle }: ConflictCardProps) {
   const severityConfig = {
     high: {
       icon: XCircle,
@@ -39,11 +53,19 @@ function ConflictCard({ conflict, onClick }: ConflictCardProps) {
   const config = severityConfig[conflict.severity as keyof typeof severityConfig] || severityConfig.low;
   const Icon = config.icon;
 
+  // 获取关联章节信息
+  const chapterInfo = relatedChapterNo && relatedChapterTitle
+    ? { chapterNo: relatedChapterNo, title: relatedChapterTitle }
+    : CONFLICT_TO_CHAPTER[conflict.conflict_type];
+
   return (
     <div
       onClick={onClick}
       className={clsx(
-        'bg-white rounded-card border border-slate-200 shadow-card p-5 transition-all duration-200 cursor-pointer hover:shadow-card-hover hover:-translate-y-0.5 hover:border-slate-300 group'
+        'bg-white rounded-card border shadow-card p-5 transition-all duration-200 cursor-pointer hover:shadow-card-hover hover:-translate-y-0.5 group',
+        isHighlighted
+          ? 'border-primary-300 ring-2 ring-primary-200 shadow-primary-100/50'
+          : 'border-slate-200 hover:border-slate-300'
       )}
     >
       {/* Header */}
@@ -80,7 +102,7 @@ function ConflictCard({ conflict, onClick }: ConflictCardProps) {
         </div>
       </div>
 
-      {/* Diff */}
+      {/* Diff and Chapter Link */}
       <div className="flex items-center justify-between pt-3 border-t border-slate-100">
         <div className="flex items-center gap-2">
           <FileText className="w-4 h-4 text-slate-400" />
@@ -89,9 +111,25 @@ function ConflictCard({ conflict, onClick }: ConflictCardProps) {
             {(conflict.difference_ratio * 100).toFixed(2)}%
           </span>
         </div>
-        <div className="flex items-center gap-1 text-xs text-slate-400 group-hover:text-primary-500 transition-colors">
-          <Eye className="w-3.5 h-3.5" />
-          <span>查看详情</span>
+        <div className="flex items-center gap-3">
+          {/* 关联章节 */}
+          {chapterInfo && onChapterClick && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onChapterClick(chapterInfo.chapterNo);
+              }}
+              className="flex items-center gap-1 text-xs text-primary-500 hover:text-primary-700 hover:bg-primary-50 px-2 py-1 rounded-md transition-colors"
+              title={`跳转到报告第${chapterInfo.chapterNo}章：${chapterInfo.title}`}
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              <span>第{chapterInfo.chapterNo}章</span>
+            </button>
+          )}
+          <div className="flex items-center gap-1 text-xs text-slate-400 group-hover:text-primary-500 transition-colors">
+            <Eye className="w-3.5 h-3.5" />
+            <span>查看详情</span>
+          </div>
         </div>
       </div>
     </div>
