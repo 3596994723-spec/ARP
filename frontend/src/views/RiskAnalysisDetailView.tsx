@@ -1,5 +1,5 @@
 import { useParams, useNavigate } from 'react-router-dom';
-import { useEffect, useRef, useMemo } from 'react';
+import { useEffect, useRef, useMemo, useState } from 'react';
 import { useRiskReportStore } from '@/stores/useRiskReportStore';
 import RiskCategoryTree from '@/components/riskReport/RiskCategoryTree';
 import EnterpriseInfoCard from '@/components/riskReport/EnterpriseInfoCard';
@@ -17,6 +17,8 @@ import {
   Lightbulb,
 } from 'lucide-react';
 import clsx from 'clsx';
+import { exportRiskAsHtml, triggerPrint } from '@/utils/export';
+import { useUIStore } from '@/stores/useUIStore';
 
 function RiskAnalysisDetailView() {
   const navigate = useNavigate();
@@ -34,6 +36,8 @@ function RiskAnalysisDetailView() {
     setActiveItemId,
     refreshReport,
   } = useRiskReportStore();
+  const { showToast } = useUIStore();
+  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
     if (reportId) {
@@ -57,6 +61,27 @@ function RiskAnalysisDetailView() {
   const overallConfig = useMemo(() => {
     return levelConfig[detail?.overall_level || 'medium'] || levelConfig.medium;
   }, [detail?.overall_level]);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    await refreshReport();
+    setRefreshing(false);
+    showToast('风险报告已刷新', 'success');
+  };
+
+  const handleExport = () => {
+    if (!detail) return;
+    try {
+      exportRiskAsHtml(detail);
+      showToast('风险报告导出成功', 'success');
+    } catch {
+      showToast('导出失败，请重试', 'error');
+    }
+  };
+
+  const handlePrint = () => {
+    triggerPrint();
+  };
 
   useEffect(() => {
     if (!detail) return;
@@ -230,16 +255,16 @@ function RiskAnalysisDetailView() {
             <Button
               variant="ghost"
               size="md"
-              onClick={() => refreshReport()}
-              disabled={detailLoading}
+              onClick={handleRefresh}
+              disabled={refreshing || detailLoading}
               title="重新生成"
             >
-              <RefreshCw className={clsx('w-4 h-4', detailLoading && 'animate-spin')} />
+              <RefreshCw className={clsx('w-4 h-4', (refreshing || detailLoading) && 'animate-spin')} />
             </Button>
-            <Button variant="ghost" size="md" title="下载报告">
+            <Button variant="ghost" size="md" title="下载报告" onClick={handleExport}>
               <Download className="w-4 h-4" />
             </Button>
-            <Button variant="ghost" size="md" title="打印">
+            <Button variant="ghost" size="md" title="打印" onClick={handlePrint}>
               <Printer className="w-4 h-4" />
             </Button>
           </>

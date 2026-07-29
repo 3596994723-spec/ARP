@@ -1,4 +1,4 @@
-import { get, post } from './index';
+import { get, post, put } from './index';
 import type { Conversation, ChatMessage, ChatEngine, MessageCitation, ConfidenceInfo } from '@/types';
 import { parseError } from '@/utils/errors';
 
@@ -35,6 +35,10 @@ export const getConversations = () => {
 
 export const createConversation = (data: { title?: string; task_id?: number }) => {
   return post<Conversation>('/chat/conversations', null, { params: data });
+};
+
+export const updateConversation = (conversationId: number, data: { title: string }) => {
+  return put<Conversation>(`/chat/conversations/${conversationId}`, null, { params: data });
 };
 
 export const getMessages = (conversationId: number) => {

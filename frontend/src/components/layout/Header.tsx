@@ -2,6 +2,7 @@ import { Menu, ArrowLeft } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import Breadcrumb from './Breadcrumb';
 import { useUIStore } from '@/stores/useUIStore';
+import GlobalSearch from '@/components/search/GlobalSearch';
 
 interface HeaderProps {
   title?: string;
@@ -49,6 +50,7 @@ function Header({ title, subtitle, actions, showMenuButton = true, onBack }: Hea
             </div>
           </div>
           <div className="flex items-center gap-1 md:gap-3 flex-shrink-0">
+            <GlobalSearch />
             {actions}
           </div>
         </div>

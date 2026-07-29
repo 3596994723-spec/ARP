@@ -24,12 +24,58 @@ function RegisterView() {
   const [agreed, setAgreed] = useState(false);
   const [captchaCode, setCaptchaCode] = useState('');
   const [captchaId, setCaptchaId] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
   const from = (location.state as any)?.from || '/home';
 
   const handleChange = (field: string) => (e: React.ChangeEvent<HTMLInputElement>) => {
     setFormData((prev) => ({ ...prev, [field]: e.target.value }));
     setError('');
+    // 清除字段级错误
+    if (fieldErrors[field]) {
+      setFieldErrors((prev) => {
+        const next = { ...prev };
+        delete next[field];
+        return next;
+      });
+    }
+  };
+
+  // 实时校验字段
+  const handleBlur = (field: string) => () => {
+    const value = formData[field as keyof typeof formData];
+    let fieldError = '';
+
+    switch (field) {
+      case 'username':
+        if (value && value.length < 3) {
+          fieldError = '用户名至少需要3个字符';
+        } else if (value && value.length > 50) {
+          fieldError = '用户名不能超过50个字符';
+        } else if (value && !/^[a-zA-Z0-9_]+$/.test(value)) {
+          fieldError = '用户名只能包含字母、数字和下划线';
+        }
+        break;
+      case 'email':
+        if (value && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
+          fieldError = '请输入有效的邮箱地址';
+        }
+        break;
+      case 'confirmPassword':
+        if (value && formData.password && value !== formData.password) {
+          fieldError = '两次输入的密码不一致';
+        }
+        break;
+    }
+
+    setFieldErrors((prev) => {
+      if (fieldError) {
+        return { ...prev, [field]: fieldError };
+      }
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
   };
 
   // 密码强度检测
@@ -40,11 +86,12 @@ function RegisterView() {
     if (pwd.length >= 8) score++;
     if (pwd.length >= 12) score++;
     if (/[A-Z]/.test(pwd)) score++;
+    if (/[a-z]/.test(pwd)) score++;
     if (/[0-9]/.test(pwd)) score++;
     if (/[^A-Za-z0-9]/.test(pwd)) score++;
 
     if (score <= 2) return { level: 1, label: '弱', color: 'bg-red-500' };
-    if (score <= 3) return { level: 2, label: '中', color: 'bg-amber-500' };
+    if (score <= 4) return { level: 2, label: '中', color: 'bg-amber-500' };
     return { level: 3, label: '强', color: 'bg-emerald-500' };
   };
 
@@ -82,6 +129,11 @@ function RegisterView() {
 
     if (!/[0-9]/.test(formData.password)) {
       setError('密码必须包含数字');
+      return;
+    }
+
+    if (!/[^A-Za-z0-9]/.test(formData.password)) {
+      setError('密码必须包含至少一个特殊字符（如!@#$%^&*等）');
       return;
     }
 
@@ -245,11 +297,18 @@ function RegisterView() {
                     type="text"
                     value={formData.username}
                     onChange={handleChange('username')}
+                    onBlur={handleBlur('username')}
                     placeholder="3-50个字符，仅字母、数字、下划线"
                     className="w-full pl-10 pr-4 py-3 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-primary-300 focus:ring-4 focus:ring-primary-500/10 transition-all placeholder:text-slate-400"
                   />
                 </div>
-                <p className="text-xs text-slate-400">3-50个字符，仅支持字母、数字、下划线</p>
+                {fieldErrors.username ? (
+                  <p className="text-xs text-red-500 mt-1">{fieldErrors.username}</p>
+                ) : formData.username && /^[a-zA-Z0-9_]{3,50}$/.test(formData.username) ? (
+                  <p className="text-xs text-emerald-500 mt-1">✓ 用户名格式正确</p>
+                ) : (
+                  <p className="text-xs text-slate-400">3-50个字符，仅支持字母、数字、下划线</p>
+                )}
               </div>
 
               {/* 邮箱 */}
@@ -263,10 +322,16 @@ function RegisterView() {
                     type="email"
                     value={formData.email}
                     onChange={handleChange('email')}
+                    onBlur={handleBlur('email')}
                     placeholder="请输入有效的邮箱地址（必填）"
                     className="w-full pl-10 pr-4 py-3 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-primary-300 focus:ring-4 focus:ring-primary-500/10 transition-all placeholder:text-slate-400"
                   />
                 </div>
+                {fieldErrors.email ? (
+                  <p className="text-xs text-red-500 mt-1">{fieldErrors.email}</p>
+                ) : formData.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email) ? (
+                  <p className="text-xs text-emerald-500 mt-1">✓ 邮箱格式正确</p>
+                ) : null}
               </div>
 
               {/* 密码 */}
@@ -280,7 +345,7 @@ function RegisterView() {
                     type={showPassword ? 'text' : 'password'}
                     value={formData.password}
                     onChange={handleChange('password')}
-                    placeholder="至少8位，必须包含字母和数字"
+                    placeholder="至少8位，必须包含字母、数字和特殊字符"
                     className="w-full pl-10 pr-12 py-3 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-primary-300 focus:ring-4 focus:ring-primary-500/10 transition-all placeholder:text-slate-400"
                   />
                   <button
@@ -291,7 +356,7 @@ function RegisterView() {
                     {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
                   </button>
                 </div>
-                <p className="text-xs text-slate-400">至少8位，必须包含字母和数字</p>
+                <p className="text-xs text-slate-400">至少8位，必须包含字母、数字和特殊字符</p>
                 {/* 密码强度 */}
                 {formData.password && (
                   <div className="flex items-center gap-2">
@@ -321,6 +386,7 @@ function RegisterView() {
                     type={showConfirmPassword ? 'text' : 'password'}
                     value={formData.confirmPassword}
                     onChange={handleChange('confirmPassword')}
+                    onBlur={handleBlur('confirmPassword')}
                     placeholder="请再次输入密码"
                     className="w-full pl-10 pr-12 py-3 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-primary-300 focus:ring-4 focus:ring-primary-500/10 transition-all placeholder:text-slate-400"
                   />
@@ -332,6 +398,11 @@ function RegisterView() {
                     {showConfirmPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
                   </button>
                 </div>
+                {fieldErrors.confirmPassword ? (
+                  <p className="text-xs text-red-500 mt-1">{fieldErrors.confirmPassword}</p>
+                ) : formData.confirmPassword && formData.confirmPassword === formData.password ? (
+                  <p className="text-xs text-emerald-500 mt-1">✓ 密码一致</p>
+                ) : null}
               </div>
 
               {/* 验证码 */}

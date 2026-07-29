@@ -65,6 +65,8 @@ function RiskCategoryTree({
             <div key={category.category_code}>
               {/* 分类标题 */}
               <div
+                role="button"
+                tabIndex={0}
                 className={clsx(
                   'flex items-center gap-2 px-2.5 py-2 rounded-lg cursor-pointer transition-colors',
                   isActive
@@ -72,20 +74,20 @@ function RiskCategoryTree({
                     : 'text-slate-600 hover:bg-slate-50'
                 )}
                 onClick={() => handleToggleCategory(category.category_code)}
-              >
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
                     handleToggleCategory(category.category_code);
-                  }}
-                  className="w-4 h-4 flex items-center justify-center text-slate-400"
-                >
+                  }
+                }}
+              >
+                <span className="w-4 h-4 flex items-center justify-center text-slate-400 flex-shrink-0">
                   {isExpanded ? (
                     <ChevronDown className="w-3.5 h-3.5" />
                   ) : (
                     <ChevronRight className="w-3.5 h-3.5" />
                   )}
-                </button>
+                </span>
                 <Icon className="w-4 h-4 flex-shrink-0" />
                 <span className="text-xs font-bold text-slate-400">{category.category_no}</span>
                 <span className="text-sm font-medium flex-1 truncate">{category.category_name}</span>
@@ -108,6 +110,8 @@ function RiskCategoryTree({
                       <div key={sub.sub_code}>
                         {/* 子分类标题 */}
                         <div
+                          role="button"
+                          tabIndex={0}
                           className={clsx(
                             'flex items-center gap-2 px-2 py-1.5 rounded-md cursor-pointer transition-colors text-sm',
                             isSubActive
@@ -115,20 +119,20 @@ function RiskCategoryTree({
                               : 'text-slate-500 hover:bg-slate-50 hover:text-slate-700'
                           )}
                           onClick={() => handleToggleSubCategory(category.category_code, sub.sub_code)}
-                        >
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
                               handleToggleSubCategory(category.category_code, sub.sub_code);
-                            }}
-                            className="w-3.5 h-3.5 flex items-center justify-center text-slate-300"
-                          >
+                            }
+                          }}
+                        >
+                          <span className="w-3.5 h-3.5 flex items-center justify-center text-slate-300 flex-shrink-0">
                             {isSubExpanded ? (
                               <ChevronDown className="w-3 h-3" />
                             ) : (
                               <ChevronRight className="w-3 h-3" />
                             )}
-                          </button>
+                          </span>
                           <span className="flex-1 truncate">{sub.sub_name}</span>
                           <span className="text-xs text-slate-400">{sub.risk_count}</span>
                           <span className={clsx(

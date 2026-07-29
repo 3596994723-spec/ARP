@@ -58,6 +58,12 @@ export interface ChatMessage {
   error_code?: number;
   error_suggestion?: string;
   error_retryable?: boolean;
+  attachedFiles?: Array<{
+    file_id: number;
+    original_filename: string;
+    file_size: number;
+    file_type: string;
+  }>;
   tool_calls?: Array<{
     name: string;
     status: 'pending' | 'running' | 'success' | 'failed';

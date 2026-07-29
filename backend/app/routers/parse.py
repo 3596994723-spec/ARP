@@ -180,27 +180,63 @@ def _get_task_file_info(task: UploadTask) -> dict:
 
 
 def _diagnose_from_error_message(error_msg: str, diagnostic_service) -> dict:
-    """根据错误消息推断错误类型"""
+    """根据错误消息推断错误类型，支持多层优先级匹配"""
     error_lower = error_msg.lower()
     
-    if any(kw in error_lower for kw in ["格式", "format", "不支持", "invalid file", "badzip"]):
-        category = ParseErrorCategory.FILE_FORMAT_ERROR
-    elif any(kw in error_lower for kw in ["损坏", "corrupt", "无法读取", "truncated"]):
-        category = ParseErrorCategory.FILE_CORRUPTED
-    elif any(kw in error_lower for kw in ["加密", "password", "encrypted", "保护"]):
-        category = ParseErrorCategory.FILE_ENCRYPTED
-    elif any(kw in error_lower for kw in ["太大", "too large", "超过", "size"]):
-        category = ParseErrorCategory.FILE_TOO_LARGE
-    elif any(kw in error_lower for kw in ["超时", "timeout"]):
-        category = ParseErrorCategory.PARSE_TIMEOUT
-    elif any(kw in error_lower for kw in ["工作表", "sheet", "找不到"]):
-        category = ParseErrorCategory.NO_VALID_SHEET
-    elif any(kw in error_lower for kw in ["表头", "header", "列名"]):
-        category = ParseErrorCategory.NO_HEADER_ROW
-    elif any(kw in error_lower for kw in ["数据行", "no data", "空"]):
-        category = ParseErrorCategory.NO_DATA_ROWS
-    elif any(kw in error_lower for kw in ["模板", "template", "不匹配"]):
+    # 优先级1：结构化解析失败但提取到文本（最常见的场景）
+    if any(kw in error_lower for kw in ["结构化解析未提取到", "未提取到财务报表数据", "未识别到财务报表", "langchain"]):
         category = ParseErrorCategory.UNKNOWN_TEMPLATE
+        error = diagnostic_service.create_error(category)
+        # 覆盖默认描述，给出更具体的说明
+        error.title = "未识别到标准财务报表格式"
+        error.description = (
+            "系统未能从文件中识别出标准格式的财务报表（资产负债表、利润表、现金流量表）。"
+            "已提取到文件文本内容，您可以在智能对话中直接提问。"
+        )
+        error.suggestions = [
+            "确认文件中包含「资产负债表」「利润表」「现金流量表」等标准财务报表",
+            "检查工作表名称是否清晰（如包含\"资产负债表\"等关键词）",
+            "确保报表采用标准格式：第一行为表头，下方为数据行",
+            "表头应包含「项目」「行次」「期末余额」「年初余额」等列名",
+            "如果是非标准格式，可在「智能对话」中直接上传文件并提问",
+        ]
+        return error
+    # 优先级2：文件损坏/无法读取（BadZipFile, 损坏的xlsx等）
+    elif any(kw in error_lower for kw in ["损坏", "corrupt", "无法读取", "truncated", "badzip", "bad zip", "not a zip file", "file is not a zip"]):
+        category = ParseErrorCategory.FILE_CORRUPTED
+    # 优先级3：文件加密/密码保护
+    elif any(kw in error_lower for kw in ["加密", "password", "encrypted", "保护", "decrypt", "密码"]):
+        category = ParseErrorCategory.FILE_ENCRYPTED
+    # 优先级4：文件格式不支持（不是有效的Excel文件）
+    elif any(kw in error_lower for kw in ["格式不支持", "unsupported format", "unsupported extension", "不支持的文件类型", "not supported", "无法识别文件", "invalid file format"]):
+        category = ParseErrorCategory.FILE_FORMAT_ERROR
+    # 优先级5：文件太大
+    elif any(kw in error_lower for kw in ["太大", "too large", "超过大小", "size limit", "exceed", "文件大小超过"]):
+        category = ParseErrorCategory.FILE_TOO_LARGE
+    # 优先级6：解析超时
+    elif any(kw in error_lower for kw in ["超时", "timeout", "timed out", "超时错误"]):
+        category = ParseErrorCategory.PARSE_TIMEOUT
+    # 优先级7：没有有效工作表
+    elif any(kw in error_lower for kw in ["工作表不存在", "sheet not found", "no sheet", "找不到工作表", "worksheet", "sheet name", "无效的工作表"]):
+        category = ParseErrorCategory.NO_VALID_SHEET
+    # 优先级8：没有表头行
+    elif any(kw in error_lower for kw in ["表头", "header", "列名", "column name", "找不到表头", "no header"]):
+        category = ParseErrorCategory.NO_HEADER_ROW
+    # 优先级9：没有数据行
+    elif any(kw in error_lower for kw in ["数据行为空", "no data row", "empty data", "无数据", "没有数据", "数据为空", "no data found"]):
+        category = ParseErrorCategory.NO_DATA_ROWS
+    # 优先级10：模板不匹配/列不匹配
+    elif any(kw in error_lower for kw in ["模板不匹配", "template mismatch", "列不匹配", "column mismatch", "unexpected column", "无法识别的模板", "结构不匹配"]):
+        category = ParseErrorCategory.UNKNOWN_TEMPLATE
+    # 优先级11：缺失必需科目
+    elif any(kw in error_lower for kw in ["缺少", "缺失", "missing", "required", "必需", "找不到", "not found"]):
+        category = ParseErrorCategory.MISSING_REQUIRED_ITEMS
+    # 优先级12：数值数据无效
+    elif any(kw in error_lower for kw in ["无效数值", "invalid number", "非数字", "nan", "value error", "类型错误", "type error"]):
+        category = ParseErrorCategory.INVALID_NUMERIC_DATA
+    # 优先级13：通用格式错误（兜底）
+    elif any(kw in error_lower for kw in ["格式", "format", "不支持", "invalid file", "badzip", "keyerror", "indexerror", "attributeerror"]):
+        category = ParseErrorCategory.FILE_FORMAT_ERROR
     else:
         category = ParseErrorCategory.SYSTEM_ERROR
     

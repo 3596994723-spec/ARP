@@ -117,6 +117,7 @@ class ParseResult:
     confidence: str = "high"
     parse_confidence: float = 0.0
     extra: Dict[str, Any] = field(default_factory=dict)
+    diagnostic: Optional[Dict[str, Any]] = None  # 诊断报告
 
 
 # ============================================================================
@@ -397,6 +398,62 @@ class FinanceParser:
 
             if not result.statements:
                 logger.warning(f"[Parser] 未识别到任何财务报表: {file_path}")
+                # 收集跳过的工作表信息
+                skipped_sheets = getattr(self, '_last_skipped_sheets', [])
+                if skipped_sheets:
+                    result.extra["skipped_sheets"] = skipped_sheets
+                    logger.warning(
+                        f"[Parser] 跳过了 {len(skipped_sheets)} 个工作表: "
+                        + "; ".join(f"{s['sheet_name']}: {s['reason']}" for s in skipped_sheets)
+                    )
+                # 调用诊断服务生成详细诊断报告
+                try:
+                    from app.services.parse_diagnostic_service import (
+                        get_diagnostic_service, ParseErrorCategory
+                    )
+                    diag_svc = get_diagnostic_service()
+                    errors = []
+                    warnings = []
+                    # 为每个被跳过的sheet生成诊断错误
+                    for s in skipped_sheets:
+                        reason = s.get("reason", "")
+                        # 根据跳过原因推断错误分类
+                        if "报表类型" in reason or "关键词" in reason:
+                            category = ParseErrorCategory.UNKNOWN_TEMPLATE
+                        elif "数据列" in reason:
+                            category = ParseErrorCategory.NO_HEADER_ROW
+                        elif "有效科目" in reason:
+                            category = ParseErrorCategory.NO_DATA_ROWS
+                        else:
+                            category = ParseErrorCategory.SYSTEM_ERROR
+                        err = diag_svc.create_error(
+                            category,
+                            affected_sheet=s["sheet_name"],
+                        )
+                        errors.append(err)
+                    if not errors:
+                        errors.append(diag_svc.create_error(
+                            ParseErrorCategory.UNKNOWN_TEMPLATE,
+                            affected_sheet=skipped_sheets[0]["sheet_name"] if skipped_sheets else None,
+                        ))
+                    report = diag_svc.create_report(
+                        success=False,
+                        errors=errors,
+                        warnings=warnings,
+                        file_info={"file_name": os.path.basename(file_path)},
+                    )
+                    result.diagnostic = diag_svc.report_to_dict(report)
+                    # 生成更详细的 error_message
+                    detail_parts = []
+                    for s in skipped_sheets[:3]:
+                        detail_parts.append(f"工作表'{s['sheet_name']}': {s['reason']}")
+                    if len(skipped_sheets) > 3:
+                        detail_parts.append(f"... 以及其他 {len(skipped_sheets) - 3} 个工作表")
+                    if detail_parts:
+                        result.error_message = "未识别到标准财务报表格式。\n" + "\n".join(detail_parts)
+                    logger.info(f"[Parser] 生成诊断报告: {report.summary}")
+                except Exception as diag_err:
+                    logger.warning(f"[Parser] 诊断服务调用失败: {diag_err}")
                 # 尝试 LangChain 加载器作为 fallback（所有文件类型）
                 logger.info(f"[Parser] 结构化解析未提取到数据，尝试 LangChain 加载器...")
                 try:
@@ -454,27 +511,129 @@ class FinanceParser:
         """
         解析Excel格式的财务报表（.xlsx/.xls）
 
+        两阶段策略：
+        1. 先用 data_only=True 读取缓存的数值
+        2. 如果解析结果为0条，可能是因为公式无缓存值，回退到 data_only=False 重试
+
         Args:
             file_path: Excel文件路径
 
         Returns:
             List[ParsedStatement] 解析出的报表列表
         """
-        wb = load_workbook(file_path, data_only=True, read_only=False)
         statements: List[ParsedStatement] = []
+        skipped_sheets: List[Dict[str, str]] = []  # 记录被跳过的sheet及原因
 
+        # 阶段1：使用 data_only=True（读取缓存的数值，这是最常见的情况）
+        wb = self._load_workbook_safe(file_path)
         try:
-            for sheet_name in wb.sheetnames:
-                ws = wb[sheet_name]
-                statement = self._parse_sheet(ws, sheet_name)
-                if statement and len(statement.items) > 0:
-                    statements.append(statement)
+            statements, skipped_sheets = self._parse_workbook(wb, file_path)
         finally:
             wb.close()
 
+        # 阶段2：如果阶段1没有解析出任何报表，尝试 data_only=False（公式无缓存值的情况）
+        if not statements:
+            logger.warning(
+                f"[Parser] data_only=True 未解析到任何报表，"
+                f"尝试 data_only=False 回退... 跳过原因: "
+                + "; ".join(f"{s['sheet_name']}: {s['reason']}" for s in skipped_sheets[:5])
+            )
+            try:
+                wb2 = self._load_workbook_safe(file_path, force_data_only_false=True)
+                try:
+                    statements2, skipped_sheets2 = self._parse_workbook(wb2, file_path)
+                    if statements2:
+                        logger.info(
+                            f"[Parser] data_only=False 回退成功，解析到 "
+                            f"{len(statements2)} 个报表"
+                        )
+                        statements = statements2
+                        skipped_sheets = skipped_sheets2
+                    else:
+                        logger.warning(
+                            f"[Parser] data_only=False 回退也失败，跳过原因: "
+                            + "; ".join(f"{s['sheet_name']}: {s['reason']}" for s in skipped_sheets2[:5])
+                        )
+                finally:
+                    wb2.close()
+            except Exception as e:
+                logger.warning(f"[Parser] data_only=False 回退加载失败: {e}")
+
+        # 将跳过信息保存到返回结果中（通过外层 parse_file 设置）
+        self._last_skipped_sheets = skipped_sheets
+
         return statements
 
-    def _parse_sheet(self, ws: Worksheet, sheet_name: str) -> Optional[ParsedStatement]:
+    def _parse_workbook(self, wb, file_path: str) -> Tuple[List[ParsedStatement], List[Dict[str, str]]]:
+        """
+        遍历工作簿的所有Sheet并解析
+
+        Returns:
+            (解析出的报表列表, 被跳过的Sheet信息列表)
+        """
+        statements: List[ParsedStatement] = []
+        skipped_sheets: List[Dict[str, str]] = []
+
+        for sheet_name in wb.sheetnames:
+            ws = wb[sheet_name]
+            # 记录前5行内容用于调试
+            preview_rows = []
+            for row in range(1, min(6, ws.max_row or 0) + 1):
+                row_vals = []
+                for col in range(1, min(8, ws.max_column or 0) + 1):
+                    cell_val = ws.cell(row=row, column=col).value
+                    if cell_val is not None:
+                        val_str = str(cell_val)[:40]
+                        row_vals.append(f"C{col}={val_str}")
+                if row_vals:
+                    preview_rows.append(f"  R{row}: {', '.join(row_vals)}")
+            logger.info(
+                f"[Parser] 正在解析 Sheet '{sheet_name}'，"
+                f"行数={ws.max_row}，列数={ws.max_column}，"
+                f"合并单元格={len(ws.merged_cells.ranges) if ws.merged_cells else 0}"
+            )
+            if preview_rows:
+                logger.info(f"[Parser] Sheet '{sheet_name}' 内容预览:\n" + "\n".join(preview_rows))
+            statement, skip_reason = self._parse_sheet(ws, sheet_name)
+            if statement and len(statement.items) > 0:
+                statements.append(statement)
+                logger.info(
+                    f"[Parser] Sheet '{sheet_name}' 解析成功，"
+                    f"报表类型={statement.statement_type}，科目数={len(statement.items)}"
+                )
+            elif skip_reason:
+                skipped_sheets.append({
+                    "sheet_name": sheet_name,
+                    "reason": skip_reason,
+                })
+                logger.warning(f"[Parser] 跳过 Sheet '{sheet_name}': {skip_reason}")
+
+        return statements, skipped_sheets
+
+    def _load_workbook_safe(self, file_path: str, force_data_only_false: bool = False):
+        """
+        安全加载 Excel 工作簿
+
+        Args:
+            file_path: Excel文件路径
+            force_data_only_false: 强制使用 data_only=False（用于回退重试）
+
+        Returns:
+            openpyxl Workbook 对象
+        """
+        data_only = not force_data_only_false
+        mode_label = "data_only=False(读取公式)" if force_data_only_false else "data_only=True(读取缓存值)"
+        logger.info(f"[Parser] 加载工作簿: {mode_label}, 文件={os.path.basename(file_path)}")
+
+        try:
+            wb = load_workbook(file_path, data_only=data_only, read_only=False)
+        except Exception as e:
+            logger.error(f"[Parser] 工作簿加载失败: {e}")
+            raise
+
+        return wb
+
+    def _parse_sheet(self, ws: Worksheet, sheet_name: str) -> Tuple[Optional[ParsedStatement], Optional[str]]:
         """
         解析单个Sheet，判断报表类型并提取数据
 
@@ -483,12 +642,26 @@ class FinanceParser:
             sheet_name: Sheet名称
 
         Returns:
-            ParsedStatement 或 None（如果不是财务报表）
+            (ParsedStatement 或 None, 跳过原因 或 None)
         """
+        # 预处理合并单元格：将值填充到所有合并区域
+        self._fill_merged_cells(ws, sheet_name)
+
         # 第一步：识别报表类型
         statement_type = self._detect_statement_type(ws, sheet_name)
         if not statement_type:
-            return None
+            # 记录更多调试信息：Sheet 名和前几行内容
+            sample_text = ""
+            for row in range(1, min(6, ws.max_row or 0) + 1):
+                for col in range(1, min(6, ws.max_column or 0) + 1):
+                    v = ws.cell(row=row, column=col).value
+                    if v and isinstance(v, str):
+                        sample_text += v[:30] + " | "
+            logger.warning(
+                f"[Parser] Sheet '{sheet_name}' 报表类型识别失败。"
+                f"Sheet名='{sheet_name}', 前5行采样='{sample_text[:200]}'"
+            )
+            return None, f"无法识别报表类型（Sheet名和内容均不包含资产负债表/利润表/现金流量表等关键词）"
 
         statement_name = STATEMENT_TYPE_NAMES.get(statement_type, statement_type)
 
@@ -498,8 +671,13 @@ class FinanceParser:
         )
 
         if name_col == 0 or value_col == 0 or data_start_row >= data_end_row:
-            logger.debug(f"[Parser] Sheet '{sheet_name}' 数据列检测失败")
-            return None
+            logger.warning(
+                f"[Parser] Sheet '{sheet_name}' 数据列检测失败: "
+                f"name_col={name_col}, value_col={value_col}, "
+                f"data_start_row={data_start_row}, data_end_row={data_end_row}, "
+                f"max_row={ws.max_row}, max_col={ws.max_column}"
+            )
+            return None, "数据列检测失败（未找到科目名列、数值列或数据区域）"
 
         # 第三步：提取并映射科目
         items = self._extract_items(
@@ -508,8 +686,19 @@ class FinanceParser:
         )
 
         if not items:
-            logger.debug(f"[Parser] Sheet '{sheet_name}' 未提取到有效科目")
-            return None
+            # 记录采样数据用于调试
+            sample_items = []
+            for row in range(data_start_row, min(data_start_row + 5, data_end_row + 1)):
+                name_val = ws.cell(row=row, column=name_col).value
+                val = ws.cell(row=row, column=value_col).value
+                sample_items.append(f"R{row}: name='{str(name_val)[:30] if name_val else 'None'}', val='{str(val)[:30] if val is not None else 'None'}'")
+            logger.warning(
+                f"[Parser] Sheet '{sheet_name}' 未提取到有效科目（类型={statement_type}）。"
+                f"数据范围: 行{data_start_row}-{data_end_row}, "
+                f"科目列={name_col}, 数值列={value_col}。"
+                f"采样: {'; '.join(sample_items)}"
+            )
+            return None, "未提取到有效科目（科目名称无法匹配标准科目词典，或数值格式无法识别）"
 
         # 第四步：计算整体置信度
         confidences = [item.confidence for item in items]
@@ -532,13 +721,62 @@ class FinanceParser:
             prev_value_col=prev_value_col,
             currency_unit=currency_unit,
             period_text=period_text,
-        )
+        ), None  # 成功时无跳过原因
+
+    def _fill_merged_cells(self, ws: Worksheet, sheet_name: str = ""):
+        """
+        预处理合并单元格：将合并区域左上角的值填充到所有位置
+
+        避免因合并单元格导致标题、科目名称、数值等数据丢失。
+        注意：openpyxl 的 MergedCell 的 value 是只读的，
+        因此需要先记录值，再取消合并，最后设置值。
+        """
+        if not ws.merged_cells:
+            return
+
+        merged_ranges = list(ws.merged_cells.ranges)
+        # 先记录所有合并区域的左上角值
+        merge_values = []
+        for merged_range in merged_ranges:
+            min_row = merged_range.min_row
+            min_col = merged_range.min_col
+            top_left_val = ws.cell(row=min_row, column=min_col).value
+            if top_left_val is not None:
+                merge_values.append((merged_range, top_left_val))
+
+        if not merge_values:
+            return
+
+        # 取消所有合并（必须先取消合并才能设置 MergedCell 的值）
+        for merged_range in merged_ranges:
+            try:
+                ws.unmerge_cells(range_string=str(merged_range))
+            except Exception:
+                pass
+
+        # 填充值到原合并区域的所有单元格
+        filled_count = 0
+        for merged_range, top_left_val in merge_values:
+            for row in range(merged_range.min_row, merged_range.max_row + 1):
+                for col in range(merged_range.min_col, merged_range.max_col + 1):
+                    if row == merged_range.min_row and col == merged_range.min_col:
+                        continue  # 跳过左上角本身
+                    cell = ws.cell(row=row, column=col)
+                    if cell.value is None:
+                        cell.value = top_left_val
+                        filled_count += 1
+
+        if filled_count > 0:
+            logger.info(
+                f"[Parser] Sheet '{sheet_name}' 处理了 {len(merge_values)} 个合并区域，"
+                f"填充了 {filled_count} 个单元格"
+            )
 
     def _detect_statement_type(self, ws: Worksheet, sheet_name: str) -> Optional[str]:
         """
         识别报表类型
 
-        先根据Sheet名判断，再根据内容特征判断。
+        先根据Sheet名判断，再根据内容特征判断，最后根据科目名称推断。
         """
         sheet_name_lower = sheet_name.lower()
 
@@ -546,14 +784,14 @@ class FinanceParser:
         for stmt_type, keywords in STATEMENT_TYPE_KEYWORDS.items():
             for kw in keywords:
                 if kw.lower() in sheet_name_lower:
-                    logger.debug(f"[Parser] Sheet名匹配报表类型: {sheet_name} -> {stmt_type}")
+                    logger.info(f"[Parser] Sheet名匹配报表类型: {sheet_name} -> {stmt_type}")
                     return stmt_type
 
-        # 2. 根据前10行内容匹配
-        max_rows = min(10, ws.max_row or 0)
+        # 2. 根据前20行内容匹配（扩展范围）
+        max_rows = min(20, ws.max_row or 0)
         header_text = ""
         for row in range(1, max_rows + 1):
-            for col in range(1, min(10, ws.max_column or 5) + 1):
+            for col in range(1, min(15, ws.max_column or 5) + 1):
                 cell_val = ws.cell(row=row, column=col).value
                 if cell_val and isinstance(cell_val, str):
                     header_text += cell_val + " "
@@ -562,10 +800,99 @@ class FinanceParser:
         for stmt_type, keywords in STATEMENT_TYPE_KEYWORDS.items():
             for kw in keywords:
                 if kw.lower() in header_text_lower:
-                    logger.debug(f"[Parser] 内容匹配报表类型: {sheet_name} -> {stmt_type}")
+                    logger.info(f"[Parser] 内容匹配报表类型: {sheet_name} -> {stmt_type}")
                     return stmt_type
 
+        # 3. 回退：根据科目名称内容推断报表类型
+        #    扫描前50行第一列，根据科目名称特征推断
+        inferred_type = self._infer_statement_type_from_subjects(ws, sheet_name)
+        if inferred_type:
+            logger.info(f"[Parser] 科目名称推断报表类型: {sheet_name} -> {inferred_type}")
+            return inferred_type
+
         return None
+
+    def _infer_statement_type_from_subjects(self, ws: Worksheet, sheet_name: str) -> Optional[str]:
+        """
+        根据科目名称内容推断报表类型（回退策略）
+
+        扫描前50行第1列，根据科目名称关键词匹配来推断报表类型。
+        例如：包含"货币资金"、"应收账款"、"固定资产" → 资产负债表
+              包含"营业收入"、"营业成本"、"净利润" → 利润表
+              包含"经营活动"、"投资活动"、"筹资活动" → 现金流量表
+        """
+        max_row = min(ws.max_row or 0, 50)
+        if max_row == 0:
+            return None
+
+        # 收集所有文本内容
+        all_text = ""
+        for row in range(1, max_row + 1):
+            for col in range(1, min(ws.max_column or 5, 5) + 1):
+                val = ws.cell(row=row, column=col).value
+                if val and isinstance(val, str):
+                    all_text += val + " "
+
+        if not all_text.strip():
+            return None
+
+        # 定义每种报表类型的特征科目关键词
+        stmt_subject_keywords: Dict[str, List[str]] = {
+            "balance_sheet": [
+                "货币资金", "应收账款", "固定资产", "无形资产", "存货",
+                "流动负债", "短期借款", "应付账款", "所有者权益", "实收资本",
+                "资产总计", "负债合计", "流动资产", "非流动资产",
+                "应收票据", "预付款项", "其他应收款", "长期股权投资",
+                "在建工程", "递延所得税", "应付票据", "预收款项",
+                "应付职工薪酬", "应交税费", "长期借款", "资本公积",
+                "盈余公积", "未分配利润", "一年内到期",
+            ],
+            "income_statement": [
+                "营业收入", "营业成本", "销售费用", "管理费用", "财务费用",
+                "投资收益", "营业利润", "利润总额", "所得税费用", "净利润",
+                "主营业务收入", "主营业务成本", "税金及附加", "研发费用",
+                "资产减值损失", "公允价值变动", "营业外收入", "营业外支出",
+                "每股收益", "综合收益",
+            ],
+            "cash_flow_statement": [
+                "经营活动", "投资活动", "筹资活动", "现金流量",
+                "销售商品、提供劳务", "收到的税费返还", "购买商品、接受劳务",
+                "支付给职工", "支付的各项税费", "收回投资",
+                "取得投资收益", "处置固定资产", "取得借款",
+                "偿还债务", "分配股利", "现金及现金等价物",
+                "汇率变动", "期初现金", "期末现金",
+            ],
+        }
+
+        # 计算每种类型的匹配得分
+        scores: Dict[str, int] = {}
+        for stmt_type, keywords in stmt_subject_keywords.items():
+            score = 0
+            for kw in keywords:
+                if kw in all_text:
+                    score += 1
+            if score > 0:
+                scores[stmt_type] = score
+
+        if not scores:
+            logger.debug(f"[Parser] Sheet '{sheet_name}' 科目名称推断失败：无匹配关键词")
+            return None
+
+        # 返回得分最高的类型（需要至少匹配2个关键词才可信）
+        best_type = max(scores, key=scores.get)
+        best_score = scores[best_type]
+        if best_score < 2:
+            logger.debug(
+                f"[Parser] Sheet '{sheet_name}' 科目名称推断得分过低: "
+                + ", ".join(f"{t}={s}" for t, s in scores.items())
+            )
+            return None
+
+        logger.info(
+            f"[Parser] Sheet '{sheet_name}' 科目名称推断: "
+            + ", ".join(f"{t}={s}" for t, s in sorted(scores.items(), key=lambda x: -x[1]))
+        )
+        return best_type
 
     def _detect_data_columns(
         self, ws: Worksheet
@@ -590,18 +917,44 @@ class FinanceParser:
 
         # 在前20行内找表头行和科目名列
         header_row = 0
+        # 第一优先级：查找"项目"/"科目"/"项目名称"等实际科目名列
+        primary_keywords = ["项目", "科目", "项目名称", "项 目", "项 目 名 称"]
         for row in range(1, min(20, max_row) + 1):
-            # 检查这一行是否有"项目"、"科目"等字样
             for col in range(1, min(max_col, 10) + 1):
                 val = ws.cell(row=row, column=col).value
                 if val and isinstance(val, str):
                     val_clean = val.strip()
-                    if any(kw in val_clean for kw in ["项目", "科目", "行次", "项目名称", "项 目"]):
+                    if any(kw in val_clean for kw in primary_keywords):
                         name_col = col
                         header_row = row
                         break
             if name_col > 0:
                 break
+
+        # 第二优先级：如果只找到"行次"列，继续向右找实际的科目名列
+        if name_col == 0:
+            for row in range(1, min(20, max_row) + 1):
+                for col in range(1, min(max_col, 10) + 1):
+                    val = ws.cell(row=row, column=col).value
+                    if val and isinstance(val, str):
+                        val_clean = val.strip()
+                        if "行次" in val_clean:
+                            # "行次"列找到了，继续向右找科目名列
+                            for next_col in range(col + 1, min(max_col, 10) + 1):
+                                next_val = ws.cell(row=row, column=next_col).value
+                                if next_val and isinstance(next_val, str):
+                                    next_clean = next_val.strip()
+                                    if any(kw in next_clean for kw in primary_keywords):
+                                        name_col = next_col
+                                        header_row = row
+                                        break
+                            # 没找到的话，默认行次右侧第一列为科目列
+                            if name_col == 0 and col + 1 <= max_col:
+                                name_col = col + 1
+                                header_row = row
+                            break
+                if name_col > 0:
+                    break
 
         # 如果没找到明确的科目列，默认第1列为科目列
         if name_col == 0:
@@ -615,23 +968,26 @@ class FinanceParser:
 
         # 找数值列：科目列右边的数值列
         # 通常有两列数值：期初/期末 或 本期/上期
+        # 使用 _to_float 转换，支持数字、字符串数字、百分比、公式结果等格式
         numeric_cols = []
         for col in range(name_col + 1, min(max_col, name_col + 6) + 1):
             numeric_count = 0
             for row in range(header_row + 1, min(header_row + 20, max_row) + 1):
                 val = ws.cell(row=row, column=col).value
-                if isinstance(val, (int, float)) and val != 0:
+                float_val = self._to_float(val)
+                if float_val is not None and float_val != 0:
                     numeric_count += 1
             if numeric_count >= 3:
                 numeric_cols.append((col, numeric_count))
 
         if not numeric_cols:
-            # 尝试查找包含0的列
+            # 尝试查找包含0的列（也使用 _to_float 转换）
             for col in range(name_col + 1, min(max_col, name_col + 6) + 1):
                 numeric_count = 0
                 for row in range(header_row + 1, min(header_row + 20, max_row) + 1):
                     val = ws.cell(row=row, column=col).value
-                    if isinstance(val, (int, float)):
+                    float_val = self._to_float(val)
+                    if float_val is not None:
                         numeric_count += 1
                 if numeric_count >= 3:
                     numeric_cols.append((col, numeric_count))
@@ -660,12 +1016,14 @@ class FinanceParser:
             prev_value_col = 0
 
         # 找数据起始行和结束行
-        data_start_row = header_row + 1
-        for row in range(header_row + 1, min(max_row, 30) + 1):
+        # 使用 _to_float 进行数值检测，兼容字符串数字、百分比等格式
+        data_start_row = header_row + 1 if header_row > 0 else 1
+        for row in range(data_start_row, min(max_row, 30) + 1):
             name_val = ws.cell(row=row, column=name_col).value
             val = ws.cell(row=row, column=value_col).value
             if name_val and isinstance(name_val, str) and name_val.strip():
-                if isinstance(val, (int, float)) or val is not None:
+                float_val = self._to_float(val)
+                if float_val is not None or val is not None:
                     data_start_row = row
                     break
 
@@ -674,7 +1032,8 @@ class FinanceParser:
             name_val = ws.cell(row=row, column=name_col).value
             if name_val and isinstance(name_val, str) and name_val.strip():
                 val = ws.cell(row=row, column=value_col).value
-                if isinstance(val, (int, float)) or val is not None:
+                float_val = self._to_float(val)
+                if float_val is not None or val is not None:
                     data_end_row = row
                     break
 
@@ -764,7 +1123,7 @@ class FinanceParser:
                 )
                 items.append(item)
 
-        logger.debug(
+        logger.info(
             f"[Parser] {sheet_name} 提取到 {len(items)} 个科目"
         )
         return items
@@ -850,7 +1209,7 @@ class FinanceParser:
         """
         清理科目名称
 
-        去除空格、特殊符号、行次号等。
+        去除空格、行号前缀、特殊符号等，但保留科目名称中的数字（如"1年内到期的非流动资产"）。
         """
         if not name:
             return ""
@@ -858,8 +1217,12 @@ class FinanceParser:
         # 去除首尾空格
         name = name.strip()
 
-        # 去除行号前缀，如 "1、" "2." "(1)"
-        name = re.sub(r'^[\d\s\.\、\(\)（）]+', '', name)
+        # 去除行号前缀，如 "1、" "2." "1)" "(1)" "（1）"
+        # 只匹配数字+标点符号的行号格式，不匹配数字+中文的科目名
+        name = re.sub(r'^[\d]+[、\s\.\)）]|^[（(][\d]+[）)]\s?', '', name)
+
+        # 去除中文序号前缀，如 "一、" "二、" "（一）" "(1)" "一、"
+        name = re.sub(r'^[一二三四五六七八九十]+[、，\s]?|^[（(][一二三四五六七八九十\d]+[）)]\s?', '', name)
 
         # 去除其中的空格
         name = re.sub(r'\s+', '', name)
@@ -886,8 +1249,20 @@ class FinanceParser:
             if not s:
                 return None
 
-            # 去除千分位逗号
-            s = s.replace(',', '').replace('，', '')
+            # 百分比格式：12.5% -> 0.125
+            if s.endswith('%'):
+                s = s[:-1].strip()
+                try:
+                    return float(s) / 100.0
+                except ValueError:
+                    return None
+
+            # 负数在后面的格式：123.45- -> -123.45
+            if s.endswith('-') and len(s) > 1:
+                s = '-' + s[:-1]
+
+            # 去除千分位逗号和空格分隔
+            s = s.replace(',', '').replace('，', '').replace(' ', '')
 
             # 负数用括号表示，如 (123.45)
             if s.startswith('(') and s.endswith(')'):
@@ -896,8 +1271,21 @@ class FinanceParser:
             # 去除货币符号
             s = s.replace('￥', '').replace('¥', '').replace('$', '')
 
-            # 去除单位后缀
+            # 去除单位后缀（万元、元等）
             s = re.sub(r'[元万元]$', '', s)
+
+            # 科学计数法：1.23E+06 -> 1230000
+            if re.match(r'^-?[\d.]+[eE][+-]?\d+$', s):
+                try:
+                    return float(s)
+                except ValueError:
+                    pass
+
+            # 尝试提取纯数字（处理混合文字如 "约1,234万元"）
+            if not re.match(r'^-?[\d.]+$', s):
+                match = re.search(r'-?[\d,.]+', s)
+                if match:
+                    s = match.group().replace(',', '').replace('，', '')
 
             try:
                 return float(s)
@@ -1251,8 +1639,8 @@ class FinanceParser:
         prev_col_by_header = -1
         if header_row_idx >= 0:
             header_row = rows[header_row_idx]
-            current_keywords = ["期末余额", "期末数", "本期金额", "本期数", "年末余额", "年末数", "本月数", "本年金额", "本年数"]
-            prev_keywords = ["期初余额", "期初数", "上期金额", "上期数", "年初余额", "年初数", "上月数", "上年金额", "上年数"]
+            current_keywords = ["期末余额", "期末数", "期末", "本期金额", "本期数", "本期", "年末余额", "年末数", "本月数", "本年金额", "本年数", "本年"]
+            prev_keywords = ["期初余额", "期初数", "期初", "上期金额", "上期数", "上期", "年初余额", "年初数", "上月数", "上年金额", "上年数", "上年"]
             for col_idx, _ in numeric_cols:
                 if col_idx < len(header_row) and header_row[col_idx]:
                     header_text = str(header_row[col_idx]).strip()
@@ -1363,14 +1751,33 @@ class FinanceParser:
         if not all_tables_data:
             raise ValueError("PDF中未检测到可提取的财务表格，建议上传Excel版本")
 
-        # 对每个表格尝试识别和提取财务数据
-        best_items: List[ParsedItem] = []
-        best_statement_type = "balance_sheet"
-        best_statement_name = "资产负债表"
-        best_currency = "元"
-        best_period = ""
-        best_matched_count = 0
+        # 提取所有页面文本，用于检测全局元信息（货币单位、期间等）
+        global_currency = "元"
+        global_period = ""
+        try:
+            with pdfplumber.open(file_path) as pdf:
+                all_text = ""
+                for page in pdf.pages:
+                    text = page.extract_text()
+                    if text:
+                        all_text += text + "\n"
+                if "万元" in all_text:
+                    global_currency = "万元"
+                # 检测期间：优先匹配 "2024年1月1日 至 2024年12月31日" 格式
+                m = re.search(r'(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日.*?(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日', all_text)
+                if m:
+                    global_period = f"{m.group(1)}年度"
+                else:
+                    m = re.search(r'(\d{4})\s*年度?', all_text)
+                    if m:
+                        global_period = f"{m.group(1)}年度"
+        except Exception as e:
+            logger.warning(f"[PDF Parser] 全局文本提取失败: {e}")
 
+        # 按报表类型分组匹配结果: {statement_type: (best_items, best_currency, best_period)}
+        type_results: Dict[str, Tuple[List[ParsedItem], str, str, int]] = {}
+
+        # 第一轮：按检测到的报表类型匹配
         for table in all_tables_data:
             # 识别报表类型
             table_text = ""
@@ -1388,17 +1795,14 @@ class FinanceParser:
                 if detected_type != "balance_sheet":
                     break
 
-            # 检测货币单位和期间
-            currency_unit = "元"
-            period_text = ""
+            # 检测货币单位和期间（优先使用表格内检测，fallback到全局）
+            currency_unit = global_currency
+            period_text = global_period
             if "万元" in table_text:
                 currency_unit = "万元"
             m = re.search(r'(\d{4})\s*年度?', table_text)
             if m:
                 period_text = f"{m.group(1)}年度"
-            m = re.search(r'(\d{4})\s*年\s*(\d{1,2})\s*月', table_text)
-            if m:
-                period_text = f"{m.group(1)}年{m.group(2)}月"
 
             # 识别表头行和数据列
             header_idx, name_col, value_col, prev_value_col = self._detect_pdf_table_columns(table)
@@ -1449,102 +1853,137 @@ class FinanceParser:
                     )
                     items.append(item)
 
-            if len(items) > best_matched_count:
-                best_matched_count = len(items)
-                best_items = items
-                best_statement_type = detected_type
-                best_statement_name = STATEMENT_TYPE_NAMES.get(detected_type, "财务报表")
-                best_currency = currency_unit
-                best_period = period_text
+            if items:
+                existing = type_results.get(detected_type)
+                if not existing or len(items) > existing[3]:
+                    type_results[detected_type] = (items, currency_unit, period_text, len(items))
 
-        # 如果没有找到好的匹配，尝试跨报表类型匹配
-        if best_matched_count < 10:
-            for table in all_tables_data:
-                for stmt_type in ["balance_sheet", "income_statement", "cash_flow_statement"]:
-                    subjects_list = STATEMENT_SUBJECTS[stmt_type]
-                    subject_map = self._subject_maps[stmt_type]
+        # 第二轮：对未分类或匹配不足的表格，尝试跨报表类型匹配
+        all_type_keys = ["balance_sheet", "income_statement", "cash_flow_statement"]
+        for table in all_tables_data:
+            table_text = ""
+            for row in table[:10]:
+                for cell in row[:10]:
+                    if cell:
+                        table_text += str(cell) + " "
 
-                    header_idx, name_col, value_col, prev_value_col = self._detect_pdf_table_columns(table)
-                    if name_col < 0 or value_col < 0:
+            for stmt_type in all_type_keys:
+                existing = type_results.get(stmt_type)
+                if existing and existing[3] >= 10:
+                    continue  # 已有足够匹配，跳过
+
+                subjects_list = STATEMENT_SUBJECTS[stmt_type]
+                subject_map = self._subject_maps[stmt_type]
+
+                header_idx, name_col, value_col, prev_value_col = self._detect_pdf_table_columns(table)
+                if name_col < 0 or value_col < 0:
+                    continue
+
+                items = []
+                for row_idx in range(header_idx + 1, len(table)):
+                    row = table[row_idx]
+                    if name_col >= len(row) or row[name_col] is None:
                         continue
+                    raw_name = str(row[name_col]).strip() if row[name_col] else ""
+                    clean_name = self._clean_subject_name(raw_name)
+                    if not clean_name:
+                        continue
+                    value = self._to_float(str(row[value_col])) if value_col < len(row) and row[value_col] else None
+                    prev_value = self._to_float(str(row[prev_value_col])) if prev_value_col >= 0 and prev_value_col < len(row) and row[prev_value_col] else None
+                    if value is None and prev_value is None:
+                        continue
+                    std_name, std_code, confidence = self._match_subject(
+                        clean_name, stmt_type, subject_map, subjects_list
+                    )
+                    if confidence > 0:
+                        items.append(ParsedItem(
+                            subject_name=std_name,
+                            subject_code=std_code,
+                            subject_name_raw=raw_name,
+                            value=value,
+                            previous_value=prev_value,
+                            cell_address=f"PDF_R{row_idx+1}",
+                            row=row_idx + 1,
+                            col=value_col + 1,
+                            confidence=confidence,
+                        ))
 
-                    items = []
-                    for row_idx in range(header_idx + 1, len(table)):
-                        row = table[row_idx]
-                        if name_col >= len(row) or row[name_col] is None:
-                            continue
-                        raw_name = str(row[name_col]).strip() if row[name_col] else ""
-                        clean_name = self._clean_subject_name(raw_name)
-                        if not clean_name:
-                            continue
-                        value = self._to_float(str(row[value_col])) if value_col < len(row) and row[value_col] else None
-                        prev_value = self._to_float(str(row[prev_value_col])) if prev_value_col >= 0 and prev_value_col < len(row) and row[prev_value_col] else None
-                        if value is None and prev_value is None:
-                            continue
-                        std_name, std_code, confidence = self._match_subject(
-                            clean_name, stmt_type, subject_map, subjects_list
-                        )
-                        if confidence > 0:
-                            items.append(ParsedItem(
-                                subject_name=std_name,
-                                subject_code=std_code,
-                                subject_name_raw=raw_name,
-                                value=value,
-                                previous_value=prev_value,
-                                cell_address=f"PDF_R{row_idx+1}",
-                                row=row_idx + 1,
-                                col=value_col + 1,
-                                confidence=confidence,
-                            ))
+                if items and (not existing or len(items) > existing[3]):
+                    currency_unit = global_currency
+                    period_text = global_period
+                    if "万元" in table_text:
+                        currency_unit = "万元"
+                    m = re.search(r'(\d{4})\s*年度?', table_text)
+                    if m:
+                        period_text = f"{m.group(1)}年度"
+                    type_results[stmt_type] = (items, currency_unit, period_text, len(items))
 
-                    if len(items) > best_matched_count:
-                        best_matched_count = len(items)
-                        best_items = items
-                        best_statement_type = stmt_type
-                        best_statement_name = STATEMENT_TYPE_NAMES.get(stmt_type, "财务报表")
-
-        if not best_items:
+        if not type_results:
             raise ValueError("PDF中未检测到可提取的财务表格，建议上传Excel版本")
 
-        # 计算置信度标签
-        if best_matched_count >= 20:
+        # 为每种报表类型创建 ParsedStatement
+        total_items = 0
+        total_confidence = 0.0
+        for stmt_type in all_type_keys:
+            result_data = type_results.get(stmt_type)
+            if not result_data:
+                continue
+
+            items, currency_unit, period_text, matched_count = result_data
+
+            if matched_count >= 20:
+                stmt_confidence_label = "high"
+            elif matched_count >= 10:
+                stmt_confidence_label = "medium"
+            else:
+                stmt_confidence_label = "low"
+
+            confidences = [item.confidence for item in items]
+            avg_confidence = sum(confidences) / len(confidences) if confidences else 0
+            total_confidence += avg_confidence * len(items)
+            total_items += len(items)
+
+            extra_info: Dict[str, Any] = {}
+            if stmt_confidence_label == "low":
+                extra_info["warning"] = (
+                    f"PDF解析仅匹配到{matched_count}个科目，解析置信度较低，建议上传Excel版本以获得更准确的结果"
+                )
+            elif stmt_confidence_label == "medium":
+                extra_info["info"] = f"PDF解析匹配到{matched_count}个科目，建议核对关键数据"
+
+            statement = ParsedStatement(
+                statement_type=stmt_type,
+                statement_name=STATEMENT_TYPE_NAMES.get(stmt_type, "财务报表"),
+                sheet_name="PDF",
+                items=items,
+                total_items=len(items),
+                parse_confidence=round(avg_confidence, 4),
+                data_start_row=1,
+                data_end_row=len(items),
+                value_col=0,
+                prev_value_col=0,
+                currency_unit=currency_unit,
+                period_text=period_text,
+                extra=extra_info,
+            )
+            statements.append(statement)
+            logger.info(
+                f"[PDF Parser] {statement.statement_name} 解析完成，"
+                f"共提取 {len(items)} 个科目，置信度: {stmt_confidence_label}"
+            )
+
+        # 计算整体置信度标签
+        overall_avg_confidence = total_confidence / total_items if total_items > 0 else 0
+        if total_items >= 20:
             confidence_label = "high"
-        elif best_matched_count >= 10:
+        elif total_items >= 10:
             confidence_label = "medium"
         else:
             confidence_label = "low"
 
-        confidences = [item.confidence for item in best_items]
-        avg_confidence = sum(confidences) / len(confidences) if confidences else 0
-
-        extra_info: Dict[str, Any] = {}
-        if confidence_label == "low":
-            extra_info["warning"] = (
-                f"PDF解析仅匹配到{best_matched_count}个科目，解析置信度较低，建议上传Excel版本以获得更准确的结果"
-            )
-        elif confidence_label == "medium":
-            extra_info["info"] = f"PDF解析匹配到{best_matched_count}个科目，建议核对关键数据"
-
-        statement = ParsedStatement(
-            statement_type=best_statement_type,
-            statement_name=best_statement_name,
-            sheet_name="PDF",
-            items=best_items,
-            total_items=len(best_items),
-            parse_confidence=round(avg_confidence, 4),
-            data_start_row=1,
-            data_end_row=len(best_items),
-            value_col=0,
-            prev_value_col=0,
-            currency_unit=best_currency,
-            period_text=best_period,
-            extra=extra_info,
-        )
-
-        statements.append(statement)
         logger.info(
-            f"[PDF Parser] 解析完成，共提取 {len(best_items)} 个科目，"
-            f"报表类型: {best_statement_type}, 置信度: {confidence_label}"
+            f"[PDF Parser] PDF解析完成，共识别 {len(statements)} 张报表，"
+            f"{total_items} 个科目，整体置信度: {confidence_label}"
         )
 
         return statements, confidence_label
@@ -1581,8 +2020,8 @@ class FinanceParser:
                 merged_row = list(processed_row)
                 for i in range(len(merged_row)):
                     if merged_row[i] is None and i < len(last_non_empty) and last_non_empty[i] is not None:
-                        # 只对第一列（科目名）进行向下合并
-                        if i == 0:
+                        # 对前两列（行号列和科目名列）进行向下合并
+                        if i <= 1:
                             merged_row[i] = last_non_empty[i]
                 processed_row = merged_row
             else:
@@ -1598,6 +2037,87 @@ class FinanceParser:
 
         return cleaned
 
+    def _infer_name_column(
+        self,
+        table: List[List[Optional[str]]],
+        header_row_idx: int,
+        row_index_keywords: List[str],
+    ) -> int:
+        """
+        智能推断科目名称列
+
+        当表头中没有明确的"项目"/"科目"等关键词时，通过分析数据行的文本特征来推断
+        哪一列是科目名称列。跳过行号列（纯数字序列），优先选择包含中文文本最多的列。
+
+        Args:
+            table: 清洗后的表格数据
+            header_row_idx: 推断的表头行索引
+            row_index_keywords: 行号列关键词列表
+
+        Returns:
+            科目名称列的索引（0-based），默认返回1
+        """
+        max_col = max((len(row) for row in table), default=0)
+        if max_col <= 2:
+            # 只有1-2列，默认第1列（或第0列）
+            return 1 if max_col > 1 else 0
+
+        best_col = 1  # 默认第1列（第0列通常是行号）
+        best_score = 0
+
+        # 分析每列的数据特征（从表头后开始，最多分析30行）
+        scan_start = header_row_idx + 1
+        scan_end = min(scan_start + 30, len(table))
+
+        for col in range(min(max_col, 8)):
+            # 跳过表头行检查是否是行号列
+            if header_row_idx < len(table):
+                header_cell = table[header_row_idx][col] if col < len(table[header_row_idx]) else None
+                if header_cell and isinstance(header_cell, str):
+                    if any(kw in header_cell.strip() for kw in row_index_keywords):
+                        continue
+
+            text_count = 0
+            numeric_count = 0
+            has_chinese = False
+
+            for row_idx in range(scan_start, scan_end):
+                if col >= len(table[row_idx]):
+                    continue
+                cell = table[row_idx][col]
+                if cell is None:
+                    continue
+                cell_str = str(cell).strip()
+                if not cell_str:
+                    continue
+
+                # 检查是否为纯数字（可能是行号列）
+                if self._is_numeric_string(cell_str):
+                    numeric_count += 1
+                else:
+                    text_count += 1
+                    # 检查是否包含中文
+                    if any('\u4e00' <= ch <= '\u9fff' for ch in cell_str):
+                        has_chinese = True
+
+            # 评分：优先选择包含中文且文本比例高的列
+            # 如果该列全是数字（行号列），跳过
+            total = text_count + numeric_count
+            if total == 0:
+                continue
+
+            if numeric_count > 0 and text_count == 0:
+                # 纯数字列，可能是行号或金额列，跳过
+                continue
+
+            # 评分权重：中文 > 文本比例
+            score = text_count + (10 if has_chinese else 0)
+            if score > best_score:
+                best_score = score
+                best_col = col
+
+        return best_col
+
     def _detect_pdf_table_columns(
         self, table: List[List[Optional[str]]]
     ) -> Tuple[int, int, int, int]:
@@ -1607,7 +2127,10 @@ class FinanceParser:
         Returns:
             (header_row_idx, name_col, value_col, prev_value_col)
         """
-        header_keywords = ["项目", "科目", "行次", "科目名称", "项 目", "项目名称"]
+        # 科目名称列关键词（不含"行次"，避免将行号列误识别为科目列）
+        name_keywords = ["项目", "科目", "科目名称", "项 目", "项目名称"]
+        # 行次/序号关键词（用于识别需要跳过的列）
+        row_index_keywords = ["行次", "序号", "编号", "行 次"]
         header_row_idx = -1
         name_col = -1
 
@@ -1618,7 +2141,7 @@ class FinanceParser:
             for j, cell in enumerate(row[:min(8, len(row))]):
                 if cell and isinstance(cell, str):
                     cell_clean = cell.strip()
-                    if any(kw in cell_clean for kw in header_keywords):
+                    if any(kw in cell_clean for kw in name_keywords):
                         header_row_idx = i
                         name_col = j
                         break
@@ -1626,9 +2149,9 @@ class FinanceParser:
                 break
 
         if name_col < 0:
-            name_col = 0
+            # 未找到明确的科目名称列，尝试智能推断
+            # 先尝试找包含"合计"的行来定位表头区域
             header_row_idx = 0
-            # 尝试找包含"合计"的行来定位
             for i in range(min(20, len(table))):
                 row = table[i]
                 for cell in row:
@@ -1637,6 +2160,9 @@ class FinanceParser:
                         break
                 if header_row_idx > 0:
                     break
+
+            # 智能推断科目名称列：跳过行号列，优先选择文本内容较多的列
+            name_col = self._infer_name_column(table, header_row_idx, row_index_keywords)
 
         # 找数值列
         value_col = -1
@@ -1687,8 +2213,8 @@ class FinanceParser:
         prev_col_by_header = -1
         if header_row_idx >= 0 and header_row_idx < len(table):
             header_row = table[header_row_idx]
-            current_keywords = ["期末余额", "期末数", "本期金额", "本期数", "年末余额", "年末数", "本月数", "本年金额", "本年数"]
-            prev_keywords = ["期初余额", "期初数", "上期金额", "上期数", "年初余额", "年初数", "上月数", "上年金额", "上年数"]
+            current_keywords = ["期末余额", "期末数", "期末", "本期金额", "本期数", "本期", "年末余额", "年末数", "本月数", "本年金额", "本年数", "本年"]
+            prev_keywords = ["期初余额", "期初数", "期初", "上期金额", "上期数", "上期", "年初余额", "年初数", "上月数", "上年金额", "上年数", "上年"]
             for col_idx, _ in numeric_cols:
                 if col_idx < len(header_row) and header_row[col_idx]:
                     header_text = str(header_row[col_idx]).strip()

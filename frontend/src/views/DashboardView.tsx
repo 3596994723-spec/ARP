@@ -1,5 +1,6 @@
-import { useState, useEffect } from 'react';
-import { BarChart3, Filter, RefreshCw, Download, Info, TrendingUp, TrendingDown, Activity, Shield, AlertTriangle, Zap, DollarSign, Target } from 'lucide-react';
+import { useState, useEffect, useMemo } from 'react';
+import { BarChart3, Filter, RefreshCw, Download, Info, TrendingUp, TrendingDown, Activity, Shield, AlertTriangle, Zap, DollarSign, Target, ChevronDown, FileText, FileBarChart } from 'lucide-react';
+import clsx from 'clsx';
 import Header from '@/components/layout/Header';
 import MetricCard from '@/components/metrics/MetricCard';
 import Card from '@/components/common/Card';
@@ -10,7 +11,12 @@ import { useMetricsStore } from '@/stores/useMetricsStore';
 import { useUploadStore } from '@/stores/useUploadStore';
 import { useReportStore } from '@/stores/useReportStore';
 import Modal from '@/components/common/Modal';
-import { useParams } from 'react-router-dom';
+import TrendChart from '@/components/charts/TrendChart';
+import VBarChart from '@/components/charts/BarChart';
+import PieChart from '@/components/charts/PieChart';
+import { useParams, useNavigate } from 'react-router-dom';
+import { exportMetricsAsCsv } from '@/utils/export';
+import { useUIStore } from '@/stores/useUIStore';
 
 const categoryTabs = [
   { key: 'all', label: '全部' },
@@ -24,16 +30,34 @@ const categoryTabs = [
 
 function DashboardView() {
   const { taskId } = useParams();
+  const navigate = useNavigate();
   const { currentTaskId, initDemoTask } = useUploadStore();
   const { data, loading, fetchMetrics, openMetricDetail, detailModalOpen, closeMetricDetail, metricDetail } = useMetricsStore();
   const { reportList, fetchReportList } = useReportStore();
   const [activeCategory, setActiveCategory] = useState('all');
+  const [refreshing, setRefreshing] = useState(false);
+  const { showToast } = useUIStore();
+  const [reportSelectorOpen, setReportSelectorOpen] = useState(false);
 
   useEffect(() => {
     if (!currentTaskId) {
       initDemoTask();
     }
   }, [currentTaskId, initDemoTask]);
+
+  // 监听分析完成事件，自动刷新指标数据
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const { taskId: completedTaskId } = (e as CustomEvent).detail || {};
+      const targetTaskId = Number(taskId) || currentTaskId;
+      if (completedTaskId && completedTaskId === targetTaskId) {
+        fetchMetrics(completedTaskId);
+        fetchReportList();
+      }
+    };
+    window.addEventListener('analysis-complete', handler);
+    return () => window.removeEventListener('analysis-complete', handler);
+  }, [taskId, currentTaskId, fetchMetrics, fetchReportList]);
 
   useEffect(() => {
     const targetTaskId = Number(taskId) || currentTaskId;
@@ -54,6 +78,10 @@ function DashboardView() {
   const currentReport = reportList.find((r: any) => r.task_id === targetTaskId);
   const companyName = (currentReport as any)?.company_name || '';
   const reportPeriod = (currentReport as any)?.report_period || '';
+  const reportTitle = (currentReport as any)?.title || '';
+
+  // 已完成的报告列表（用于切换）
+  const completedReports = reportList.filter((r: any) => r.status === 'generated' || r.generation_status === 'completed');
 
   const filteredMetrics = metrics.filter(
     (m) => activeCategory === 'all' || m.metric_category_key === activeCategory
@@ -79,16 +107,123 @@ function DashboardView() {
   const criticalMetrics = metrics.filter((m: any) => m.health_status === 'poor');
   const attentionMetrics = metrics.filter((m: any) => m.health_status === 'warning');
 
+  // 计算各维度平均评分
+  const categoryScores = useMemo(() => {
+    const scores: Record<string, { total: number; count: number }> = {};
+    metrics.forEach((m: any) => {
+      const cat = m.metric_category || '其他';
+      if (!scores[cat]) scores[cat] = { total: 0, count: 0 };
+      scores[cat].total += m.health_score || 0;
+      scores[cat].count += 1;
+    });
+    return Object.entries(scores).map(([name, v]) => ({
+      name,
+      value: Math.round(v.total / v.count),
+    }));
+  }, [metrics]);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    const targetTaskId = Number(taskId) || currentTaskId;
+    if (targetTaskId) {
+      await fetchMetrics(targetTaskId);
+    }
+    setRefreshing(false);
+    showToast('数据已刷新', 'success');
+  };
+
+  const handleExport = () => {
+    if (metrics.length === 0) {
+      showToast('无数据可导出', 'warning');
+      return;
+    }
+    try {
+      exportMetricsAsCsv(metrics);
+      showToast('指标数据导出成功', 'success');
+    } catch {
+      showToast('导出失败，请重试', 'error');
+    }
+  };
+
+  // 切换报告
+  const handleSelectReport = (report: any) => {
+    const reportTaskId = report.task_id;
+    if (reportTaskId === targetTaskId) {
+      setReportSelectorOpen(false);
+      return;
+    }
+    navigate(`/dashboard/${reportTaskId}`);
+    setReportSelectorOpen(false);
+  };
+
+  // 跳转到关联报告
+  const handleGoToReport = () => {
+    if (currentReport) {
+      const reportId = (currentReport as any).report_id || (currentReport as any).id;
+      if (reportId) {
+        navigate(`/reports/${reportId}`);
+      }
+    }
+  };
+
   return (
     <div className="min-h-full">
       <Header
         title="指标看板"
         actions={
           <>
+            {completedReports.length > 1 && (
+              <div className="relative">
+                <Button
+                  variant="ghost"
+                  size="md"
+                  leftIcon={<FileBarChart className="w-4 h-4" />}
+                  rightIcon={<ChevronDown className="w-4 h-4" />}
+                  onClick={() => setReportSelectorOpen(!reportSelectorOpen)}
+                >
+                  切换报告
+                </Button>
+                {reportSelectorOpen && (
+                  <div className="absolute right-0 top-full mt-1 w-72 bg-white rounded-lg shadow-lg border border-slate-200 py-1 z-50 max-h-80 overflow-y-auto">
+                    {completedReports.map((report: any) => {
+                      const reportTaskId = report.task_id;
+                      const isActive = reportTaskId === targetTaskId;
+                      return (
+                        <button
+                          key={report.report_id || report.id}
+                          onClick={() => handleSelectReport(report)}
+                          className={clsx(
+                            'w-full px-3 py-2.5 text-left hover:bg-slate-50 transition-colors',
+                            isActive && 'bg-primary-50'
+                          )}
+                        >
+                          <div className="flex items-center gap-2">
+                            <FileText className={clsx('w-4 h-4 flex-shrink-0', isActive ? 'text-primary-500' : 'text-slate-400')} />
+                            <div className="flex-1 min-w-0">
+                              <p className={clsx('text-sm font-medium truncate', isActive ? 'text-primary-700' : 'text-slate-700')}>
+                                {report.title || report.company_name || '未命名报告'}
+                              </p>
+                              <p className="text-xs text-slate-400 truncate">
+                                {report.report_period || ''}
+                              </p>
+                            </div>
+                            {isActive && (
+                              <div className="w-2 h-2 rounded-full bg-primary-500 flex-shrink-0" />
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
             <Button
               variant="ghost"
               size="md"
-              leftIcon={<RefreshCw className="w-4 h-4" />}
+              leftIcon={<RefreshCw className={clsx('w-4 h-4', refreshing && 'animate-spin')} />}
+              onClick={handleRefresh}
+              disabled={refreshing}
             >
               刷新
             </Button>
@@ -96,6 +231,7 @@ function DashboardView() {
               variant="primary"
               size="md"
               leftIcon={<Download className="w-4 h-4" />}
+              onClick={handleExport}
             >
               导出
             </Button>
@@ -105,20 +241,32 @@ function DashboardView() {
 
       <div className="page-container space-y-6">
         {/* 项目信息概览 */}
-        {(companyName || reportPeriod) && (
+        {(companyName || reportPeriod || reportTitle) && (
           <Card className="p-5 bg-gradient-to-r from-primary-50/50 to-slate-50 border-primary-100">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-primary-100 flex items-center justify-center">
-                <Target className="w-5 h-5 text-primary-600" />
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-primary-100 flex items-center justify-center">
+                  <Target className="w-5 h-5 text-primary-600" />
+                </div>
+                <div>
+                  <h2 className="text-lg font-semibold text-slate-900">
+                    {companyName || reportTitle || '待分析公司'}
+                  </h2>
+                  <p className="text-sm text-slate-500">
+                    报告期间：{reportPeriod || '--'} · 指标类别：{metricCategories.length || 0}个
+                  </p>
+                </div>
               </div>
-              <div>
-                <h2 className="text-lg font-semibold text-slate-900">
-                  {companyName || '待分析公司'}
-                </h2>
-                <p className="text-sm text-slate-500">
-                  报告期间：{reportPeriod || '--'} · 指标类别：{metricCategories.length || 0}个
-                </p>
-              </div>
+              {currentReport && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleGoToReport}
+                  rightIcon={<ChevronDown className="w-4 h-4 -rotate-90" />}
+                >
+                  查看报告
+                </Button>
+              )}
             </div>
           </Card>
         )}
@@ -211,6 +359,32 @@ function DashboardView() {
           </Card>
         )}
 
+        {/* 数据可视化 */}
+        {data && metrics.length > 0 && (
+          <div className="grid md:grid-cols-2 gap-6">
+            <Card className="p-5">
+              <PieChart
+                title="指标健康分布"
+                data={[
+                  { name: '健康', value: healthyCount, color: '#10b981' },
+                  { name: '需关注', value: warningCount, color: '#f59e0b' },
+                  { name: '异常', value: poorCount, color: '#ef4444' },
+                ].filter((d) => d.value > 0)}
+                height={240}
+              />
+            </Card>
+            <Card className="p-5">
+              <VBarChart
+                title="各维度平均评分"
+                data={categoryScores}
+                height={240}
+                layout="vertical"
+                unit="分"
+              />
+            </Card>
+          </div>
+        )}
+
         {/* 加载状态 */}
         {loading && !data && (
           <div className="flex items-center justify-center py-20">
@@ -221,60 +395,86 @@ function DashboardView() {
           </div>
         )}
 
+        {/* 无数据状态 */}
+        {!loading && metrics.length === 0 && (
+          <Card className="p-10">
+            <div className="text-center">
+              <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-slate-100 flex items-center justify-center">
+                <BarChart3 className="w-8 h-8 text-slate-400" />
+              </div>
+              <h3 className="text-lg font-medium text-slate-700 mb-2">暂无指标数据</h3>
+              <p className="text-sm text-slate-500 mb-4">
+                上传财务报表后系统将自动计算各项财务指标
+              </p>
+              <Button
+                variant="primary"
+                onClick={() => navigate('/')}
+                leftIcon={<FileText className="w-4 h-4" />}
+              >
+                去上传报表
+              </Button>
+            </div>
+          </Card>
+        )}
+
         {/* 类别筛选 */}
-        <Card className="p-3 md:p-4 overflow-x-auto">
-          <Tabs
-            tabs={categoryTabs}
-            activeKey={activeCategory}
-            onChange={setActiveCategory}
-            variant="pills"
-            size="sm"
-          />
-        </Card>
+        {metrics.length > 0 && (
+          <Card className="p-3 md:p-4 overflow-x-auto">
+            <Tabs
+              tabs={categoryTabs}
+              activeKey={activeCategory}
+              onChange={setActiveCategory}
+              variant="pills"
+              size="sm"
+            />
+          </Card>
+        )}
 
         {/* 指标卡片网格 */}
-        {activeCategory === 'all' ? (
-          // 按类别分组展示
-          <div className="space-y-8">
-            {metricCategories.map((cat) => {
-              const catMetrics = groupedMetrics[cat.category_key] || [];
-              if (catMetrics.length === 0) return null;
-              return (
-                <section key={cat.category_key}>
-                  <div className="flex items-center justify-between mb-4">
-                    <div className="flex items-center gap-3">
-                      <h2 className="text-lg font-semibold text-slate-900">{cat.category_name}</h2>
-                      <Badge variant="default">{catMetrics.length} 项</Badge>
+        {metrics.length > 0 && (
+          activeCategory === 'all' ? (
+            // 按类别分组展示
+            <div className="space-y-8">
+              {metricCategories.map((cat) => {
+                const catMetrics = groupedMetrics[cat.category_key] || [];
+                if (catMetrics.length === 0) return null;
+                return (
+                  <section key={cat.category_key}>
+                    <div className="flex items-center justify-between mb-4">
+                      <div className="flex items-center gap-3">
+                        <h2 className="text-lg font-semibold text-slate-900">{cat.category_name}</h2>
+                        <Badge variant="default">{catMetrics.length} 项</Badge>
+                      </div>
+                      <button className="text-sm text-primary-600 hover:text-primary-700 flex items-center gap-1">
+                        <Info className="w-4 h-4" />
+                        了解更多
+                      </button>
                     </div>
-                    <button className="text-sm text-primary-600 hover:text-primary-700 flex items-center gap-1">
-                      <Info className="w-4 h-4" />
-                      了解更多
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-                    {catMetrics.map((metric) => (
-                      <MetricCard
-                        key={metric.metric_id}
-                        metric={metric}
-                        onClick={() => openMetricDetail(metric.metric_id)}
-                      />
-                    ))}
-                  </div>
-                </section>
-              );
-            })}
-          </div>
-        ) : (
-          // 单类别展示
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-            {filteredMetrics.map((metric) => (
-              <MetricCard
-                key={metric.metric_id}
-                metric={metric}
-                onClick={() => openMetricDetail(metric.metric_id)}
-              />
-            ))}
-          </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                      {catMetrics.map((metric) => (
+                        <MetricCard
+                          key={metric.metric_id}
+                          metric={metric}
+                          onClick={() => openMetricDetail(metric.metric_id)}
+                        />
+                      ))}
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
+          ) : (
+            // 单类别展示
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+              {filteredMetrics.map((metric) => (
+                <MetricCard
+                  key={metric.metric_id}
+                  metric={metric}
+                  onClick={() => openMetricDetail(metric.metric_id)}
+                />
+              ))}
+            </div>
+          )
         )}
       </div>
 
@@ -299,21 +499,13 @@ function DashboardView() {
             {/* 趋势图 */}
             {metricDetail.trend_data && metricDetail.trend_data.length > 0 && (
               <div>
-                <h4 className="text-sm font-semibold text-slate-700 mb-3">趋势变化</h4>
-                <div className="bg-slate-50 rounded-xl p-4 h-40 flex items-end justify-between gap-2">
-                  {metricDetail.trend_data.map((point, index) => (
-                    <div key={index} className="flex-1 flex flex-col items-center gap-2">
-                      <div
-                        className="w-full bg-primary-400 rounded-t transition-all hover:bg-primary-500"
-                        style={{
-                          height: `${(point.value / Math.max(...metricDetail.trend_data!.map((d) => d.value))) * 100}%`,
-                          minHeight: '8px',
-                        }}
-                      />
-                      <span className="text-xs text-slate-500">{point.period}</span>
-                    </div>
-                  ))}
-                </div>
+                <TrendChart
+                  data={metricDetail.trend_data}
+                  height={180}
+                  color="#3b82f6"
+                  unit={metricDetail.metric_unit || ''}
+                  title="趋势变化"
+                />
               </div>
             )}
 

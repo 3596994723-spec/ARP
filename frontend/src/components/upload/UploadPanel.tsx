@@ -5,6 +5,13 @@ import clsx from 'clsx';
 import { formatFileSize } from '@/utils/format';
 
 const ACCEPTED_TYPES = ['.xlsx', '.xls', '.csv', '.pdf'];
+const ACCEPTED_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,application/pdf,.xlsx,.xls,.csv,.pdf';
+const ALLOWED_EXTENSIONS = ['xlsx', 'xls', 'csv', 'pdf'];
+
+const isValidFileType = (file: File): boolean => {
+  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+  return ALLOWED_EXTENSIONS.includes(ext);
+};
 
 function UploadPanel() {
   const { files, addFile, removeFile, startProcessing, taskStatus } = useUploadStore();
@@ -34,7 +41,11 @@ function UploadPanel() {
       e.stopPropagation();
       setIsDragging(false);
       const droppedFiles = Array.from(e.dataTransfer.files);
-      droppedFiles.forEach((file) => addFile(file));
+      const validFiles = droppedFiles.filter(isValidFileType);
+      if (validFiles.length < droppedFiles.length) {
+        console.warn(`${droppedFiles.length - validFiles.length} 个文件格式不支持，已跳过`);
+      }
+      validFiles.forEach((file) => addFile(file));
     },
     [addFile]
   );
@@ -42,7 +53,11 @@ function UploadPanel() {
   const handleFileChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const selectedFiles = Array.from(e.target.files || []);
-      selectedFiles.forEach((file) => addFile(file));
+      const validFiles = selectedFiles.filter(isValidFileType);
+      if (validFiles.length < selectedFiles.length) {
+        console.warn(`${selectedFiles.length - validFiles.length} 个文件格式不支持，已跳过`);
+      }
+      validFiles.forEach((file) => addFile(file));
       e.target.value = '';
     },
     [addFile]
@@ -101,7 +116,7 @@ function UploadPanel() {
           ref={fileInputRef}
           type="file"
           multiple
-          accept={ACCEPTED_TYPES.join(',')}
+          accept={ACCEPTED_MIME}
           onChange={handleFileChange}
           className="hidden"
         />

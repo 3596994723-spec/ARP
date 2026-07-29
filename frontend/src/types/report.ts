@@ -49,11 +49,15 @@ export interface ReportSection {
   paragraphs: ReportParagraph[];
 }
 
+// 章节主题配色
+export type ReportChapterTheme = 'profitability' | 'solvency' | 'operation' | 'growth';
+
 // 报告章节
 export interface ReportChapter {
   chapter_no: string;
   chapter_title: string;
   sections: ReportSection[];
+  theme?: ReportChapterTheme;
 }
 
 // 溯源引用

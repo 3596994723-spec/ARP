@@ -1,6 +1,6 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { AlertTriangle, Shield, Filter, RefreshCw, CheckCircle, XCircle, AlertCircle, Zap, Target, FileText, Info, LayoutGrid, List } from 'lucide-react';
+import { AlertTriangle, Shield, Filter, RefreshCw, CheckCircle, XCircle, AlertCircle, Zap, Target, FileText, Info, LayoutGrid, List, ChevronDown, FileBarChart, ArrowRight } from 'lucide-react';
 import clsx from 'clsx';
 import Header from '@/components/layout/Header';
 import ConflictCard from '@/components/conflict/ConflictCard';
@@ -11,6 +11,8 @@ import Badge from '@/components/common/Badge';
 import SearchInput from '@/components/common/SearchInput';
 import Modal from '@/components/common/Modal';
 import EmptyState from '@/components/common/EmptyState';
+import PieChart from '@/components/charts/PieChart';
+import VBarChart from '@/components/charts/BarChart';
 import { getConflicts } from '@/api/conflict';
 import { useUploadStore } from '@/stores/useUploadStore';
 import { useReportStore } from '@/stores/useReportStore';
@@ -57,6 +59,7 @@ function ConflictView() {
   const [detailOpen, setDetailOpen] = useState(false);
   const [viewMode, setViewMode] = useState<'grid' | 'group'>('grid');
   const [highlightedType, setHighlightedType] = useState<string | null>(null);
+  const [reportSelectorOpen, setReportSelectorOpen] = useState(false);
 
   const fetchData = async () => {
     if (!taskId) return;
@@ -76,12 +79,29 @@ function ConflictView() {
     fetchReportList();
   }, [taskId]);
 
+  // 监听分析完成事件，自动刷新冲突数据
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const { taskId: completedTaskId } = (e as CustomEvent).detail || {};
+      if (completedTaskId && completedTaskId === taskId) {
+        fetchData();
+        fetchReportList();
+      }
+    };
+    window.addEventListener('analysis-complete', handler);
+    return () => window.removeEventListener('analysis-complete', handler);
+  }, [taskId]);
+
   const conflicts = conflictData?.conflicts || [];
 
   // 获取关联报告的项目信息
   const currentReport = reportList.find((r: any) => r.task_id === taskId);
   const companyName = (currentReport as any)?.company_name || '';
   const reportPeriod = (currentReport as any)?.report_period || '';
+  const reportTitle = (currentReport as any)?.title || '';
+
+  // 已完成的报告列表（用于切换）
+  const completedReports = reportList.filter((r: any) => r.status === 'generated' || r.generation_status === 'completed');
 
   const filteredConflicts = conflicts.filter((c) => {
     const severityMatch = severityFilter === 'all' || c.severity === severityFilter;
@@ -91,6 +111,18 @@ function ConflictView() {
       c.conflict_type_name.toLowerCase().includes(searchKeyword.toLowerCase());
     return severityMatch && typeMatch && keywordMatch;
   });
+
+  // 冲突类型分布数据（用于图表）
+  const conflictTypeData = useMemo(() => {
+    const typeCounts: Record<string, number> = {};
+    conflicts.forEach((c: any) => {
+      const typeName = c.conflict_type_name || c.conflict_type || '其他';
+      typeCounts[typeName] = (typeCounts[typeName] || 0) + 1;
+    });
+    return Object.entries(typeCounts)
+      .sort((a, b) => b[1] - a[1])
+      .map(([name, value]) => ({ name, value }));
+  }, [conflicts]);
 
   const handleOpenDetail = (conflict: any) => {
     setSelectedConflict(conflict);
@@ -107,6 +139,27 @@ function ConflictView() {
       }
     }
   }, [reportList, taskId, navigate]);
+
+  // 切换报告
+  const handleSelectReport = (report: any) => {
+    const reportTaskId = report.task_id;
+    if (reportTaskId === taskId) {
+      setReportSelectorOpen(false);
+      return;
+    }
+    navigate(`/conflict/${reportTaskId}`);
+    setReportSelectorOpen(false);
+  };
+
+  // 跳转到关联报告
+  const handleGoToReport = () => {
+    if (currentReport) {
+      const reportId = (currentReport as any).report_id || (currentReport as any).id;
+      if (reportId) {
+        navigate(`/reports/${reportId}`);
+      }
+    }
+  };
 
   // 按类型分组的冲突数据
   const groupedConflicts = viewMode === 'group'
@@ -129,14 +182,62 @@ function ConflictView() {
       <Header
         title="冲突检测"
         actions={
-          <Button
-            variant="ghost"
-            size="md"
-            leftIcon={<RefreshCw className="w-4 h-4" />}
-            onClick={fetchData}
-          >
-            重新检测
-          </Button>
+          <>
+            {completedReports.length > 1 && (
+              <div className="relative">
+                <Button
+                  variant="ghost"
+                  size="md"
+                  leftIcon={<FileBarChart className="w-4 h-4" />}
+                  rightIcon={<ChevronDown className="w-4 h-4" />}
+                  onClick={() => setReportSelectorOpen(!reportSelectorOpen)}
+                >
+                  切换报告
+                </Button>
+                {reportSelectorOpen && (
+                  <div className="absolute right-0 top-full mt-1 w-72 bg-white rounded-lg shadow-lg border border-slate-200 py-1 z-50 max-h-80 overflow-y-auto">
+                    {completedReports.map((report: any) => {
+                      const reportTaskId = report.task_id;
+                      const isActive = reportTaskId === taskId;
+                      return (
+                        <button
+                          key={report.report_id || report.id}
+                          onClick={() => handleSelectReport(report)}
+                          className={clsx(
+                            'w-full px-3 py-2.5 text-left hover:bg-slate-50 transition-colors',
+                            isActive && 'bg-amber-50'
+                          )}
+                        >
+                          <div className="flex items-center gap-2">
+                            <FileText className={clsx('w-4 h-4 flex-shrink-0', isActive ? 'text-amber-500' : 'text-slate-400')} />
+                            <div className="flex-1 min-w-0">
+                              <p className={clsx('text-sm font-medium truncate', isActive ? 'text-amber-700' : 'text-slate-700')}>
+                                {report.title || report.company_name || '未命名报告'}
+                              </p>
+                              <p className="text-xs text-slate-400 truncate">
+                                {report.report_period || ''}
+                              </p>
+                            </div>
+                            {isActive && (
+                              <div className="w-2 h-2 rounded-full bg-amber-500 flex-shrink-0" />
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+            <Button
+              variant="ghost"
+              size="md"
+              leftIcon={<RefreshCw className="w-4 h-4" />}
+              onClick={fetchData}
+            >
+              重新检测
+            </Button>
+          </>
         }
       />
 
@@ -144,7 +245,10 @@ function ConflictView() {
         {/* 加载状态 */}
         {loading && (
           <div className="flex items-center justify-center py-20">
-            <p className="text-slate-500">加载中...</p>
+            <div className="text-center">
+              <div className="w-10 h-10 border-4 border-amber-200 border-t-amber-600 rounded-full animate-spin mx-auto mb-4"></div>
+              <p className="text-slate-500">正在加载冲突检测数据...</p>
+            </div>
           </div>
         )}
 
@@ -154,7 +258,16 @@ function ConflictView() {
             <EmptyState
               type="no-data"
               title="暂无冲突数据"
-              description="当前任务暂无冲突检测数据"
+              description="上传财务报表后系统将自动进行勾稽校验"
+              action={
+                <Button
+                  variant="primary"
+                  onClick={() => navigate('/')}
+                  leftIcon={<FileText className="w-4 h-4" />}
+                >
+                  去上传报表
+                </Button>
+              }
             />
           </Card>
         )}
@@ -162,20 +275,32 @@ function ConflictView() {
         {!loading && conflictData && (
           <>
             {/* 项目信息 */}
-            {(companyName || reportPeriod) && (
-              <Card className="p-4 bg-gradient-to-r from-slate-50 to-white border-slate-200">
-                <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-lg bg-slate-100 flex items-center justify-center">
-                    <Target className="w-4 h-4 text-slate-600" />
+            {(companyName || reportPeriod || reportTitle) && (
+              <Card className="p-4 bg-gradient-to-r from-amber-50/50 to-white border-amber-100">
+                <div className="flex items-start justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-lg bg-amber-100 flex items-center justify-center">
+                      <Target className="w-4 h-4 text-amber-600" />
+                    </div>
+                    <div>
+                      <p className="text-sm font-medium text-slate-700">
+                        {companyName || reportTitle || '待分析公司'}{reportPeriod && ` · ${reportPeriod}`}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        勾稽校验共 {conflictData?.total_checked ?? 0} 项，发现 {conflictData?.total_conflicts ?? 0} 处数据不一致
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <p className="text-sm font-medium text-slate-700">
-                      {companyName && `${companyName}`}{reportPeriod && ` · ${reportPeriod}`}
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      勾稽校验共 {conflictData?.total_checked ?? 0} 项，发现 {conflictData?.total_conflicts ?? 0} 处数据不一致
-                    </p>
-                  </div>
+                  {currentReport && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={handleGoToReport}
+                      rightIcon={<ArrowRight className="w-4 h-4" />}
+                    >
+                      查看报告
+                    </Button>
+                  )}
                 </div>
               </Card>
             )}
@@ -225,6 +350,32 @@ function ConflictView() {
                 <p className="text-xs text-slate-400 mt-1">{conflictData?.passed_checks ?? 0} 项通过</p>
               </Card>
             </div>
+
+            {/* 数据可视化 */}
+            {conflicts.length > 0 && (
+              <div className="grid md:grid-cols-2 gap-6">
+                <Card className="p-5">
+                  <PieChart
+                    title="严重程度分布"
+                    data={[
+                      { name: '严重', value: severityCounts.high, color: '#ef4444' },
+                      { name: '中等', value: severityCounts.medium, color: '#f59e0b' },
+                      { name: '轻微', value: severityCounts.low, color: '#3b82f6' },
+                    ].filter((d) => d.value > 0)}
+                    height={220}
+                  />
+                </Card>
+                <Card className="p-5">
+                  <VBarChart
+                    title="冲突类型分布"
+                    data={conflictTypeData}
+                    height={220}
+                    layout="vertical"
+                    unit="项"
+                  />
+                </Card>
+              </div>
+            )}
 
             {/* 筛选栏 */}
             <Card className="p-4 space-y-4">

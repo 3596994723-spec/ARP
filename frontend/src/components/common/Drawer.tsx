@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import clsx from 'clsx';
 
 interface DrawerProps {
@@ -7,6 +8,7 @@ interface DrawerProps {
   children: React.ReactNode;
   side?: 'left' | 'right';
   size?: 'sm' | 'md' | 'lg';
+  closeOnEsc?: boolean;
 }
 
 const sizes = {
@@ -15,7 +17,19 @@ const sizes = {
   lg: 'w-[480px]',
 };
 
-function Drawer({ open, onClose, title, children, side = 'right', size = 'md' }: DrawerProps) {
+function Drawer({ open, onClose, title, children, side = 'right', size = 'md', closeOnEsc = true }: DrawerProps) {
+  // ESC键关闭
+  useEffect(() => {
+    if (!open || !closeOnEsc) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [open, closeOnEsc, onClose]);
+
   return (
     <>
       {/* Overlay */}

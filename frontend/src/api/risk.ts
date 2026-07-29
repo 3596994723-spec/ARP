@@ -1,4 +1,4 @@
-import { get } from './index';
+import { get, del } from './index';
 import type { RiskReportItem, RiskReportDetail, RiskReportOverview } from '@/types';
 
 export interface RiskReportListResponse {
@@ -18,4 +18,9 @@ export const getRiskReportDetail = (reportId: number) => {
 
 export const getRiskReportOverview = (reportId: number) => {
   return get<RiskReportOverview>(`/risk/${reportId}/overview`);
+};
+
+// 删除风险报告
+export const deleteRiskReport = (reportId: number) => {
+  return del<{ report_id: number; deleted: boolean; message: string }>(`/risk/${reportId}`);
 };

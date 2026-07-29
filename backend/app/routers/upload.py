@@ -45,106 +45,117 @@ async def real_processing(task_id: int, db: Session):
     流程：解析报表 → 计算指标 → 勾稽校验 → 生成报告 → 保存数据
     通过 progress_callback 将进度写入 processing_tasks，前端 SSE 可实时获取。
     分析为 CPU 密集型操作，使用 asyncio.to_thread 在后台线程执行。
+
+    注意：此函数通过 asyncio.create_task 在后台运行，请求作用域的 db 会话
+    可能已关闭。因此内部使用独立的数据库会话来操作数据库。
     """
     from app.services.analysis_service import AnalysisService
+    from app.database import SessionLocal
 
-    task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
-    if not task:
-        return
-
-    # 找到要分析的文件（优先 xlsx/xls）
-    files = db.query(UploadFileModel).filter(
-        UploadFileModel.task_id == task_id,
-        UploadFileModel.is_deleted == False
-    ).all()
-
-    if not files:
-        _set_task_failed(task_id, db, "未找到上传文件")
-        _emit_error_event(task_id, "未找到上传文件，请先上传财务报表")
-        return
-
-    # 优先选择 Excel 文件
-    excel_files = [f for f in files if f.file_type in ("xlsx", "xls")]
-    if excel_files:
-        target_file = excel_files[0]
-    else:
-        # 没有 Excel 文件，尝试第一个文件（PDF等，解析器会自行处理失败）
-        target_file = files[0]
-
-    file_path = target_file.file_path
-    if not os.path.exists(file_path):
-        _set_task_failed(task_id, db, f"文件不存在: {target_file.original_filename}")
-        _emit_error_event(task_id, f"文件不存在或已被删除: {target_file.original_filename}")
-        return
-
-    # 初始化任务状态
-    task.task_status = "processing"
-    task.started_at = datetime.now()
-    task.current_stage = "parsing"
-    task.progress_percent = 0
-    db.commit()
-
-    processing_tasks[task_id] = {
-        "stage": "parsing",
-        "stage_name": STAGE_NAME_MAP.get("parsing", "解析文件"),
-        "events": []
-    }
-
-    # ========== 启动文档 RAG 索引（后台任务，与结构化分析并行） ==========
-    asyncio.create_task(_index_document_for_rag(task_id, file_path))
-
-    # 记录上一个阶段，用于发送 stage_change 事件
-    last_stage = {"value": None}
-
-    def progress_callback(stage: str, percent: float, message: str):
-        """进度回调函数（在分析线程中被调用）"""
-        try:
-            _emit_progress_event(task_id, stage, percent, message, last_stage)
-        except Exception as e:
-            logger.warning(f"[Upload] 进度回调异常: {e}")
-
-    # 在独立线程中执行 CPU 密集型分析
-    logger.info(f"[Upload] 任务 {task_id} 开始分析，文件: {file_path}")
+    # 创建独立的数据库会话（请求作用域的 db 可能已被关闭）
+    local_db = SessionLocal()
     try:
-        result = await asyncio.to_thread(
-            _run_analysis_in_thread,
-            task_id,
-            file_path,
-            progress_callback,
-        )
-    except Exception as e:
-        logger.error(f"[Upload] 分析任务 {task_id} 执行异常: {e}", exc_info=True)
-        _set_task_failed(task_id, db, f"分析失败: {str(e)}")
-        _emit_error_event(task_id, f"分析过程中发生错误: {str(e)}")
-        return
+        task = local_db.query(UploadTask).filter(UploadTask.id == task_id).first()
+        if not task:
+            return
 
-    # 分析完成，处理结果
-    if result.get("success"):
-        logger.info(f"[Upload] 任务 {task_id} 分析成功，阶段结果: {result.get('stage_results', {})}")
-        # 从数据库读取报告 ID
-        report = db.query(Report).filter(
-            Report.task_id == task_id,
-            Report.is_deleted == False
-        ).order_by(Report.created_at.desc()).first()
+        # 找到要分析的文件（优先 xlsx/xls）
+        files = local_db.query(UploadFileModel).filter(
+            UploadFileModel.task_id == task_id,
+            UploadFileModel.is_deleted == False
+        ).all()
 
-        report_id = report.id if report else None
+        if not files:
+            _set_task_failed(task_id, local_db, "未找到上传文件")
+            _emit_error_event(task_id, "未找到上传文件，请先上传财务报表")
+            return
 
-        # 更新任务为完成状态
-        task.task_status = "completed"
-        task.current_stage = "complete"
-        task.progress_percent = 100
-        task.completed_at = datetime.now()
-        db.commit()
+        # 优先选择 Excel 文件
+        excel_files = [f for f in files if f.file_type in ("xlsx", "xls")]
+        if excel_files:
+            target_file = excel_files[0]
+        else:
+            # 没有 Excel 文件，尝试第一个文件（PDF等，解析器会自行处理失败）
+            target_file = files[0]
 
-        logger.info(f"[Upload] 任务 {task_id} 状态已更新为 completed，report_id={report_id}")
-        # 发送完成事件
-        _emit_complete_event(task_id, report_id)
-    else:
-        error_msg = result.get("error_message", "未知错误")
-        stage_results = result.get("stage_results", {})
-        logger.error(f"[Upload] 任务 {task_id} 分析失败: {error_msg}，阶段结果: {stage_results}")
-        _set_task_failed(task_id, db, error_msg)
-        _emit_error_event(task_id, error_msg)
+        file_path = target_file.file_path
+        if not os.path.exists(file_path):
+            _set_task_failed(task_id, local_db, f"文件不存在: {target_file.original_filename}")
+            _emit_error_event(task_id, f"文件不存在或已被删除: {target_file.original_filename}")
+            return
+
+        # 初始化任务状态
+        task.task_status = "processing"
+        task.started_at = datetime.now()
+        task.current_stage = "parsing"
+        task.progress_percent = 0
+        local_db.commit()
+
+        processing_tasks[task_id] = {
+            "stage": "parsing",
+            "stage_name": STAGE_NAME_MAP.get("parsing", "解析文件"),
+            "events": []
+        }
+
+        # ========== 启动文档 RAG 索引（后台任务，与结构化分析并行） ==========
+        asyncio.create_task(_index_document_for_rag(task_id, file_path))
+
+        # 记录上一个阶段，用于发送 stage_change 事件
+        # 初始化为空字符串，确保第一个进度回调时也会触发 stage_change
+        last_stage = {"value": ""}
+
+        def progress_callback(stage: str, percent: float, message: str):
+            """进度回调函数（在分析线程中被调用）"""
+            try:
+                _emit_progress_event(task_id, stage, percent, message, last_stage)
+            except Exception as e:
+                logger.warning(f"[Upload] 进度回调异常: {e}")
+
+        # 在独立线程中执行 CPU 密集型分析
+        logger.info(f"[Upload] 任务 {task_id} 开始分析，文件: {file_path}")
+        try:
+            result = await asyncio.to_thread(
+                _run_analysis_in_thread,
+                task_id,
+                file_path,
+                progress_callback,
+            )
+        except Exception as e:
+            logger.error(f"[Upload] 分析任务 {task_id} 执行异常: {e}", exc_info=True)
+            _set_task_failed(task_id, local_db, f"分析失败: {str(e)}")
+            _emit_error_event(task_id, f"分析过程中发生错误: {str(e)}")
+            return
+
+        # 分析完成，处理结果
+        if result.get("success"):
+            logger.info(f"[Upload] 任务 {task_id} 分析成功，阶段结果: {result.get('stage_results', {})}")
+            # 从数据库读取报告 ID
+            report = local_db.query(Report).filter(
+                Report.task_id == task_id,
+                Report.is_deleted == False
+            ).order_by(Report.created_at.desc()).first()
+
+            report_id = report.id if report else None
+
+            # 更新任务为完成状态
+            task.task_status = "completed"
+            task.current_stage = "complete"
+            task.progress_percent = 100
+            task.completed_at = datetime.now()
+            local_db.commit()
+
+            logger.info(f"[Upload] 任务 {task_id} 状态已更新为 completed，report_id={report_id}")
+            # 发送完成事件
+            _emit_complete_event(task_id, report_id)
+        else:
+            error_msg = result.get("error_message", "未知错误")
+            stage_results = result.get("stage_results", {})
+            diagnostic = result.get("diagnostic")
+            logger.error(f"[Upload] 任务 {task_id} 分析失败: {error_msg}，阶段结果: {stage_results}")
+            _set_task_failed(task_id, local_db, error_msg)
+            _emit_error_event(task_id, error_msg, diagnostic)
+    finally:
+        local_db.close()
 
 
 def _run_analysis_in_thread(
@@ -307,7 +318,7 @@ def _emit_progress_event(task_id: int, stage: str, percent: float, message: str,
 
     stage_name = STAGE_NAME_MAP.get(stage, stage)
 
-    # 检测阶段切换
+    # 检测阶段切换（prev_stage 为空字符串表示初始状态，首次进入也视为阶段切换）
     prev_stage = last_stage.get("value")
     if prev_stage is not None and prev_stage != stage:
         processing_tasks[task_id]["events"].append({
@@ -354,17 +365,21 @@ def _emit_complete_event(task_id: int, report_id: int = None):
     processing_tasks[task_id]["events"].append(event)
 
 
-def _emit_error_event(task_id: int, message: str):
+def _emit_error_event(task_id: int, message: str, diagnostic: dict = None):
     """发出错误事件"""
     if task_id not in processing_tasks:
         processing_tasks[task_id] = {"events": []}
 
-    processing_tasks[task_id]["events"].append({
+    event_data = {
         "type": "error",
         "stage": "failed",
         "message": message,
         "timestamp": datetime.now().isoformat(),
-    })
+    }
+    if diagnostic:
+        event_data["diagnostic"] = diagnostic
+
+    processing_tasks[task_id]["events"].append(event_data)
 
 
 def _set_task_failed(task_id: int, db: Session, error_message: str):

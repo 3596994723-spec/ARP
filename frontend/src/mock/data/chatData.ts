@@ -68,12 +68,12 @@ export const mockMessages: ChatMessage[] = [
 
 // 快捷问题推荐
 export const mockQuickQuestions: QuickQuestion[] = [
-  { id: 'q1', text: 'ROE是多少？', category: '盈利能力' },
-  { id: 'q2', text: '资产负债率高吗？', category: '偿债能力' },
-  { id: 'q3', text: '有什么风险？', category: '风险提示' },
-  { id: 'q4', text: '和去年比怎么样？', category: '对比分析' },
-  { id: 'q5', text: '现金流健康吗？', category: '现金流' },
-  { id: 'q6', text: '成长能力如何？', category: '成长能力' },
+  { id: 'q1', text: '支持哪些格式的报表？', category: '使用指南' },
+  { id: 'q2', text: '怎么使用审报通？', category: '使用指南' },
+  { id: 'q3', text: '什么是勾稽校验？', category: '概念解释' },
+  { id: 'q4', text: '可以分析哪些财务指标？', category: '功能说明' },
+  { id: 'q5', text: '如何查看数据来源？', category: '使用指南' },
+  { id: 'q6', text: '报告可以导出吗？', category: '功能说明' },
 ];
 
 // 模拟的Agent回复

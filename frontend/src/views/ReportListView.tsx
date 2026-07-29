@@ -1,6 +1,6 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
-import { FileText, Plus, Grid3X3, List, AlertTriangle, BarChart3 } from 'lucide-react';
+import { FileText, Plus, Grid3X3, List, AlertTriangle, BarChart3, Trash2 } from 'lucide-react';
 import Header from '@/components/layout/Header';
 import ReportCard from '@/components/report/ReportCard';
 import Card from '@/components/common/Card';
@@ -9,6 +9,7 @@ import Tabs from '@/components/common/Tabs';
 import SearchInput from '@/components/common/SearchInput';
 import { useReportStore } from '@/stores/useReportStore';
 import { useRiskReportStore } from '@/stores/useRiskReportStore';
+import { useUIStore } from '@/stores/useUIStore';
 import EmptyState from '@/components/common/EmptyState';
 import Skeleton from '@/components/common/Skeleton';
 import type { RiskLevel } from '@/types';
@@ -57,6 +58,7 @@ function ReportListView() {
     fetchReportList,
     setSearchKeyword: setFinancialKeyword,
     setStatusFilter: setFinancialStatus,
+    deleteReport,
   } = useReportStore();
 
   // 风险分析报告 store
@@ -69,9 +71,18 @@ function ReportListView() {
     fetchRiskReportList,
     setListSearchKeyword: setRiskKeyword,
     setListStatusFilter: setRiskStatus,
+    deleteRiskReport,
   } = useRiskReportStore();
 
+  const { showToast } = useUIStore();
+
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
+
+  // 删除确认弹窗状态
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: number; name: string; type: ReportType } | null>(null);
+  const [confirmText, setConfirmText] = useState('');
+  const [deleting, setDeleting] = useState(false);
 
   // 当前类型对应的数据
   const isRisk = reportType === 'risk';
@@ -113,6 +124,37 @@ function ReportListView() {
     }
   }, [isRisk, riskKeyword, riskStatus, financialKeyword, financialStatus, fetchRiskReportList, fetchReportList]);
 
+  // 监听分析完成事件，自动刷新报告列表
+  useEffect(() => {
+    const handler = () => {
+      if (isRisk) {
+        fetchRiskReportList({ keyword: riskKeyword, status: riskStatus });
+      } else {
+        fetchReportList({ keyword: financialKeyword, status: financialStatus });
+      }
+    };
+    window.addEventListener('analysis-complete', handler);
+    return () => window.removeEventListener('analysis-complete', handler);
+  }, [isRisk, riskKeyword, riskStatus, financialKeyword, financialStatus, fetchRiskReportList, fetchReportList]);
+
+  // 轮询：当存在"生成中"的报告时，每5秒刷新一次列表
+  useEffect(() => {
+    const hasGenerating = reportList.some(
+      (r: any) => r.report_status === 'generating' || r.generation_status === 'generating'
+    );
+    if (!hasGenerating) return;
+
+    const interval = setInterval(() => {
+      if (isRisk) {
+        fetchRiskReportList({ keyword: riskKeyword, status: riskStatus });
+      } else {
+        fetchReportList({ keyword: financialKeyword, status: financialStatus });
+      }
+    }, 5000);
+
+    return () => clearInterval(interval);
+  }, [reportList, isRisk, riskKeyword, riskStatus, financialKeyword, financialStatus, fetchRiskReportList, fetchReportList]);
+
   // 点击卡片跳转
   const handleCardClick = (reportId: number) => {
     if (isRisk) {
@@ -122,12 +164,74 @@ function ReportListView() {
     }
   };
 
+  // 打开删除确认弹窗
+  const handleOpenDelete = (e: React.MouseEvent, id: number, name: string, type: ReportType) => {
+    e.stopPropagation();
+    setDeleteTarget({ id, name, type });
+    setConfirmText('');
+    setDeleteModalOpen(true);
+  };
+
+  // 关闭删除确认弹窗
+  const handleCloseDeleteModal = useCallback(() => {
+    if (deleting) return;
+    setDeleteModalOpen(false);
+    setDeleteTarget(null);
+    setConfirmText('');
+  }, [deleting]);
+
+  // ESC键关闭删除弹窗
+  useEffect(() => {
+    if (!deleteModalOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        handleCloseDeleteModal();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [deleteModalOpen, handleCloseDeleteModal]);
+
+  // 确认删除
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      let success = false;
+      if (deleteTarget.type === 'financial') {
+        success = await deleteReport(deleteTarget.id);
+      } else {
+        success = await deleteRiskReport(deleteTarget.id);
+      }
+      if (success) {
+        showToast('报告删除成功', 'success');
+        setDeleteModalOpen(false);
+        setDeleteTarget(null);
+        setConfirmText('');
+      } else {
+        showToast('删除失败，请重试', 'error');
+      }
+    } catch {
+      showToast('删除失败，请重试', 'error');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  // 智能生成确认文字：如果名称已包含"报告"则不再追加
+  const expectedConfirmText = deleteTarget
+    ? deleteTarget.name.includes('报告')
+      ? `确认删除${deleteTarget.name}`
+      : `确认删除${deleteTarget.name}报告`
+    : '';
+  const canDelete = confirmText === expectedConfirmText;
+
   // 风险报告的列表视图渲染
   const renderRiskListMode = () => (
     <div className="space-y-2">
       {riskReportList.map((report) => (
-        <Card
-          key={report.report_id}
+        <div key={report.report_id} className="relative group">
+          <Card
           hover
           className="p-3 md:p-4 cursor-pointer"
           onClick={() => handleCardClick(report.report_id)}
@@ -179,6 +283,14 @@ function ReportListView() {
             </div>
           </div>
         </Card>
+          <button
+            onClick={(e) => handleOpenDelete(e, report.report_id, report.report_title, 'risk')}
+            className="absolute top-2 right-2 p-1.5 rounded-lg bg-white/90 text-slate-400 hover:text-red-500 hover:bg-red-50 opacity-0 group-hover:opacity-100 transition-all shadow-sm"
+            title="删除报告"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
+        </div>
       ))}
     </div>
   );
@@ -294,8 +406,8 @@ function ReportListView() {
           viewMode === 'grid' ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {riskReportList.map((report) => (
-                <ReportCard
-                  key={report.report_id}
+                <div key={report.report_id} className="relative group">
+                  <ReportCard
                   report={{
                     report_id: report.report_id,
                     report_title: report.report_title,
@@ -318,6 +430,14 @@ function ReportListView() {
                   onClickPath={`/reports/${report.report_id}/risk`}
                   accent="risk"
                 />
+                  <button
+                    onClick={(e) => handleOpenDelete(e, report.report_id, report.report_title, 'risk')}
+                    className="absolute top-2 right-2 p-1.5 rounded-lg bg-white/90 text-slate-400 hover:text-red-500 hover:bg-red-50 opacity-0 group-hover:opacity-100 transition-all shadow-sm z-10"
+                    title="删除报告"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               ))}
             </div>
           ) : (
@@ -328,18 +448,26 @@ function ReportListView() {
           viewMode === 'grid' ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {financialList.map((report) => (
-                <ReportCard
-                  key={report.report_id ?? (report as any).id}
+                <div key={report.report_id ?? (report as any).id} className="relative group">
+                  <ReportCard
                   report={report}
                   onClickPath={`/reports/${report.report_id ?? (report as any).id}`}
                 />
+                  <button
+                    onClick={(e) => handleOpenDelete(e, report.report_id ?? (report as any).id, report.report_title, 'financial')}
+                    className="absolute top-2 right-2 p-1.5 rounded-lg bg-white/90 text-slate-400 hover:text-red-500 hover:bg-red-50 opacity-0 group-hover:opacity-100 transition-all shadow-sm z-10"
+                    title="删除报告"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               ))}
             </div>
           ) : (
             <div className="space-y-2">
               {financialList.map((report) => (
-                <Card
-                  key={report.report_id}
+                <div key={report.report_id} className="relative group">
+                  <Card
                   hover
                   className="p-3 md:p-4 cursor-pointer"
                   onClick={() => handleCardClick(report.report_id)}
@@ -389,11 +517,77 @@ function ReportListView() {
                     </div>
                   </div>
                 </Card>
+                  <button
+                    onClick={(e) => handleOpenDelete(e, report.report_id, report.report_title, 'financial')}
+                    className="absolute top-2 right-2 p-1.5 rounded-lg bg-white/90 text-slate-400 hover:text-red-500 hover:bg-red-50 opacity-0 group-hover:opacity-100 transition-all shadow-sm"
+                    title="删除报告"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               ))}
             </div>
           )
         )}
       </div>
+
+      {/* 删除确认弹窗 */}
+      {deleteModalOpen && deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center">
+          {/* 遮罩层 */}
+          <div
+            className="absolute inset-0 bg-black/40 backdrop-blur-sm"
+            onClick={handleCloseDeleteModal}
+          />
+          {/* 弹窗内容 */}
+          <div className="relative bg-white rounded-2xl shadow-2xl w-full max-w-md mx-4 p-6" style={{ animation: 'modalSlideIn 0.2s ease-out' }}>
+            <div className="flex items-center gap-3 mb-4">
+              <div className="w-10 h-10 rounded-full bg-red-100 flex items-center justify-center flex-shrink-0">
+                <Trash2 className="w-5 h-5 text-red-500" />
+              </div>
+              <div>
+                <h3 className="text-lg font-semibold text-slate-900">确认删除报告</h3>
+                <p className="text-sm text-slate-500 mt-0.5">此操作不可撤销，请谨慎操作</p>
+              </div>
+            </div>
+
+            <div className="bg-slate-50 rounded-xl p-4 mb-4">
+              <p className="text-sm text-slate-700">
+                请输入 <span className="font-semibold text-red-600">{expectedConfirmText}</span> 以确认删除
+              </p>
+              <input
+                type="text"
+                value={confirmText}
+                onChange={(e) => setConfirmText(e.target.value)}
+                placeholder={expectedConfirmText}
+                disabled={deleting}
+                className="mt-3 w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-red-500 focus:border-red-500 disabled:opacity-50 disabled:cursor-not-allowed"
+                autoFocus
+              />
+            </div>
+
+            <div className="flex gap-3 justify-end">
+              <Button
+                variant="secondary"
+                size="md"
+                onClick={handleCloseDeleteModal}
+                disabled={deleting}
+              >
+                取消
+              </Button>
+              <Button
+                variant="danger"
+                size="md"
+                onClick={handleConfirmDelete}
+                disabled={!canDelete || deleting}
+                loading={deleting}
+              >
+                确认删除
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

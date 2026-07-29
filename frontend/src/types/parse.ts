@@ -15,6 +15,7 @@ export interface ParseErrorDetail {
 export interface ParseDiagnosticReport {
   success: boolean;
   summary: string;
+  troubleshooting_guide?: string;
   error_count: number;
   warning_count: number;
   has_critical: boolean;

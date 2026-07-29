@@ -11,6 +11,7 @@ from app.routers.auth import router as auth_router
 from app.routers.agent import router as agent_router
 from app.routers.citation import router as citation_router
 from app.routers.statement import router as statement_router
+from app.routers.search import router as search_router
 
 __all__ = [
     "system_router",
@@ -26,4 +27,5 @@ __all__ = [
     "agent_router",
     "citation_router",
     "statement_router",
+    "search_router",
 ]

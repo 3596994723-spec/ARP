@@ -109,7 +109,7 @@ function HomeView() {
                 )}
               </h1>
               <p className="text-sm md:text-base text-slate-600 leading-relaxed">
-                基于大模型的财务报表智能分析平台，支持 PDF/Excel/图片等多格式上传，
+                基于大模型的财务报表智能分析平台，支持 Excel(.xlsx/.xls)、CSV、PDF 等多格式上传，
                 自动解析数据、计算指标、检测冲突，生成专业级财务分析报告。
               </p>
               <div className="flex flex-wrap gap-3">

@@ -1,27 +1,42 @@
-import { useState, useRef, useEffect, useMemo } from 'react';
+import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { HelpCircle, Search } from 'lucide-react';
 import { useChatStore } from '@/stores/useChatStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { useReportStore } from '@/stores/useReportStore';
+import { useUploadStore } from '@/stores/useUploadStore';
 import ChatHeader from './ChatHeader';
 import WelcomeScreen from './WelcomeScreen';
 import MessageBubble from './MessageBubble';
 import ChatInput from './ChatInput';
 import TypingIndicator from './TypingIndicator';
+import ConversationSearch from './ConversationSearch';
 import CitationDrawer from '@/components/report/CitationDrawer';
 import type { SuggestedAction } from '@/types/chat';
+
+// 快捷问题列表
+const quickQuestions = [
+  { id: 'q1', text: '支持哪些格式的报表？' },
+  { id: 'q2', text: '怎么使用审报通？' },
+  { id: 'q3', text: '什么是勾稽校验？' },
+  { id: 'q4', text: '可以分析哪些财务指标？' },
+  { id: 'q5', text: '如何查看数据来源？' },
+  { id: 'q6', text: '报告可以导出吗？' },
+];
 
 interface ChatPanelProps {
   onOpenMobileSidebar?: () => void;
 }
 
 function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
-  const { messages, isLoading, sendMessage, activeConversationId, conversations, currentThinking, isThinking, currentRagResults, retryLastMessage } = useChatStore();
+  const { messages, isLoading, sendMessage, activeConversationId, conversations, selectConversation, currentThinking, isThinking, currentRagResults, retryLastMessage } = useChatStore();
   const { chatSidebarCollapsed, toggleChatSidebar } = useUIStore();
   const { openCitationDetail } = useReportStore();
+  const { files, clearFiles } = useUploadStore();
   const navigate = useNavigate();
   const [inputValue, setInputValue] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
 
   const activeConversation = useMemo(() => {
     return conversations.find((c) => c.id === activeConversationId);
@@ -37,8 +52,15 @@ function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
 
   const handleSubmit = (taskId?: number) => {
     if (!inputValue.trim() || isLoading) return;
-    sendMessage(inputValue.trim(), taskId);
+    const attachedFiles = files.length > 0
+      ? files.map(f => ({ file_id: f.file_id, original_filename: f.original_filename, file_size: f.file_size, file_type: f.file_type }))
+      : undefined;
+    sendMessage(inputValue.trim(), taskId, attachedFiles);
     setInputValue('');
+    // 发送后清除输入区域的文件列表（文件已附加到消息中）
+    if (attachedFiles && attachedFiles.length > 0) {
+      clearFiles();
+    }
   };
 
   const handleQuestionClick = (question: string) => {
@@ -60,6 +82,23 @@ function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
     navigate(`/dashboard/${taskId}`);
   };
 
+  // Ctrl+K 打开搜索
+  const handleKeyDown = useCallback((e: KeyboardEvent) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
+      e.preventDefault();
+      setSearchOpen((prev) => !prev);
+    }
+  }, []);
+
+  useEffect(() => {
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [handleKeyDown]);
+
+  const handleSearchSelect = (conversationId: number) => {
+    selectConversation(conversationId);
+  };
+
   return (
     <div className="flex flex-col h-full bg-white flex-1 overflow-hidden">
       {/* Header */}
@@ -68,6 +107,7 @@ function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
         sidebarCollapsed={chatSidebarCollapsed}
         onToggleSidebar={toggleChatSidebar}
         onOpenMobileSidebar={onOpenMobileSidebar}
+        onSearchOpen={() => setSearchOpen(true)}
       />
 
       {/* Messages area */}
@@ -84,26 +124,43 @@ function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
                 const showRag = isLastAIMessage && currentRagResults.length > 0;
                 const isError = !!message.error_message;
                 return (
-                  <MessageBubble
-                    key={message.id}
-                    role={message.role as 'user' | 'assistant'}
-                    content={message.content}
-                    timestamp={message.timestamp}
-                    citations={message.citations}
-                    suggestedActions={message.suggested_actions}
-                    thinkingContent={showThinking ? currentThinking : undefined}
-                    isThinking={showThinking ? isThinking : false}
-                    ragResults={showRag ? currentRagResults : undefined}
-                    toolCalls={message.tool_calls}
-                    isError={isError}
-                    errorCode={message.error_code}
-                    errorSuggestion={message.error_suggestion}
-                    errorRetryable={message.error_retryable}
-                    engine={message.engine}
-                    onCitationClick={handleCitationClick}
-                    onActionClick={handleActionClick}
-                    onRetry={isError && message.error_retryable ? retryLastMessage : undefined}
-                  />
+                  <div key={message.id}>
+                    <MessageBubble
+                      role={message.role as 'user' | 'assistant'}
+                      content={message.content}
+                      timestamp={message.timestamp}
+                      citations={message.citations}
+                      suggestedActions={message.suggested_actions}
+                      attachedFiles={message.attachedFiles}
+                      thinkingContent={showThinking ? currentThinking : undefined}
+                      isThinking={showThinking ? isThinking : false}
+                      ragResults={showRag ? currentRagResults : undefined}
+                      toolCalls={message.tool_calls}
+                      isError={isError}
+                      errorCode={message.error_code}
+                      errorSuggestion={message.error_suggestion}
+                      errorRetryable={message.error_retryable}
+                      engine={message.engine}
+                      onCitationClick={handleCitationClick}
+                      onActionClick={handleActionClick}
+                      onRetry={isError && message.error_retryable ? retryLastMessage : undefined}
+                    />
+                    {/* 只有一条AI欢迎消息时，显示快捷问题 */}
+                    {messages.length === 1 && message.role === 'assistant' && !isLoading && (
+                      <div className="mt-4 ml-12 flex flex-col gap-2">
+                        {quickQuestions.map((q) => (
+                          <button
+                            key={q.id}
+                            onClick={() => handleQuestionClick(q.text)}
+                            className="w-fit flex items-center gap-2 px-4 py-2.5 rounded-lg bg-white border border-slate-200 text-sm text-slate-700 hover:border-primary-300 hover:bg-primary-50/50 hover:text-primary-700 transition-all duration-150 active:scale-[0.98]"
+                          >
+                            <HelpCircle className="w-4 h-4 text-slate-400 flex-shrink-0" />
+                            <span>{q.text}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 );
               })}
 
@@ -128,6 +185,13 @@ function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
 
       {/* 溯源抽屉 */}
       <CitationDrawer />
+
+      {/* 全局搜索 */}
+      <ConversationSearch
+        isOpen={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        onSelect={handleSearchSelect}
+      />
     </div>
   );
 }

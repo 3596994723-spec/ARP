@@ -2,6 +2,7 @@ import { FileText, Calendar, Download, Eye, ChevronRight, Clock, CheckCircle2, A
 import { useNavigate } from 'react-router-dom';
 import type { ReportItem } from '@/types';
 import clsx from 'clsx';
+import { useUIStore } from '@/stores/useUIStore';
 
 interface ReportCardProps {
   report: ReportItem;
@@ -11,6 +12,7 @@ interface ReportCardProps {
 
 function ReportCard({ report, onClickPath, accent = 'default' }: ReportCardProps) {
   const navigate = useNavigate();
+  const { showToast } = useUIStore();
 
   const statusConfig: Record<string, {
     label: string;
@@ -238,6 +240,7 @@ function ReportCard({ report, onClickPath, accent = 'default' }: ReportCardProps
               onClick={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
+                showToast('下载功能开发中，请进入报告详情页导出', 'info');
               }}
               className="p-2 rounded-lg text-slate-400 hover:text-primary-500 hover:bg-primary-50 transition-colors min-w-11 min-h-11 flex items-center justify-center"
               title="下载"

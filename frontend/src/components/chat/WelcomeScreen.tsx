@@ -1,38 +1,17 @@
-import { Sparkles, TrendingUp, Shield, Activity, AlertTriangle, DollarSign, BarChart2, Bot, Layers, Cpu } from 'lucide-react';
+import { Sparkles, Bot, Layers, Cpu, HelpCircle } from 'lucide-react';
 
 interface WelcomeScreenProps {
   onQuestionClick: (question: string) => void;
 }
 
-interface QuickQuestion {
-  id: string;
-  text: string;
-  icon: typeof TrendingUp;
-  category: string;
-}
-
-const questionGroups: { category: string; questions: QuickQuestion[] }[] = [
-  {
-    category: '盈利能力',
-    questions: [
-      { id: '1', text: '分析一下这家公司的盈利能力', icon: TrendingUp, category: '盈利能力' },
-      { id: '2', text: '毛利率和净利率有什么变化？', icon: DollarSign, category: '盈利能力' },
-    ],
-  },
-  {
-    category: '偿债能力',
-    questions: [
-      { id: '3', text: '资产负债率有什么变化趋势？', icon: BarChart2, category: '偿债能力' },
-      { id: '4', text: '流动比率和速动比率是否健康？', icon: Shield, category: '偿债能力' },
-    ],
-  },
-  {
-    category: '风险分析',
-    questions: [
-      { id: '5', text: '主要财务风险有哪些？', icon: AlertTriangle, category: '风险分析' },
-      { id: '6', text: '营运效率指标表现怎样？', icon: Activity, category: '风险分析' },
-    ],
-  },
+// 快捷问题列表
+const quickQuestions = [
+  { id: 'q1', text: '支持哪些格式的报表？' },
+  { id: 'q2', text: '怎么使用审报通？' },
+  { id: 'q3', text: '什么是勾稽校验？' },
+  { id: 'q4', text: '可以分析哪些财务指标？' },
+  { id: 'q5', text: '如何查看数据来源？' },
+  { id: 'q6', text: '报告可以导出吗？' },
 ];
 
 // 技术亮点
@@ -82,6 +61,20 @@ function WelcomeScreen({ onQuestionClick }: WelcomeScreenProps) {
           <span className="text-xs font-medium text-primary-600">基于 TRAE 平台打造</span>
         </div>
 
+        {/* 快捷问题 - 简洁按钮列表 */}
+        <div className="flex flex-col gap-2 mb-8 text-left">
+          {quickQuestions.map((q) => (
+            <button
+              key={q.id}
+              onClick={() => onQuestionClick(q.text)}
+              className="w-full flex items-center gap-3 px-4 py-3 rounded-btn bg-white border border-slate-200 text-sm text-slate-700 hover:border-primary-300 hover:bg-primary-50/50 hover:text-primary-700 transition-all duration-150 active:scale-[0.98]"
+            >
+              <HelpCircle className="w-4 h-4 text-slate-400 flex-shrink-0" />
+              <span>{q.text}</span>
+            </button>
+          ))}
+        </div>
+
         {/* 技术亮点 */}
         <div className="grid grid-cols-3 gap-3 mb-8">
           {techHighlights.map((item, index) => {
@@ -99,32 +92,6 @@ function WelcomeScreen({ onQuestionClick }: WelcomeScreenProps) {
               </div>
             );
           })}
-        </div>
-
-        {/* Quick questions - grouped list */}
-        <div className="space-y-5 text-left">
-          {questionGroups.map((group) => (
-            <div key={group.category}>
-              <h3 className="text-xs font-medium text-slate-400 uppercase tracking-wide mb-2 px-1">
-                {group.category}
-              </h3>
-              <div className="space-y-0.5">
-                {group.questions.map((q) => {
-                  const Icon = q.icon;
-                  return (
-                    <button
-                      key={q.id}
-                      onClick={() => onQuestionClick(q.text)}
-                      className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-slate-700 hover:bg-slate-50 hover:text-slate-900 transition-colors"
-                    >
-                      <Icon className="w-4 h-4 text-slate-400 flex-shrink-0" />
-                      <span>{q.text}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
         </div>
 
         {/* Tips */}

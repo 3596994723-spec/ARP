@@ -1,4 +1,4 @@
-import { get, post, patch } from './index';
+import { get, post, patch, del } from './index';
 import type { ReportItem, ReportDetail, CitationDetail } from '@/types';
 
 export interface ReportListParams {
@@ -64,4 +64,9 @@ export interface CitationListResponse {
 
 export const getCitationList = (params?: CitationListParams) => {
   return get<CitationListResponse>('/citations', { params });
+};
+
+// 删除财务报告
+export const deleteReport = (reportId: number) => {
+  return del<{ report_id: number; deleted: boolean; message: string }>(`/report/${reportId}`);
 };

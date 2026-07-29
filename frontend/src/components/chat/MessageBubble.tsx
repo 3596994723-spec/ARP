@@ -20,6 +20,12 @@ interface MessageBubbleProps {
   citations?: MessageCitationType[];
   confidence?: ConfidenceInfo;
   suggestedActions?: SuggestedAction[];
+  attachedFiles?: Array<{
+    file_id: number;
+    original_filename: string;
+    file_size: number;
+    file_type: string;
+  }>;
   thinkingContent?: string;
   isThinking?: boolean;
   ragResults?: RagResultItem[];
@@ -34,7 +40,7 @@ interface MessageBubbleProps {
   onRetry?: () => void;
 }
 
-function MessageBubble({ role, content, timestamp, citations, confidence, suggestedActions, thinkingContent, isThinking, ragResults, toolCalls, isError, errorCode, errorSuggestion, errorRetryable, engine, onCitationClick, onActionClick, onRetry }: MessageBubbleProps) {
+function MessageBubble({ role, content, timestamp, citations, confidence, suggestedActions, attachedFiles, thinkingContent, isThinking, ragResults, toolCalls, isError, errorCode, errorSuggestion, errorRetryable, engine, onCitationClick, onActionClick, onRetry }: MessageBubbleProps) {
   const isUser = role === 'user';
   const displayContent = unescapeText(content);
   const [showCitationDetail, setShowCitationDetail] = useState(false);
@@ -111,8 +117,27 @@ function MessageBubble({ role, content, timestamp, citations, confidence, sugges
         )}
       >
         {isUser ? (
-          /* User message - bubble style */
-          <div className="bg-primary-500 text-white rounded-2xl rounded-tr-md px-4 py-3">
+          /* User message - file attachments */
+          <>
+            {attachedFiles && attachedFiles.length > 0 && (
+              <div className="flex justify-end mb-1.5">
+                <div className="flex flex-col gap-1">
+                  {attachedFiles.map((file) => (
+                    <div
+                      key={file.file_id}
+                      className="flex items-center gap-2 px-3 py-2 bg-white rounded-lg border border-slate-200 shadow-sm"
+                    >
+                      <FileText className="w-4 h-4 text-green-600 flex-shrink-0" />
+                      <span className="text-xs text-slate-700 truncate max-w-[200px]">
+                        {file.original_filename}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            {/* User message - bubble style */}
+            <div className="bg-primary-500 text-white rounded-2xl rounded-tr-md px-4 py-3">
             <div className="text-sm leading-relaxed whitespace-pre-wrap">{displayContent}</div>
             {citations && citations.length > 0 && (
               <div className="mt-2 pt-2 border-t border-white/20 flex flex-wrap gap-1">
@@ -127,31 +152,12 @@ function MessageBubble({ role, content, timestamp, citations, confidence, sugges
               </div>
             )}
           </div>
+          </>
         ) : (
           /* AI message - Markdown rendered or error bubble */
           <div>
-            {/* 标签行：引擎来源 + 可信度 */}
+            {/* 标签行：可信度 */}
             <div className="flex items-center gap-2 mb-2 flex-wrap">
-              {engine && !isError && (
-                <div className={clsx(
-                  'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium border',
-                  engine === 'coze'
-                    ? 'bg-gradient-to-r from-violet-50 to-indigo-50 border-violet-200 text-violet-600'
-                    : 'bg-gradient-to-r from-primary-50 to-accent-50 border-primary-100 text-primary-600'
-                )}>
-                  {engine === 'coze' ? (
-                    <>
-                      <Bot className="w-3 h-3" />
-                      <span>扣子智能体</span>
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="w-3 h-3" />
-                      <span>TRAE智能体</span>
-                    </>
-                  )}
-                </div>
-              )}
               {confidence && citations && citations.length > 0 && !isError && (
                 <button
                   onClick={() => setShowCitationDetail(true)}

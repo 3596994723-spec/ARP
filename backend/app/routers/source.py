@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 from sse_starlette.sse import EventSourceResponse
@@ -8,6 +9,8 @@ from app.models import UploadTask, User, Report
 from app.utils.response import success_response
 from app.routers.upload import processing_tasks
 from app.routers.auth import get_current_user
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/source", tags=["数据源/SSE"])
 
@@ -57,15 +60,52 @@ async def get_task_progress(
             }
             return
 
-        # 如果任务失败，发送错误事件
+        # 如果任务失败，发送错误事件（含诊断数据）
         if task.task_status == "failed":
+            error_data = {
+                "type": "error",
+                "stage": "failed",
+                "message": task.error_message or "处理失败",
+            }
+            # 尝试从 processing_tasks 中获取诊断数据（real_processing 流程中已存入）
+            if task_id in processing_tasks:
+                events = processing_tasks[task_id].get("events", [])
+                for evt in reversed(events):
+                    if evt.get("type") == "error" and "diagnostic" in evt:
+                        error_data["diagnostic"] = evt["diagnostic"]
+                        break
+            # 如果 processing_tasks 中没有诊断数据，尝试从 parse_diagnostic_service 生成
+            if "diagnostic" not in error_data:
+                try:
+                    from app.services.parse_diagnostic_service import (
+                        get_diagnostic_service, ParseErrorCategory
+                    )
+                    diag_svc = get_diagnostic_service()
+                    error_lower = (task.error_message or "").lower()
+                    if "结构化解析未提取到" in error_lower or "langchain" in error_lower:
+                        category = ParseErrorCategory.UNKNOWN_TEMPLATE
+                    elif "损坏" in error_lower or "corrupt" in error_lower:
+                        category = ParseErrorCategory.FILE_CORRUPTED
+                    elif "加密" in error_lower or "password" in error_lower:
+                        category = ParseErrorCategory.FILE_ENCRYPTED
+                    elif "格式不支持" in error_lower or "unsupported" in error_lower:
+                        category = ParseErrorCategory.FILE_FORMAT_ERROR
+                    elif "太大" in error_lower or "too large" in error_lower:
+                        category = ParseErrorCategory.FILE_TOO_LARGE
+                    else:
+                        category = ParseErrorCategory.SYSTEM_ERROR
+                    err = diag_svc.create_error(category)
+                    report = diag_svc.create_report(
+                        success=False,
+                        errors=[err],
+                        file_info={"file_name": task.task_name or "未知文件"},
+                    )
+                    error_data["diagnostic"] = diag_svc.report_to_dict(report)
+                except Exception as diag_err:
+                    logger.warning(f"[Source] 诊断数据生成失败: {diag_err}")
             yield {
                 "event": "error",
-                "data": json.dumps({
-                    "type": "error",
-                    "stage": "failed",
-                    "message": task.error_message or "处理失败",
-                }, ensure_ascii=False)
+                "data": json.dumps(error_data, ensure_ascii=False)
             }
             return
 
@@ -134,13 +174,21 @@ async def get_task_progress(
                 return
 
             if task.task_status == "failed":
+                error_data = {
+                    "type": "error",
+                    "stage": "failed",
+                    "message": task.error_message or "处理失败",
+                }
+                # 从 processing_tasks 中获取诊断数据
+                if task_id in processing_tasks:
+                    events = processing_tasks[task_id].get("events", [])
+                    for evt in reversed(events):
+                        if evt.get("type") == "error" and "diagnostic" in evt:
+                            error_data["diagnostic"] = evt["diagnostic"]
+                            break
                 yield {
                     "event": "error",
-                    "data": json.dumps({
-                        "type": "error",
-                        "stage": "failed",
-                        "message": task.error_message or "处理失败",
-                    }, ensure_ascii=False)
+                    "data": json.dumps(error_data, ensure_ascii=False)
                 }
                 return
 

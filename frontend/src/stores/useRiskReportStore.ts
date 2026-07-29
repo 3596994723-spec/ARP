@@ -27,16 +27,19 @@ interface RiskReportState {
   activeCategory: RiskCategoryCode | null;
   activeSubCategory: string | null;
   activeItemId: number | null;
+  currentReportId: number | null;
 
   fetchRiskReportList: (params?: { keyword?: string; status?: string }) => Promise<void>;
   setListSearchKeyword: (keyword: string) => void;
   setListStatusFilter: (status: string) => void;
   fetchOverview: (reportId?: number) => Promise<void>;
   fetchDetail: (reportId?: number) => Promise<void>;
+  setCurrentReportId: (id: number) => void;
   setActiveCategory: (code: RiskCategoryCode) => void;
   setActiveSubCategory: (code: string) => void;
   setActiveItemId: (id: number) => void;
   refreshReport: () => Promise<void>;
+  deleteRiskReport: (reportId: number) => Promise<boolean>;
 }
 
 export const useRiskReportStore = create<RiskReportState>((set, get) => ({
@@ -59,6 +62,7 @@ export const useRiskReportStore = create<RiskReportState>((set, get) => ({
   activeCategory: 'indicator',
   activeSubCategory: 'profitability',
   activeItemId: 1,
+  currentReportId: null,
 
   fetchRiskReportList: async (params) => {
     set({ listLoading: true, listError: null });
@@ -103,10 +107,11 @@ export const useRiskReportStore = create<RiskReportState>((set, get) => ({
   },
 
   fetchOverview: async (reportId) => {
-    if (!reportId) return;
+    const id = reportId ?? get().currentReportId;
+    if (!id) return;
     set({ overviewLoading: true, overviewError: null });
     try {
-      const overview = await riskApi.getRiskReportOverview(reportId);
+      const overview = await riskApi.getRiskReportOverview(id);
       set({ overview, overviewLoading: false });
     } catch (error: any) {
       console.error('获取风险概览失败:', error);
@@ -118,10 +123,11 @@ export const useRiskReportStore = create<RiskReportState>((set, get) => ({
   },
 
   fetchDetail: async (reportId) => {
-    if (!reportId) return;
-    set({ detailLoading: true, detailError: null });
+    const id = reportId ?? get().currentReportId;
+    if (!id) return;
+    set({ detailLoading: true, detailError: null, currentReportId: id });
     try {
-      const detail = await riskApi.getRiskReportDetail(reportId);
+      const detail = await riskApi.getRiskReportDetail(id);
       set({
         detail,
         detailLoading: false,
@@ -137,6 +143,8 @@ export const useRiskReportStore = create<RiskReportState>((set, get) => ({
       });
     }
   },
+
+  setCurrentReportId: (id) => set({ currentReportId: id }),
 
   setActiveCategory: (code) => {
     const { detail } = get();
@@ -174,6 +182,23 @@ export const useRiskReportStore = create<RiskReportState>((set, get) => ({
   },
 
   refreshReport: async () => {
-    await Promise.all([get().fetchOverview(), get().fetchDetail()]);
+    const { currentReportId } = get();
+    if (!currentReportId) return;
+    await Promise.all([get().fetchOverview(currentReportId), get().fetchDetail(currentReportId)]);
+  },
+
+  deleteRiskReport: async (reportId: number) => {
+    try {
+      await riskApi.deleteRiskReport(reportId);
+      // 从列表中移除已删除的报告
+      const { riskReportList } = get();
+      set({
+        riskReportList: riskReportList.filter((r) => r.report_id !== reportId),
+      });
+      return true;
+    } catch (error: any) {
+      console.error('删除风险报告失败:', error);
+      return false;
+    }
   },
 }));

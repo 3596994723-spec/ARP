@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -7,6 +8,8 @@ from app.models import Report, Citation, ConflictItem, MetricsResult, UploadTask
 from app.utils.response import success_response
 from app.utils.helpers import generate_report_no
 from app.routers.auth import get_current_user
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/report", tags=["报告"])
 
@@ -768,6 +771,7 @@ DEMO_REPORT_DETAIL_MAP = {
 async def list_reports(
     page: int = 1,
     page_size: int = 20,
+    status: str = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -778,6 +782,20 @@ async def list_reports(
         Report.is_deleted == False,
         UploadTask.user_id == current_user.id
     )
+
+    # 状态筛选：前端 status -> 数据库 generation_status
+    # generated -> completed
+    # generating -> generating
+    # draft -> draft
+    # all 或 None -> 不筛选
+    status_map_filter = {
+        "generated": "completed",
+        "generating": "generating",
+        "draft": "draft",
+    }
+    if status and status != "all" and status in status_map_filter:
+        query = query.filter(Report.generation_status == status_map_filter[status])
+
     total = query.count()
     reports = query.order_by(Report.created_at.desc()).offset((page-1)*page_size).limit(page_size).all()
     
@@ -1079,3 +1097,40 @@ async def generate_report(task_id: int, current_user: User = Depends(get_current
             "status": "error",
             "message": "请先完成文件上传和解析"
         })
+
+
+@router.delete("/{report_id}")
+async def delete_report(
+    report_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """
+    软删除财务报告（设置 is_deleted=True）
+    """
+    report = db.query(Report).filter(
+        Report.id == report_id,
+        Report.is_deleted == False
+    ).first()
+
+    if not report:
+        raise HTTPException(status_code=404, detail="报告不存在")
+
+    # 验证权限：报告关联的任务属于当前用户
+    task = db.query(UploadTask).filter(
+        UploadTask.id == report.task_id,
+        UploadTask.user_id == current_user.id
+    ).first()
+    if not task:
+        raise HTTPException(status_code=403, detail="无权限删除该报告")
+
+    report.is_deleted = True
+    db.commit()
+
+    logger.info(f"[Report] 用户 {current_user.id} 删除报告 {report_id}")
+
+    return success_response({
+        "report_id": report_id,
+        "deleted": True,
+        "message": "报告删除成功"
+    })

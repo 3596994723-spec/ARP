@@ -249,7 +249,7 @@ function SummaryCard({
 }
 
 function ParseErrorPanel({ diagnostic, className }: ParseErrorPanelProps) {
-  const { success, summary, error_count, warning_count, has_critical, errors, warnings, file_info } =
+  const { success, summary, troubleshooting_guide, error_count, warning_count, has_critical, errors, warnings, file_info } =
     diagnostic;
 
   const allIssues = [...errors, ...warnings];
@@ -327,6 +327,23 @@ function ParseErrorPanel({ diagnostic, className }: ParseErrorPanelProps) {
                 <span className="text-slate-700 font-medium">{String(value)}</span>
               </span>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* Troubleshooting guide */}
+      {troubleshooting_guide && (
+        <div className="px-5 py-4 border-b border-slate-100 bg-gradient-to-r from-blue-50 to-indigo-50">
+          <div className="flex items-start gap-3">
+            <div className="w-8 h-8 rounded-lg bg-blue-100 flex items-center justify-center flex-shrink-0 mt-0.5">
+              <Lightbulb className="w-4 h-4 text-blue-600" />
+            </div>
+            <div>
+              <h5 className="text-sm font-semibold text-blue-800 mb-1.5">排障指南</h5>
+              <p className="text-sm text-blue-700 leading-relaxed whitespace-pre-line">
+                {troubleshooting_guide}
+              </p>
+            </div>
           </div>
         </div>
       )}

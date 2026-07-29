@@ -1,12 +1,18 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Download, Share2, BookOpen, ChevronRight, FileText, BarChart3, AlertTriangle, Sparkles, X, Menu, List, Pencil, Check } from 'lucide-react';
+import { ArrowLeft, Download, Share2, X, Menu, List, Pencil, Check, FileText } from 'lucide-react';
 import { useReportStore } from '@/stores/useReportStore';
 import CitationDrawer from '@/components/report/CitationDrawer';
+import ReportTocTree from '@/components/report/ReportTocTree';
+import ReportChapterCard from '@/components/report/ReportChapterCard';
+import ReportSectionBlock from '@/components/report/ReportSectionBlock';
+import ReportSummaryCard from '@/components/report/ReportSummaryCard';
 import Badge from '@/components/common/Badge';
 import Skeleton from '@/components/common/Skeleton';
 import Button from '@/components/common/Button';
 import { unescapeText } from '@/utils/format';
+import { exportReportAsHtml, shareReport } from '@/utils/export';
+import { useUIStore } from '@/stores/useUIStore';
 import clsx from 'clsx';
 
 /**
@@ -58,14 +64,29 @@ function cleanMarkdown(text: string): string {
 function ReportDetailView() {
   const { reportId } = useParams();
   const navigate = useNavigate();
-  const { currentReport, detailLoading, fetchReportDetail, activeChapter, setActiveChapter, openCitationDetail, updateReportTitle } = useReportStore();
+  const {
+    currentReport,
+    detailLoading,
+    fetchReportDetail,
+    activeChapter,
+    activeSection,
+    expandedChapters,
+    setActiveChapter,
+    setActiveSection,
+    toggleChapterExpand,
+    openCitationDetail,
+    updateReportTitle,
+  } = useReportStore();
   const [tocDrawerOpen, setTocDrawerOpen] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [editTitleValue, setEditTitleValue] = useState('');
   const [savingTitle, setSavingTitle] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const mainRef = useRef<HTMLElement>(null);
   const chapterRefs = useRef<Record<string, HTMLElement | null>>({});
+  const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
   const isScrollingRef = useRef(false);
+  const { showToast } = useUIStore();
 
   useEffect(() => {
     if (reportId) {
@@ -94,13 +115,29 @@ function ReportDetailView() {
     setEditTitleValue('');
   };
 
-  useEffect(() => {
-    if (currentReport?.chapters?.length && !activeChapter) {
-      setActiveChapter(currentReport.chapters[0].chapter_no);
+  const handleExport = () => {
+    if (!currentReport) return;
+    setExporting(true);
+    try {
+      const title = currentReport.report_title || currentReport.title || '财务分析报告';
+      exportReportAsHtml(currentReport as any, title);
+      showToast('报告导出成功', 'success');
+    } catch {
+      showToast('导出失败，请重试', 'error');
+    } finally {
+      setExporting(false);
     }
-  }, [currentReport, activeChapter, setActiveChapter]);
+  };
 
-  const handleChapterClick = useCallback((chapterNo: string) => {
+  const handleShare = async () => {
+    const title = currentReport?.report_title || currentReport?.title || '财务分析报告';
+    await shareReport(title);
+    if (!navigator.share) {
+      showToast('链接已复制到剪贴板', 'success');
+    }
+  };
+
+  const scrollToChapter = useCallback((chapterNo: string) => {
     setActiveChapter(chapterNo);
     setTocDrawerOpen(false);
     isScrollingRef.current = true;
@@ -120,6 +157,31 @@ function ReportDetailView() {
     }
   }, [setActiveChapter]);
 
+  const handleChapterClick = useCallback((chapterNo: string) => {
+    scrollToChapter(chapterNo);
+  }, [scrollToChapter]);
+
+  const handleSectionClick = useCallback((chapterNo: string, sectionKey: string) => {
+    setActiveSection(sectionKey);
+    setTocDrawerOpen(false);
+    isScrollingRef.current = true;
+    const element = sectionRefs.current[sectionKey];
+    if (element && mainRef.current) {
+      const mainContainer = mainRef.current;
+      const elementTop = element.offsetTop;
+      mainContainer.scrollTo({
+        top: elementTop - 20,
+        behavior: 'smooth'
+      });
+      setTimeout(() => {
+        isScrollingRef.current = false;
+      }, 500);
+    } else {
+      // 如果找不到小节元素，滚动到章节
+      scrollToChapter(chapterNo);
+    }
+  }, [setActiveSection, scrollToChapter]);
+
   useEffect(() => {
     const mainContainer = mainRef.current;
     if (!mainContainer || !currentReport?.chapters?.length) return;
@@ -131,6 +193,7 @@ function ReportDetailView() {
       const containerRect = mainContainer.getBoundingClientRect();
       
       let currentVisible = chapters[0]?.chapter_no;
+      let currentSectionVisible: string | null = null;
       
       // 从后往前找第一个顶部在视口范围内的章节
       for (let i = chapters.length - 1; i >= 0; i--) {
@@ -141,6 +204,20 @@ function ReportDetailView() {
           // 章节顶部相对于容器顶部的位置 <= 150px 时认为该章节可见
           if (rect.top - containerRect.top <= 150) {
             currentVisible = chapter.chapter_no;
+            // 查找当前章节下的可见小节
+            if (chapter.sections?.length) {
+              for (let s = chapter.sections.length - 1; s >= 0; s--) {
+                const sectionKey = `${chapter.chapter_no}-${s}`;
+                const sectionEl = sectionRefs.current[sectionKey];
+                if (sectionEl) {
+                  const sRect = sectionEl.getBoundingClientRect();
+                  if (sRect.top - containerRect.top <= 180) {
+                    currentSectionVisible = sectionKey;
+                    break;
+                  }
+                }
+              }
+            }
             break;
           }
         }
@@ -149,13 +226,16 @@ function ReportDetailView() {
       if (currentVisible && currentVisible !== activeChapter) {
         setActiveChapter(currentVisible);
       }
+      if (currentSectionVisible !== null && currentSectionVisible !== activeSection) {
+        setActiveSection(currentSectionVisible);
+      }
     };
 
     mainContainer.addEventListener('scroll', handleScroll, { passive: true });
     // 初始触发一次
     handleScroll();
     return () => mainContainer.removeEventListener('scroll', handleScroll);
-  }, [currentReport, activeChapter, setActiveChapter]);
+  }, [currentReport, activeChapter, activeSection, setActiveChapter, setActiveSection]);
 
   const renderContentWithCitations = (text: string) => {
     if (!text) return null;
@@ -191,85 +271,6 @@ function ReportDetailView() {
   };
 
   const chapters = currentReport?.chapters || [];
-
-  const TocContent = () => (
-    <div className="h-full flex flex-col">
-      <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
-        <div className="flex items-center gap-2">
-          <BookOpen className="w-4 h-4 text-slate-500" />
-          <h3 className="text-base font-semibold text-slate-900">报告目录</h3>
-        </div>
-        <button
-          onClick={() => setTocDrawerOpen(false)}
-          className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors md:hidden"
-        >
-          <X className="w-5 h-5" />
-        </button>
-      </div>
-      <div className="flex-1 overflow-y-auto p-4">
-        {detailLoading ? (
-          <div className="space-y-2">
-            {[...Array(6)].map((_, i) => (
-              <Skeleton key={i} variant="text" width="100%" height="36px" className="rounded-lg" />
-            ))}
-          </div>
-        ) : (
-          <nav className="space-y-1">
-            {chapters.map((chapter) => (
-              <button
-                key={chapter.chapter_no}
-                onClick={() => handleChapterClick(chapter.chapter_no)}
-                className={clsx(
-                  'w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-left transition-all',
-                  activeChapter === chapter.chapter_no
-                    ? 'bg-white text-primary-600 shadow-sm font-medium'
-                    : 'text-slate-600 hover:bg-white/50 hover:text-slate-900'
-                )}
-              >
-                <span className="text-xs font-mono text-slate-400 w-6">
-                  {chapter.chapter_no}
-                </span>
-                <span className="flex-1 truncate">{unescapeText(chapter.chapter_title)}</span>
-                <ChevronRight className={clsx(
-                  'w-4 h-4 flex-shrink-0 transition-colors',
-                  activeChapter === chapter.chapter_no ? 'text-primary-400' : 'text-slate-300'
-                )} />
-              </button>
-            ))}
-          </nav>
-        )}
-
-        {currentReport && (
-          <div className="mt-6 pt-4 border-t border-slate-200">
-            <p className="text-xs text-slate-500 mb-3">报告统计</p>
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-sm">
-                <span className="text-slate-500 flex items-center gap-1.5">
-                  <FileText className="w-3.5 h-3.5" />
-                  章节
-                </span>
-                <span className="font-medium text-slate-700">{currentReport.chapter_count || chapters.length}</span>
-              </div>
-              <div className="flex items-center justify-between text-sm">
-                <span className="text-slate-500 flex items-center gap-1.5">
-                  <BarChart3 className="w-3.5 h-3.5" />
-                  指标
-                </span>
-                <span className="font-medium text-slate-700">{currentReport.metric_count}</span>
-              </div>
-              <div className="flex items-center justify-between text-sm">
-                <span className="text-slate-500 flex items-center gap-1.5">
-                  <AlertTriangle className="w-3.5 h-3.5" />
-                  冲突
-                </span>
-                <span className="font-medium text-slate-700">{currentReport.conflict_count}</span>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-    </div>
-  );
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
@@ -365,13 +366,21 @@ function ReportDetailView() {
               </div>
             </div>
             <div className="flex items-center gap-1 md:gap-2 flex-shrink-0">
-              <button className="p-2.5 text-slate-500 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors hidden sm:block min-w-11 min-h-11 flex items-center justify-center">
+              <button
+                onClick={handleShare}
+                className="p-2.5 text-slate-500 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors hidden sm:block min-w-11 min-h-11 flex items-center justify-center"
+                title="分享报告"
+              >
                 <Share2 className="w-5 h-5" />
               </button>
-              <button className="flex items-center gap-1 md:gap-2 px-3 md:px-4 py-2.5 bg-primary-500 text-white rounded-lg hover:bg-primary-600 transition-colors text-xs md:text-sm font-medium min-h-11">
+              <button
+                onClick={handleExport}
+                disabled={exporting}
+                className="flex items-center gap-1 md:gap-2 px-3 md:px-4 py-2.5 bg-primary-500 text-white rounded-lg hover:bg-primary-600 transition-colors text-xs md:text-sm font-medium min-h-11 disabled:opacity-60"
+              >
                 <Download className="w-4 h-4" />
-                <span className="hidden sm:inline">导出报告</span>
-                <span className="sm:hidden">导出</span>
+                <span className="hidden sm:inline">{exporting ? '导出中...' : '导出报告'}</span>
+                <span className="sm:hidden">{exporting ? '...' : '导出'}</span>
               </button>
             </div>
           </div>
@@ -379,10 +388,24 @@ function ReportDetailView() {
       </header>
 
       <div className="flex-1 flex overflow-hidden relative min-h-0">
+        {/* Desktop sidebar */}
         <aside className="w-64 border-r border-slate-200 bg-slate-50 overflow-y-auto flex-shrink-0 hidden md:block">
-          <TocContent />
+          <ReportTocTree
+            chapters={chapters}
+            activeChapter={activeChapter}
+            activeSection={activeSection}
+            expandedChapters={expandedChapters}
+            loading={detailLoading}
+            chapterCount={currentReport?.chapter_count}
+            metricCount={currentReport?.metric_count}
+            conflictCount={currentReport?.conflict_count}
+            onChapterClick={handleChapterClick}
+            onSectionClick={handleSectionClick}
+            onToggleExpand={toggleChapterExpand}
+          />
         </aside>
 
+        {/* Mobile drawer */}
         <>
           <div
             className={clsx(
@@ -397,58 +420,94 @@ function ReportDetailView() {
               tocDrawerOpen ? 'translate-x-0' : '-translate-x-full'
             )}
           >
-            <TocContent />
+            <ReportTocTree
+              chapters={chapters}
+              activeChapter={activeChapter}
+              activeSection={activeSection}
+              expandedChapters={expandedChapters}
+              loading={detailLoading}
+              chapterCount={currentReport?.chapter_count}
+              metricCount={currentReport?.metric_count}
+              conflictCount={currentReport?.conflict_count}
+              onChapterClick={handleChapterClick}
+              onSectionClick={handleSectionClick}
+              onToggleExpand={toggleChapterExpand}
+              onClose={() => setTocDrawerOpen(false)}
+              showCloseButton
+            />
           </div>
         </>
 
-        <main ref={mainRef} className="flex-1 overflow-y-auto bg-white min-w-0">
-          <div className="max-w-3xl mx-auto px-4 md:px-8 py-6 md:py-8">
+        {/* Main content */}
+        <main ref={mainRef} className="flex-1 overflow-y-auto bg-slate-50 min-w-0">
+          <div className="page-container py-6 md:py-8">
             {detailLoading ? (
               <div className="space-y-6">
-                <Skeleton variant="text" width="40%" height="32px" />
-                <div className="space-y-3">
-                  {[...Array(8)].map((_, i) => (
-                    <Skeleton key={i} variant="text" width="100%" height="16px" />
-                  ))}
+                {/* Summary skeleton */}
+                <div className="bg-white rounded-card border border-slate-200 shadow-sm p-6">
+                  <Skeleton variant="text" width="30%" height="24px" className="mb-4" />
+                  <div className="grid grid-cols-3 gap-4">
+                    {[...Array(3)].map((_, i) => (
+                      <Skeleton key={i} variant="text" width="100%" height="60px" />
+                    ))}
+                  </div>
                 </div>
-              </div>
-            ) : chapters.length > 0 ? (
-              <div className="space-y-10 md:space-y-12">
-                {chapters.map((chapter) => (
-                  <article
-                    key={chapter.chapter_no}
-                    id={`chapter-${chapter.chapter_no}`}
-                    ref={(el) => { chapterRefs.current[chapter.chapter_no] = el; }}
-                    className="scroll-mt-24"
-                  >
-                    <h2 className="text-xl md:text-2xl font-bold text-slate-900 mb-6 pb-3 border-b border-slate-100">
-                      {chapter.chapter_no} {unescapeText(chapter.chapter_title)}
-                    </h2>
-                    <div className="prose prose-slate max-w-none">
-                      {chapter.sections?.map((section, idx) => (
-                        <section key={`${chapter.chapter_no}-${idx}`} className="mb-6 md:mb-8">
-                          {section.section_title && (
-                            <h3 className="text-base md:text-lg font-semibold text-slate-800 mb-3 flex items-center gap-2">
-                              <Sparkles className="w-4 h-4 text-primary-500 flex-shrink-0" />
-                              {unescapeText(section.section_title)}
-                            </h3>
-                          )}
-                          <div className="text-slate-700 leading-relaxed space-y-4">
-                            {section.paragraphs?.map((para, pIdx) => (
-                              <p key={`${chapter.chapter_no}-${idx}-${pIdx}`} className="text-sm md:text-base leading-7">
-                                {renderContentWithCitations(
-                                  typeof para === 'string' ? para : (para.content ?? (para as any).text ?? '')
-                                )}
-                              </p>
-                            ))}
-                          </div>
-                        </section>
+                {/* Chapter skeletons */}
+                {[...Array(3)].map((_, i) => (
+                  <div key={i} className="bg-white rounded-card border border-slate-200 shadow-sm overflow-hidden">
+                    <div className="h-14 bg-slate-50 border-b border-slate-100" />
+                    <div className="p-6 space-y-3">
+                      {[...Array(5)].map((_, j) => (
+                        <Skeleton key={j} variant="text" width="100%" height="16px" />
                       ))}
                     </div>
-                  </article>
+                  </div>
+                ))}
+              </div>
+            ) : chapters.length > 0 ? (
+              <div className="space-y-6 md:space-y-8">
+                {/* Report summary card */}
+                <ReportSummaryCard
+                  companyName={currentReport?.company_name}
+                  reportPeriod={currentReport?.report_period}
+                  reportTypeName={currentReport?.report_type_name}
+                  chapterCount={currentReport?.chapter_count || chapters.length}
+                  metricCount={currentReport?.metric_count}
+                  conflictCount={currentReport?.conflict_count}
+                  generatedAt={currentReport?.generated_at}
+                />
+
+                {/* Chapter cards */}
+                {chapters.map((chapter) => (
+                  <div
+                    key={chapter.chapter_no}
+                    ref={(el) => { chapterRefs.current[chapter.chapter_no] = el; }}
+                  >
+                    <ReportChapterCard chapter={chapter}>
+                      <div className="space-y-6 md:space-y-8">
+                        {chapter.sections?.map((section, sIdx) => {
+                          const sectionKey = `${chapter.chapter_no}-${sIdx}`;
+                          return (
+                            <div
+                              key={sectionKey}
+                              ref={(el) => { sectionRefs.current[sectionKey] = el; }}
+                            >
+                              <ReportSectionBlock
+                                section={section}
+                                sectionIndex={sIdx}
+                                chapterNo={chapter.chapter_no}
+                                renderContent={renderContentWithCitations}
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </ReportChapterCard>
+                  </div>
                 ))}
                 
-                <div className="pt-8 border-t border-slate-200">
+                {/* Back button */}
+                <div className="pt-4">
                   <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
                     <Button
                       variant="secondary"
@@ -461,7 +520,7 @@ function ReportDetailView() {
                 </div>
               </div>
             ) : (
-              <div className="text-center py-12">
+              <div className="text-center py-12 bg-white rounded-card border border-slate-200 shadow-sm">
                 <FileText className="w-16 h-16 text-slate-300 mx-auto mb-4" />
                 {(currentReport as any)?.generating || currentReport?.report_status === 'generating' ? (
                   <>

@@ -217,6 +217,32 @@
     }
   }
 
+  @keyframes slide-up {
+    from {
+      opacity: 0;
+      transform: translateY(1rem);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  .animate-slide-up {
+    animation: slide-up 0.3s ease-out;
+  }
+
+  @keyframes modalSlideIn {
+    from {
+      opacity: 0;
+      transform: scale(0.95) translateY(-10px);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1) translateY(0);
+    }
+  }
+
   /* 侧边栏滚动条更细更柔和 */
   .scrollbar-thin::-webkit-scrollbar {
     width: 4px;
@@ -228,5 +254,74 @@
 
   .scrollbar-thin::-webkit-scrollbar-thumb:hover {
     @apply bg-slate-400/70;
+  }
+}
+
+/* 打印样式 */
+@media print {
+  /* 隐藏导航和交互元素 */
+  nav, header, .sidebar, .no-print,
+  button, .btn, [role="button"],
+  .fixed, .sticky {
+    display: none !important;
+  }
+
+  /* 重置布局 */
+  body, #root, main, .flex {
+    display: block !important;
+    width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  /* 移除背景和阴影 */
+  body {
+    background: white !important;
+    color: black !important;
+  }
+
+  .card, .bg-white, [class*="bg-white"],
+  .bg-slate-50, [class*="bg-slate-"] {
+    background: white !important;
+    box-shadow: none !important;
+    border: 1px solid #e2e8f0 !important;
+  }
+
+  /* 确保文字可读 */
+  * {
+    color: #000 !important;
+    text-shadow: none !important;
+  }
+
+  /* 表格优化 */
+  table {
+    border-collapse: collapse !important;
+    width: 100% !important;
+  }
+
+  th, td {
+    border: 1px solid #ccc !important;
+    padding: 6px 8px !important;
+  }
+
+  /* 分页优化 */
+  h2, h3 {
+    page-break-after: avoid;
+  }
+
+  .page-break {
+    page-break-before: always;
+  }
+
+  /* 链接显示 URL */
+  a[href]:after {
+    content: " (" attr(href) ")";
+    font-size: 0.8em;
+    color: #666;
+  }
+
+  /* 保留必要内容 */
+  .print-only {
+    display: block !important;
   }
 }

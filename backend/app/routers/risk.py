@@ -359,3 +359,36 @@ async def get_risk_report(report_id: int, current_user: User = Depends(get_curre
         "overall_conclusion": report.summary or "经综合分析，企业财务风险等级为中等。",
         "improvement_suggestions": improvement_suggestions
     })
+
+
+@router.delete("/{report_id}")
+async def delete_risk_report(
+    report_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """
+    软删除风险分析报告（设置 is_deleted=True）
+    """
+    report = db.query(RiskReport).filter(
+        RiskReport.id == report_id,
+        RiskReport.is_deleted == False
+    ).first()
+
+    if not report:
+        raise HTTPException(status_code=404, detail="风险报告不存在")
+
+    # 验证权限：报告属于当前用户
+    if report.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="无权限删除该报告")
+
+    report.is_deleted = True
+    db.commit()
+
+    logger.info(f"[Risk] 用户 {current_user.id} 删除风险报告 {report_id}")
+
+    return success_response({
+        "report_id": report_id,
+        "deleted": True,
+        "message": "风险报告删除成功"
+    })

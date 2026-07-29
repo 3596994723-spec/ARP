@@ -118,7 +118,8 @@ interface ChatState {
   createConversation: (taskId?: number) => Promise<number>;
   selectConversation: (id: number) => Promise<void>;
   deleteConversation: (id: number) => void;
-  sendMessage: (content: string, taskId?: number) => Promise<void>;
+  renameConversation: (id: number, title: string) => Promise<boolean>;
+  sendMessage: (content: string, taskId?: number, attachedFiles?: ChatMessage['attachedFiles']) => Promise<void>;
   retryLastMessage: () => Promise<void>;
   clearError: () => void;
   switchEngine: (engine: ChatEngine) => void;
@@ -286,6 +287,23 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }));
   },
 
+  renameConversation: async (id: number, title: string) => {
+    const trimmedTitle = title.trim();
+    if (!trimmedTitle) return false;
+    try {
+      await chatApi.updateConversation(id, { title: trimmedTitle });
+      set((state) => ({
+        conversations: state.conversations.map((c) =>
+          c.id === id ? { ...c, title: trimmedTitle } : c
+        ),
+      }));
+      return true;
+    } catch (error: any) {
+      console.error('重命名对话失败:', error);
+      return false;
+    }
+  },
+
   clearError: () => {
     set({ error: null, errorCode: null, errorSuggestion: null, errorRetryable: false });
   },
@@ -314,7 +332,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     await get().sendMessage(lastUserMessage);
   },
 
-  sendMessage: async (content: string, taskId?: number) => {
+  sendMessage: async (content: string, taskId?: number, attachedFiles?: ChatMessage['attachedFiles']) => {
     if (!content.trim()) return;
     
     // 双重检查：模块级变量 + Zustand state，确保同一时间只有一个发送请求
@@ -355,6 +373,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
       role: 'user',
       content,
       timestamp: new Date().toISOString(),
+      attachedFiles: attachedFiles?.map(f => ({
+        file_id: f.file_id,
+        original_filename: f.original_filename,
+        file_size: f.file_size,
+        file_type: f.file_type,
+      })),
     };
 
     // 保存最后一条用户消息用于重试

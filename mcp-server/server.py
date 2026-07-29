@@ -24,6 +24,7 @@ import logging.handlers
 import os
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 import urllib.parse
@@ -1450,22 +1451,26 @@ def check_articulation(task_id: int) -> Dict[str, Any]:
 @mcp.tool(
     name="generate_report",
     description="生成财务分析报告，支持标准报告、详细报告、简版报告三种类型。"
+                "报告生成需要1-3分钟，调用后立即返回处理中状态，请通过get_task_progress轮询进度。"
                 "参数: task_id (int) - 任务ID, report_type (str) - 报告类型：standard/detailed/brief",
 )
 def generate_report(task_id: int, report_type: str = "standard") -> Dict[str, Any]:
     """
-    生成报告
+    生成报告（异步模式）
 
     基于财务指标计算和勾稽校验结果，生成完整的财务分析报告。
-    优先从数据库读取已生成的报告；若无数据，则自动调用 ReportGenerator 真实生成报告。
+    优先从数据库读取已生成的报告；若无数据，则在后台线程中异步生成。
     会自动前置触发指标计算和勾稽校验（如果尚未执行）。
+
+    注意：报告生成需要1-3分钟，调用后立即返回处理中状态。
+    请通过 get_task_progress 工具轮询进度，完成后通过 get_report_preview 获取结果。
 
     Args:
         task_id: 任务ID
         report_type: 报告类型：standard/detailed/brief
 
     Returns:
-        报告生成结果，包含报告内容、摘要和章节信息
+        报告生成状态，包含任务ID、当前状态和预计时间
     """
     print(f"\n{'='*60}", flush=True)
     print(f"[工具调用] generate_report", flush=True)
@@ -1477,67 +1482,111 @@ def generate_report(task_id: int, report_type: str = "standard") -> Dict[str, An
         # 1. 先尝试从数据库读取已有报告
         report = get_report_by_task(task_id)
         
-        if report:
-            # 如果数据库中有完整内容（content_markdown），直接返回完整数据
-            if report.get("content"):
-                metrics = get_metrics_by_task(task_id)
-                conflicts = get_conflicts_by_task(task_id)
-                audits = get_audit_results_by_task(task_id)
+        if report and report.get("content"):
+            # 数据库中有完整内容，直接返回
+            metrics = get_metrics_by_task(task_id)
+            conflicts = get_conflicts_by_task(task_id)
+            audits = get_audit_results_by_task(task_id)
 
-                result_data = {
-                    "report_id": report.get("report_id", report.get("id")),
-                    "task_id": task_id,
-                    "report_no": report.get("report_no", ""),
-                    "report_title": report.get("report_title", report.get("title", "")),
-                    "report_type": report.get("report_type", report_type),
-                    "report_type_name": _get_report_type_name(report.get("report_type", report_type)),
-                    "company_name": report.get("company_name", ""),
-                    "report_period": report.get("report_period", ""),
-                    "summary": report.get("summary", report.get("report_summary", "")),
-                    "content": report.get("content", ""),
-                    "total_words": report.get("total_words", 0),
-                    "total_citations": report.get("total_citations", 0),
-                    "quality_score": report.get("quality_score"),
-                    "metric_count": len(metrics),
-                    "conflict_count": len(conflicts),
-                    "audit_count": len(audits),
-                    "chapters": report.get("chapters", []),
-                    "generated_at": report.get("generated_at", ""),
-                    "data_source": "database"
-                }
-                return _success_response(result_data)
-            else:
-                # 旧数据没有 content，fallback 到重新生成
-                logger.info(f"任务 {task_id} 的报告无内容，重新生成")
+            result_data = {
+                "report_id": report.get("report_id", report.get("id")),
+                "task_id": task_id,
+                "report_no": report.get("report_no", ""),
+                "report_title": report.get("report_title", report.get("title", "")),
+                "report_type": report.get("report_type", report_type),
+                "report_type_name": _get_report_type_name(report.get("report_type", report_type)),
+                "company_name": report.get("company_name", ""),
+                "report_period": report.get("report_period", ""),
+                "summary": report.get("summary", report.get("report_summary", "")),
+                "content": report.get("content", ""),
+                "total_words": report.get("total_words", 0),
+                "total_citations": report.get("total_citations", 0),
+                "quality_score": report.get("quality_score"),
+                "metric_count": len(metrics),
+                "conflict_count": len(conflicts),
+                "audit_count": len(audits),
+                "chapters": report.get("chapters", []),
+                "generated_at": report.get("generated_at", ""),
+                "data_source": "database",
+                "status": "completed"
+            }
+            return _success_response(result_data)
         
-        # 2. 数据库无报告，执行真实生成
-        # 自动前置：如果还没有指标数据，先计算
-        metrics_existing = get_metrics_by_task(task_id)
-        if not metrics_existing:
-            calc_res = _calc_real_metrics(task_id)
-            if calc_res is None:
-                task = get_task_by_id(task_id)
-                if not task:
-                    return _error_response(f"任务 {task_id} 不存在，请先调用 parse_statement 解析财务报表", code=4501)
-                return _error_response("指标计算失败，无法生成报告", code=4502)
-
-        # 自动前置：如果还没有校验数据，先校验
-        audits_existing = get_audit_results_by_task(task_id)
-        if not audits_existing:
-            audit_res = _check_real_articulation(task_id)
-            if audit_res is None:
-                return _error_response("勾稽校验失败，无法生成报告", code=4503)
-
-        # 生成报告
-        real_result = _generate_real_report(task_id, report_type)
-        if real_result is not None:
-            return _success_response(real_result)
-
-        # 3. 生成失败
+        # 2. 检查任务是否存在
         task = get_task_by_id(task_id)
         if not task:
             return _error_response(f"任务 {task_id} 不存在，请先调用 parse_statement 解析财务报表", code=4501)
-        return _error_response("报告生成失败，请检查数据是否完整", code=4504)
+        
+        # 3. 检查是否已经在生成中（防止重复触发）
+        task_status = task.get("task_status", task.get("status", ""))
+        current_stage = task.get("current_stage", "")
+        if current_stage == "generating" and task_status == "processing":
+            # 已经在生成中，直接返回处理中
+            return _success_response({
+                "task_id": task_id,
+                "status": "processing",
+                "current_stage": "generating",
+                "progress_percent": task.get("progress_percent", 85),
+                "message": "报告正在生成中，请通过 get_task_progress 轮询进度",
+                "estimated_seconds": 120
+            })
+        
+        # 4. 异步生成报告（后台线程）
+        def _generate_in_background():
+            """后台线程中生成报告"""
+            try:
+                logger.info(f"[后台生成] 任务 {task_id} 开始生成报告")
+                
+                # 自动前置：如果还没有指标数据，先计算
+                metrics_existing = get_metrics_by_task(task_id)
+                if not metrics_existing:
+                    calc_res = _calc_real_metrics(task_id)
+                    if calc_res is None:
+                        update_task_status(task_id, stage="generating", progress=85.0,
+                                         status="failed", error_message="指标计算失败")
+                        return
+                
+                # 自动前置：如果还没有校验数据，先校验
+                audits_existing = get_audit_results_by_task(task_id)
+                if not audits_existing:
+                    audit_res = _check_real_articulation(task_id)
+                    if audit_res is None:
+                        update_task_status(task_id, stage="generating", progress=85.0,
+                                         status="failed", error_message="勾稽校验失败")
+                        return
+                
+                # 生成报告
+                real_result = _generate_real_report(task_id, report_type)
+                if real_result is not None:
+                    logger.info(f"[后台生成] 任务 {task_id} 报告生成成功")
+                else:
+                    logger.error(f"[后台生成] 任务 {task_id} 报告生成失败")
+            except Exception as e:
+                import traceback
+                logger.error(f"[后台生成] 任务 {task_id} 报告生成异常: {str(e)}")
+                logger.error(traceback.format_exc())
+                update_task_status(task_id, stage="generating", progress=85.0,
+                                 status="failed", error_message=f"报告生成异常: {str(e)}")
+        
+        # 先更新状态为生成中
+        update_task_status(task_id, stage="generating", progress=85.0, status="processing")
+        
+        # 启动后台线程
+        thread = threading.Thread(target=_generate_in_background, daemon=True)
+        thread.start()
+        
+        logger.info(f"任务 {task_id} 报告生成已启动（异步模式）")
+        
+        # 立即返回处理中状态
+        return _success_response({
+            "task_id": task_id,
+            "status": "processing",
+            "current_stage": "generating",
+            "progress_percent": 85,
+            "message": "报告生成中，预计需要1-3分钟。请通过 get_task_progress 工具轮询进度，完成后使用 get_report_preview 获取报告内容。",
+            "estimated_seconds": 120,
+            "tip": "请每隔15-30秒调用一次 get_task_progress 查看进度，当 progress_percent=100 且 status=completed 时表示完成"
+        })
         
     except Exception as e:
         import traceback

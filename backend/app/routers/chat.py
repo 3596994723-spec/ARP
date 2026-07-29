@@ -92,6 +92,40 @@ async def create_conversation(title: str = "新对话", task_id: int = None, cur
         "created_at": conv.created_at.isoformat() if conv.created_at else ""
     })
 
+@router.put("/conversations/{conversation_id}")
+async def update_conversation(
+    conversation_id: int,
+    title: str = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """更新对话信息（目前支持修改标题）"""
+    conv = db.query(Conversation).filter(
+        Conversation.id == conversation_id,
+        Conversation.is_deleted == False
+    ).first()
+    
+    if not conv:
+        raise HTTPException(status_code=404, detail="对话不存在")
+    
+    if title is not None:
+        title = title.strip()
+        if not title:
+            raise HTTPException(status_code=400, detail="标题不能为空")
+        if len(title) > 200:
+            raise HTTPException(status_code=400, detail="标题长度不能超过200字符")
+        conv.title = title
+    
+    conv.updated_at = datetime.now()
+    db.commit()
+    db.refresh(conv)
+    
+    return success_response({
+        "id": conv.id,
+        "title": conv.title,
+        "updated_at": conv.updated_at.isoformat() if conv.updated_at else ""
+    })
+
 @router.get("/conversations/{conversation_id}/messages")
 async def get_messages(conversation_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     messages = db.query(ChatMessage).filter(

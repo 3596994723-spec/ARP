@@ -8,6 +8,7 @@ interface ModalProps {
   children: React.ReactNode;
   size?: 'sm' | 'md' | 'lg' | 'xl';
   closeOnOverlay?: boolean;
+  closeOnEsc?: boolean;
 }
 
 const sizes = {
@@ -24,6 +25,7 @@ function Modal({
   children,
   size = 'md',
   closeOnOverlay = true,
+  closeOnEsc = true,
 }: ModalProps) {
   const [isVisible, setIsVisible] = useState(false);
   const modalRef = useRef<HTMLDivElement>(null);
@@ -38,6 +40,18 @@ function Modal({
       return () => clearTimeout(timer);
     }
   }, [open]);
+
+  // ESC键关闭
+  useEffect(() => {
+    if (!open || !closeOnEsc) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [open, closeOnEsc, onClose]);
 
   const handleOverlayClick = (e: React.MouseEvent) => {
     if (closeOnOverlay && e.target === e.currentTarget) {

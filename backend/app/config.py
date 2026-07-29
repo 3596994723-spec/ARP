@@ -95,6 +95,20 @@ class Settings:
         os.getenv("LLM_MODEL_DEV_MAX_TOKENS", "2048")
     )
 
+    # ========== Pro 旗舰模型：DeepSeek-V4-Pro ==========
+    LLM_MODEL_PRO: str = os.getenv(
+        "LLM_MODEL_PRO", "deepseek-ai/DeepSeek-V4-Pro"
+    )
+    LLM_MODEL_PRO_NAME: str = os.getenv(
+        "LLM_MODEL_PRO_NAME", "DeepSeek-V4-Pro（旗舰）"
+    )
+    LLM_MODEL_PRO_TEMPERATURE: float = float(
+        os.getenv("LLM_MODEL_PRO_TEMPERATURE", "0.3")
+    )
+    LLM_MODEL_PRO_MAX_TOKENS: int = int(
+        os.getenv("LLM_MODEL_PRO_MAX_TOKENS", "8192")
+    )
+
     @property
     def current_llm_model(self) -> dict:
         """
@@ -118,6 +132,13 @@ class Settings:
                 "name": self.LLM_MODEL_V32_NAME,
                 "temperature": self.LLM_MODEL_V32_TEMPERATURE,
                 "max_tokens": self.LLM_MODEL_V32_MAX_TOKENS,
+            }
+        elif mode == "pro":
+            return {
+                "model": self.LLM_MODEL_PRO,
+                "name": self.LLM_MODEL_PRO_NAME,
+                "temperature": self.LLM_MODEL_PRO_TEMPERATURE,
+                "max_tokens": self.LLM_MODEL_PRO_MAX_TOKENS,
             }
         else:  # dev
             return {

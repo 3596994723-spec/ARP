@@ -1,12 +1,22 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 
+export type ToastType = 'success' | 'error' | 'info' | 'warning';
+
+export interface ToastMessage {
+  message: string;
+  type: ToastType;
+  id: number;
+}
+
 interface UIState {
   sidebarCollapsed: boolean;
   chatSidebarCollapsed: boolean;
   mobileSidebarOpen: boolean;
   theme: 'light' | 'dark';
   modals: Record<string, boolean>;
+  toast: ToastMessage | null;
+  toastIdCounter: number;
   
   toggleSidebar: () => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
@@ -19,6 +29,8 @@ interface UIState {
   closeModal: (name: string) => void;
   toggleModal: (name: string) => void;
   setTheme: (theme: 'light' | 'dark') => void;
+  showToast: (message: string, type?: ToastType) => void;
+  clearToast: () => void;
 }
 
 export const useUIStore = create<UIState>()(
@@ -29,6 +41,8 @@ export const useUIStore = create<UIState>()(
       mobileSidebarOpen: false,
       theme: 'light',
       modals: {},
+      toast: null,
+      toastIdCounter: 0,
       
       toggleSidebar: () => {
         set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed }));
@@ -73,6 +87,21 @@ export const useUIStore = create<UIState>()(
       setTheme: (theme) => {
         set({ theme });
       },
+
+      showToast: (message, type = 'info') => {
+        const id = Date.now();
+        set({ toast: { message, type, id } });
+        setTimeout(() => {
+          set((state) => {
+            if (state.toast?.id === id) {
+              return { toast: null };
+            }
+            return {};
+          });
+        }, 3000);
+      },
+
+      clearToast: () => set({ toast: null }),
     }),
     {
       name: 'sbt-ui-storage',

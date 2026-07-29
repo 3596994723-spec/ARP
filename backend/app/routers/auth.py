@@ -42,6 +42,9 @@ def validate_password_strength(password: str) -> tuple[bool, str]:
     if not re.search(r'[0-9]', password):
         return False, "密码必须包含数字"
     
+    if not re.search(r'[!@#$%^&*()_+\-=\[\]{}|;:\'",./<>?]', password):
+        return False, "密码必须包含至少一个特殊字符（如!@#$%^&*等）"
+    
     if len(password) > 128:
         return False, "密码长度不能超过128位"
     

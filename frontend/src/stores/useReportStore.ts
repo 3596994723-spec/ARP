@@ -1,6 +1,26 @@
 import { create } from 'zustand';
-import type { ReportItem, ReportDetail, CitationDetail } from '@/types';
+import type { ReportItem, ReportDetail, CitationDetail, ReportChapterTheme } from '@/types';
 import * as reportApi from '@/api/report';
+
+// 章节主题关键词映射
+const themeKeywordMap: { theme: ReportChapterTheme; keywords: string[] }[] = [
+  { theme: 'profitability', keywords: ['盈利', '利润', '经营', '收益', '毛利', '净利', 'ROE', '回报'] },
+  { theme: 'solvency', keywords: ['偿债', '负债', '资本', '债务', '资产负债', '流动比率', '速动比率'] },
+  { theme: 'operation', keywords: ['营运', '运营', '周转', '效率', '存货', '应收', '资产周转'] },
+  { theme: 'growth', keywords: ['成长', '增长', '发展', '趋势', '同比', '环比', '增长率'] },
+];
+
+// 根据章节标题匹配主题
+function matchChapterTheme(title: string, index: number): ReportChapterTheme {
+  const themes: ReportChapterTheme[] = ['profitability', 'solvency', 'operation', 'growth'];
+  for (const { theme, keywords } of themeKeywordMap) {
+    if (keywords.some((kw) => title.includes(kw))) {
+      return theme;
+    }
+  }
+  // 未匹配到则按序号循环
+  return themes[index % 4];
+}
 
 interface ReportState {
   reportList: ReportItem[];
@@ -16,6 +36,8 @@ interface ReportState {
   detailLoading: boolean;
   detailError: string | null;
   activeChapter: string | null;
+  activeSection: string | null;
+  expandedChapters: Set<string>;
 
   citationDetail: CitationDetail | null;
   citationDrawerOpen: boolean;
@@ -26,10 +48,13 @@ interface ReportState {
   fetchReportDetail: (reportId: number) => Promise<void>;
   updateReportTitle: (reportId: number, title: string) => Promise<boolean>;
   setActiveChapter: (chapterNo: string) => void;
+  setActiveSection: (sectionNo: string) => void;
+  toggleChapterExpand: (chapterNo: string) => void;
   openCitationDetail: (citationId: number) => Promise<void>;
   closeCitationDrawer: () => void;
   setSearchKeyword: (keyword: string) => void;
   setStatusFilter: (status: string) => void;
+  deleteReport: (reportId: number) => Promise<boolean>;
 }
 
 export const useReportStore = create<ReportState>((set, get) => ({
@@ -46,6 +71,8 @@ export const useReportStore = create<ReportState>((set, get) => ({
   detailLoading: false,
   detailError: null,
   activeChapter: null,
+  activeSection: null,
+  expandedChapters: new Set<string>(),
 
   citationDetail: null,
   citationDrawerOpen: false,
@@ -164,16 +191,30 @@ export const useReportStore = create<ReportState>((set, get) => ({
         }),
       }));
       
+      // 为每个章节匹配主题配色
+      chapters = chapters.map((chapter: any, index: number) => ({
+        ...chapter,
+        theme: matchChapterTheme(chapter.chapter_title || '', index),
+      }));
+
       const normalizedReport = {
         ...report,
         chapters,
         chapter_count: report.chapter_count ?? chapters.length,
       };
       
+      // 默认展开第一章
+      const defaultExpanded = new Set<string>();
+      if (chapters.length > 0) {
+        defaultExpanded.add(chapters[0].chapter_no);
+      }
+      
       set({
         currentReport: normalizedReport,
         detailLoading: false,
         activeChapter: chapters[0]?.chapter_no || null,
+        activeSection: chapters[0]?.sections?.[0]?.section_no || null,
+        expandedChapters: defaultExpanded,
       });
     } catch (error: any) {
       console.error('获取报告详情失败:', error);
@@ -212,6 +253,21 @@ export const useReportStore = create<ReportState>((set, get) => ({
 
   setActiveChapter: (chapterNo) => {
     set({ activeChapter: chapterNo });
+  },
+
+  setActiveSection: (sectionNo) => {
+    set({ activeSection: sectionNo });
+  },
+
+  toggleChapterExpand: (chapterNo) => {
+    const { expandedChapters } = get();
+    const newExpanded = new Set(expandedChapters);
+    if (newExpanded.has(chapterNo)) {
+      newExpanded.delete(chapterNo);
+    } else {
+      newExpanded.add(chapterNo);
+    }
+    set({ expandedChapters: newExpanded });
   },
 
   openCitationDetail: async (citationId: number) => {
@@ -264,5 +320,20 @@ export const useReportStore = create<ReportState>((set, get) => ({
 
   setStatusFilter: (status) => {
     set({ statusFilter: status });
+  },
+
+  deleteReport: async (reportId: number) => {
+    try {
+      await reportApi.deleteReport(reportId);
+      // 从列表中移除已删除的报告
+      const { reportList } = get();
+      set({
+        reportList: reportList.filter((r) => (r.report_id ?? (r as any).id) !== reportId),
+      });
+      return true;
+    } catch (error: any) {
+      console.error('删除报告失败:', error);
+      return false;
+    }
   },
 }));

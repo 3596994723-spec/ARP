@@ -5,12 +5,25 @@ import clsx from 'clsx';
 interface SearchInputProps {
   value: string;
   onChange: (value: string) => void;
+  onSearch?: () => void;
   placeholder?: string;
   className?: string;
 }
 
-function SearchInput({ value, onChange, placeholder = '搜索...', className }: SearchInputProps) {
+function SearchInput({ value, onChange, onSearch, placeholder = '搜索...', className }: SearchInputProps) {
   const [focused, setFocused] = useState(false);
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      onSearch?.();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      if (value) {
+        onChange('');
+      }
+    }
+  };
 
   return (
     <div
@@ -27,6 +40,7 @@ function SearchInput({ value, onChange, placeholder = '搜索...', className }: 
         type="text"
         value={value}
         onChange={(e) => onChange(e.target.value)}
+        onKeyDown={handleKeyDown}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
         placeholder={placeholder}
@@ -36,6 +50,8 @@ function SearchInput({ value, onChange, placeholder = '搜索...', className }: 
         <button
           onClick={() => onChange('')}
           className="p-1 mr-1 text-slate-400 hover:text-slate-600 rounded"
+          title="清除"
+          type="button"
         >
           <X className="w-4 h-4" />
         </button>

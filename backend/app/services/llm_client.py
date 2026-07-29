@@ -28,6 +28,8 @@ class LLMClient:
             return settings.LLM_MODEL_PRIMARY
         elif mode == "v32":
             return settings.LLM_MODEL_V32
+        elif mode == "pro":
+            return settings.LLM_MODEL_PRO
         else:
             return settings.LLM_MODEL_DEV
     
@@ -105,6 +107,8 @@ class LLMClient:
             return "PRIMARY"
         elif mode == "v32":
             return "V32"
+        elif mode == "pro":
+            return "PRO"
         else:
             return "DEV"
 

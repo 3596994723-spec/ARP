@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { CheckCircle2, Circle, Loader2, Sparkles, FileText, BarChart3, FileCheck, Zap, ArrowRight, Check, Upload, MessageSquare, AlertTriangle, XCircle, RefreshCw } from 'lucide-react';
+import { CheckCircle2, Circle, Loader2, Sparkles, FileText, BarChart3, FileCheck, Zap, ArrowRight, Check, Upload, MessageSquare, AlertTriangle, XCircle, RefreshCw, Clock, Bot, Lightbulb } from 'lucide-react';
 import { useUploadStore } from '@/stores/useUploadStore';
 import clsx from 'clsx';
 import Progress from '@/components/common/Progress';
@@ -10,35 +10,69 @@ import ParseErrorPanel from '@/components/parse/ParseErrorPanel';
 const stageConfig = [
   { key: 'parse', label: '报表解析', icon: FileText, description: '识别并解析财务报表数据' },
   { key: 'metrics', label: '指标计算', icon: BarChart3, description: '计算各项财务分析指标' },
+  { key: 'verify', label: '勾稽校验', icon: Zap, description: '检测数据勾稽关系与异常' },
   { key: 'generate', label: '报告生成', icon: FileCheck, description: '智能生成分析报告内容' },
-  { key: 'verify', label: '冲突检测', icon: Zap, description: '检测数据冲突与异常' },
 ];
+
+// 后端阶段键名 → 前端阶段键名映射
+const BACKEND_TO_FRONTEND_STAGE: Record<string, string> = {
+  'parsing': 'parse',
+  'calculating': 'metrics',
+  'articulation': 'verify',
+  'report': 'generate',
+  'saving': 'generate',
+  'complete': 'generate',
+};
+
+// 格式化剩余时间
+function formatTimeRemaining(seconds: number | null): string {
+  if (seconds === null || seconds <= 0) return '';
+  if (seconds < 60) return `约 ${seconds} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  if (minutes < 60) return secs > 0 ? `约 ${minutes}分${secs}秒` : `约 ${minutes} 分钟`;
+  const hours = Math.floor(minutes / 60);
+  const mins = minutes % 60;
+  return `约 ${hours}小时${mins}分`;
+}
 
 function AgentProgressPanel() {
   const navigate = useNavigate();
-  const { currentStage, stageProgress, showProgress, taskStatus, progressMessage, currentTaskId, currentReportId, reset, diagnostic, diagnosticLoading, error, fetchDiagnostic } = useUploadStore();
-  const [displayedLogs, setDisplayedLogs] = useState<string[]>([]);
-
-  useEffect(() => {
-    if (progressMessage && showProgress) {
-      setDisplayedLogs((prev) => [...prev.slice(-9), progressMessage]);
-    }
-  }, [progressMessage, showProgress]);
-
-  // 当任务状态变为错误时，自动获取诊断报告
-  useEffect(() => {
-    if ((taskStatus === 'error' || taskStatus === 'failed') && !diagnostic && !diagnosticLoading) {
-      fetchDiagnostic();
-    }
-  }, [taskStatus, diagnostic, diagnosticLoading, fetchDiagnostic]);
+  const {
+    currentStage,
+    stageProgress,
+    showProgress,
+    taskStatus,
+    progressMessage,
+    currentTaskId,
+    currentReportId,
+    reset,
+    diagnostic,
+    diagnosticLoading,
+    error,
+    fetchDiagnostic,
+    progressLogs,
+    estimatedTimeRemaining,
+  } = useUploadStore();
 
   if (!showProgress) return null;
 
   const getStageStatus = (stageKey: string) => {
     const stages = stageConfig.map((s) => s.key);
-    const currentIndex = stages.indexOf(currentStage || '');
+    // 将后端阶段键名映射为前端键名
+    const mappedStage = BACKEND_TO_FRONTEND_STAGE[currentStage || ''] || currentStage || '';
+    const currentIndex = stages.indexOf(mappedStage);
     const thisIndex = stages.indexOf(stageKey);
-    
+
+    // 任务完成时所有阶段都是 done
+    if (taskStatus === 'completed') return 'done';
+    if (taskStatus === 'error' || taskStatus === 'failed') {
+      // 错误时，当前及之前的阶段为 done，当前阶段标记为 error
+      if (thisIndex < currentIndex) return 'done';
+      if (thisIndex === currentIndex) return 'error';
+      return 'pending';
+    }
+
     if (thisIndex < currentIndex) return 'done';
     if (thisIndex === currentIndex) return 'active';
     return 'pending';
@@ -46,6 +80,15 @@ function AgentProgressPanel() {
 
   const isCompleted = taskStatus === 'completed';
   const isError = taskStatus === 'error' || taskStatus === 'failed';
+  const isProcessing = !isCompleted && !isError;
+
+  // 判断是否是结构化解析失败但提取到文本的情况（可以使用智能对话）
+  const hasTextExtracted = error && (
+    error.includes('LangChain') ||
+    error.includes('文本') ||
+    error.includes('结构化解析未提取到') ||
+    error.includes('智能对话')
+  );
 
   return (
     <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
@@ -70,11 +113,11 @@ function AgentProgressPanel() {
               <Sparkles className="w-5 h-5 text-white" />
             )}
           </div>
-          <div className="text-white">
+          <div className="text-white flex-1 min-w-0">
             <h3 className="font-semibold">
               {isError ? '解析出错' : isCompleted ? '分析已完成' : '智能分析中'}
             </h3>
-            <p className="text-sm text-white/80">
+            <p className="text-sm text-white/80 truncate">
               {isError
                 ? error || '处理过程中发生错误，请查看诊断详情'
                 : isCompleted
@@ -82,8 +125,15 @@ function AgentProgressPanel() {
                   : 'AI 正在处理您的财务报表...'}
             </p>
           </div>
+          {/* 预计剩余时间 */}
+          {isProcessing && estimatedTimeRemaining !== null && estimatedTimeRemaining > 0 && (
+            <div className="flex items-center gap-1.5 text-white/90 text-xs flex-shrink-0">
+              <Clock className="w-3.5 h-3.5" />
+              <span>剩余 {formatTimeRemaining(estimatedTimeRemaining)}</span>
+            </div>
+          )}
           {!isCompleted && !isError && (
-            <div className="ml-auto">
+            <div className="flex-shrink-0">
               <Loader2 className="w-5 h-5 text-white animate-spin" />
             </div>
           )}
@@ -105,7 +155,7 @@ function AgentProgressPanel() {
       <div className="p-5">
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {stageConfig.map((stage) => {
-            const status = isError ? 'error' : getStageStatus(stage.key);
+            const status = getStageStatus(stage.key);
             const Icon = stage.icon;
             return (
               <div
@@ -241,6 +291,37 @@ function AgentProgressPanel() {
               以下是详细的诊断信息和修复建议
             </p>
 
+            {/* 智能对话引导（当提取到文本时） */}
+            {hasTextExtracted && (
+              <div className="mb-5">
+                <div className="bg-gradient-to-r from-primary-50 to-violet-50 border border-primary-200 rounded-xl p-4">
+                  <div className="flex items-start gap-3">
+                    <div className="w-9 h-9 rounded-lg bg-white flex items-center justify-center flex-shrink-0 shadow-sm">
+                      <Bot className="w-5 h-5 text-primary-600" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <h4 className="text-sm font-semibold text-primary-800 mb-1">
+                        💡 试试智能对话
+                      </h4>
+                      <p className="text-sm text-primary-700 leading-relaxed">
+                        虽然未能自动生成结构化报告，但文件文本已提取。
+                        您可以直接在智能对话中提问，系统会基于文档内容为您解答。
+                      </p>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={() => navigate(`/chat?taskId=${currentTaskId}`)}
+                        leftIcon={<MessageSquare className="w-4 h-4" />}
+                        className="mt-3"
+                      >
+                        去智能对话提问
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* 诊断报告面板 */}
             {diagnosticLoading && (
               <div className="flex items-center justify-center py-8">
@@ -285,15 +366,15 @@ function AgentProgressPanel() {
       </div>
 
       {/* Logs */}
-      {displayedLogs.length > 0 && (
+      {progressLogs.length > 0 && (
         <div className="px-5 pb-5">
-          <div className="bg-slate-900 rounded-lg p-4 font-mono text-xs space-y-1 max-h-40 overflow-y-auto">
-            {displayedLogs.map((log, index) => (
+          <div className="bg-slate-900 rounded-lg p-4 font-mono text-xs space-y-1 max-h-48 overflow-y-auto">
+            {progressLogs.map((log, index) => (
               <div key={index} className="text-slate-300">
-                <span className="text-slate-500">[{new Date().toLocaleTimeString()}]</span> {log}
+                <span className="text-slate-500">[{log.timestamp}]</span> {log.text}
               </div>
             ))}
-            {!isCompleted && (
+            {isProcessing && (
               <div className="text-primary-400 animate-pulse">▊</div>
             )}
           </div>

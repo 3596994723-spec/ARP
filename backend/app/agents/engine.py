@@ -20,6 +20,7 @@ import httpx
 
 from app.config import settings
 from app.agents.prompts import get_system_prompt
+from app.agents.citation_manager import CitationManager
 from app.services.mcp_client import call_mcp_tool, get_mcp_client_async, cleanup_mcp_client, CircuitBreakerOpenError
 from app.services.rag_service import get_knowledge_base_async
 
@@ -530,6 +531,7 @@ class AgentEngine:
         tool_calls_count = 0
         full_assistant_content = ""
         tool_calls_info: List[Dict[str, Any]] = []
+        citation_manager = CitationManager()
 
         while tool_calls_count < MAX_TOOL_CALLS:
             try:
@@ -811,6 +813,14 @@ class AgentEngine:
                         })
                         logger.debug(f"[{request_id}] 工具 {tool_call_name} 调用成功")
 
+                        # 将工具结果添加到引用管理器，用于可信度评估
+                        try:
+                            citation_manager.add_from_tool_result(
+                                tool_call_name, tool_result, task_id
+                            )
+                        except Exception as e:
+                            logger.warning(f"[{request_id}] 添加引用失败: {e}")
+
                     except CircuitBreakerOpenError as e:
                         logger.warning(f"[{request_id}] 工具熔断器打开: {e}")
                         error_msg = "工具服务暂时不可用，请稍后重试"
@@ -885,16 +895,26 @@ class AgentEngine:
                 if current_content:
                     await self._add_message_to_cache(conversation_id, "assistant", current_content)
 
+                # 计算可信度和引用信息
+                confidence_info = citation_manager.calculate_confidence()
+                citations_list = citation_manager.to_list()
+
+                # 检测未经验证的声明
+                unverified = citation_manager.detect_unverified_claims(full_assistant_content)
+
                 done_data = {
                     "message_id": datetime.now().isoformat(),
                     "tool_calls": tool_calls_info,
+                    "citations": citations_list,
+                    "confidence": confidence_info,
+                    "unverified_claims": unverified,
                     "request_id": request_id
                 }
                 yield {
                     "type": "done",
                     "data": done_data
                 }
-                logger.info(f"[{request_id}] 对话处理完成，回复长度={len(current_content)}, 工具调用次数={tool_calls_count}")
+                logger.info(f"[{request_id}] 对话处理完成，回复长度={len(current_content)}, 工具调用次数={tool_calls_count}, 引用数={len(citations_list)}, 可信度={confidence_info.get('level')}")
                 return
 
             except Exception as e:
@@ -908,9 +928,17 @@ class AgentEngine:
 
         # 达到最大工具调用次数
         logger.warning(f"[{request_id}] 达到最大工具调用次数 {MAX_TOOL_CALLS}")
+        confidence_info = citation_manager.calculate_confidence()
+        citations_list = citation_manager.to_list()
         yield {
             "type": "done",
-            "data": {"message": "已达到最大工具调用次数", "tool_calls": tool_calls_info, "request_id": request_id}
+            "data": {
+                "message": "已达到最大工具调用次数",
+                "tool_calls": tool_calls_info,
+                "citations": citations_list,
+                "confidence": confidence_info,
+                "request_id": request_id
+            }
         }
 
     async def chat(

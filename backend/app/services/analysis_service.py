@@ -13,6 +13,7 @@
 """
 
 import logging
+import os
 import re
 import uuid
 from datetime import datetime
@@ -111,6 +112,51 @@ def _clean_paragraph_text(text: str) -> str:
     return cleaned
 
 
+def _create_generating_report(db: Session, task_id: int) -> None:
+    """
+    在分析开始时创建一个 "生成中" 状态的报告记录
+
+    使报告列表可以实时显示正在分析的报告，用户无需等待分析完成
+    即可在报告列表中看到 "生成中" 状态。
+    """
+    from app.models import Report, UploadTask, UploadFile
+
+    task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
+    if not task:
+        return
+
+    # 检查是否已有该任务的报告记录（避免重复创建）
+    existing = db.query(Report).filter(
+        Report.task_id == task_id,
+        Report.is_deleted == False
+    ).first()
+    if existing:
+        return
+
+    # 生成报告标题
+    report_title = f"{task.company_name}_{task.report_period}财务报表" if task.company_name else f"财务报表分析_{task.task_no}"
+    source_file = db.query(UploadFile).filter(
+        UploadFile.task_id == task_id,
+        UploadFile.is_deleted == False
+    ).order_by(UploadFile.created_at.asc()).first()
+    if source_file and source_file.original_filename:
+        base_name = source_file.original_filename.rsplit('.', 1)[0]
+        report_title = f"{base_name} - 财务分析报告"
+
+    report = Report(
+        task_id=task_id,
+        report_no=task.task_no,
+        report_title=report_title,
+        report_type="standard",
+        generation_status="generating",
+        report_content={"chapters": [], "citations": [], "metadata": {}},
+        generated_at=datetime.now(),
+    )
+    db.add(report)
+    db.commit()
+    logger.info(f"[Analysis] 任务 {task_id} 创建了生成中的报告记录")
+
+
 class AnalysisService:
     """
     财务分析统一调度服务
@@ -176,6 +222,9 @@ class AnalysisService:
             # 更新任务状态为处理中
             self._update_task_status(db, task_id, "parsing", 5, "正在解析财务报表...")
 
+            # 创建 "生成中" 状态的报告记录，使报告列表可以实时显示分析进度
+            _create_generating_report(db, task_id)
+
             # ========== 阶段1：解析报表 ==========
             self._report_progress(progress_callback, "parsing", 5, "开始解析财务报表...")
             parse_result = self._parser.parse_file(file_path)
@@ -191,6 +240,11 @@ class AnalysisService:
                     f"报表解析失败: {parse_result.error_message}"
                 )
                 result["error_message"] = parse_result.error_message
+                # 传递诊断报告和额外信息
+                if parse_result.diagnostic:
+                    result["diagnostic"] = parse_result.diagnostic
+                if parse_result.extra:
+                    result["parse_extra"] = parse_result.extra
                 return result
 
             self._report_progress(progress_callback, "parsing", 20, "报表解析完成")
@@ -296,11 +350,12 @@ class AnalysisService:
             self._report_progress(progress_callback, "saving", 97, "正在生成风险分析报告...")
             try:
                 self._generate_risk_report(
-                    db=db, task_id=task_id, report_id=0,
+                    db=db, task_id=task_id,
                     calc_result=calc_result,
                     articulation_result=articulation_result,
                     company_name=company_name, report_period=report_period,
                     industry_type=task.industry_type if task and task.industry_type else "",
+                    user_id=task.user_id if task and task.user_id else None,
                 )
             except Exception as e:
                 logger.warning(f"[Analysis] 风险报告生成失败(非阻塞): {e}")
@@ -326,10 +381,25 @@ class AnalysisService:
         except Exception as e:
             logger.error(f"[Analysis] 分析任务 {task_id} 失败: {e}", exc_info=True)
             db.rollback()
+            # 构建包含上下文的错误信息
+            stage = result.get("stage_results", {})
+            last_stage = "未知阶段"
+            for s in ["parsing", "calculating", "articulation", "reporting"]:
+                if s in stage:
+                    last_stage = s
+            stage_names = {
+                "parsing": "报表解析",
+                "calculating": "指标计算",
+                "articulation": "勾稽校验",
+                "reporting": "报告生成"
+            }
+            stage_name = stage_names.get(last_stage, last_stage)
+            file_name = os.path.basename(file_path) if file_path else "未知文件"
+            error_detail = f"[{stage_name}阶段] 处理文件 '{file_name}' 时出错: {str(e)}"
             self._update_task_status(
-                db, task_id, "failed", 0, f"分析失败: {str(e)}"
+                db, task_id, "failed", 0, error_detail
             )
-            result["error_message"] = str(e)
+            result["error_message"] = error_detail
             result["success"] = False
 
         finally:
@@ -678,12 +748,12 @@ class AnalysisService:
         self,
         db: Session,
         task_id: int,
-        report_id: int,
         calc_result: CalculationResult,
         articulation_result: ArticulationResult,
         company_name: str,
         report_period: str,
         industry_type: str = "",
+        user_id: Optional[int] = None,
     ) -> Optional[int]:
         """
         基于分析结果自动生成风险报告
@@ -842,7 +912,7 @@ class AnalysisService:
         # 创建风险报告
         risk_report = RiskReport(
             task_id=task_id,
-            user_id=None,  # 后续从task获取
+            user_id=user_id,
             report_no=f"RISK{dt.now().strftime('%Y%m%d%H%M%S')}",
             report_title=f"{company_name or '企业'}{report_period or ''}财务风险分析报告",
             company_name=company_name or "",

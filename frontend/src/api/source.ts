@@ -41,30 +41,33 @@ export const createEventSource = (taskId: number, callbacks: EventSourceCallback
     try {
       const data = JSON.parse(dataStr);
 
-      if (eventType === 'progress' || eventType === 'message') {
+      // 优先使用 SSE 事件类型，其次使用 data 中的 event 字段
+      const type = eventType || data.event || '';
+
+      if (type === 'progress' || type === 'message') {
         if (data.progress_percent != null) {
           lastProgressPercent = data.progress_percent;
         }
         callbacks.onProgress?.(data);
-      } else if (eventType === 'stage_change') {
+      } else if (type === 'stage_change') {
         callbacks.onStageChange?.(data);
-      } else if (eventType === 'complete' || eventType === 'done') {
+      } else if (type === 'complete' || type === 'done') {
         triggerComplete(data);
-      } else if (eventType === 'error') {
+      } else if (type === 'error') {
         callbacks.onError?.(data);
         hasCompleted = true;
-      }
-
-      // 兼容 data 中自带 event 字段的情况
-      if (data.event === 'complete' || data.event === 'done' || data.status === 'completed' || data.progress_percent === 100) {
-        triggerComplete(data);
-      } else if (data.event === 'progress' || data.progress_percent != null) {
-        if (data.progress_percent != null) {
-          lastProgressPercent = data.progress_percent;
+      } else {
+        // 未知事件类型，尝试根据数据内容推断
+        if (data.status === 'completed' || data.progress_percent === 100) {
+          triggerComplete(data);
+        } else if (data.new_stage) {
+          callbacks.onStageChange?.(data);
+        } else if (data.progress_percent != null) {
+          if (data.progress_percent != null) {
+            lastProgressPercent = data.progress_percent;
+          }
+          callbacks.onProgress?.(data);
         }
-        callbacks.onProgress?.(data);
-      } else if (data.event === 'stage_change' || data.new_stage) {
-        callbacks.onStageChange?.(data);
       }
     } catch (e) {
       console.warn('Parse SSE event error:', e, dataStr);

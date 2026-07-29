@@ -68,6 +68,7 @@ class ParseDiagnosticReport:
     warnings: list[ParseErrorDetail] = field(default_factory=list)
     file_info: dict = field(default_factory=dict)
     summary: str = ""
+    troubleshooting_guide: str = ""
 
     @property
     def has_critical(self) -> bool:
@@ -168,10 +169,11 @@ class ParseErrorDiagnosticService:
         },
         ParseErrorCategory.UNKNOWN_TEMPLATE: {
             "title": "报表模板不匹配",
-            "description": "财务报表的格式与系统支持的模板不匹配。",
-            "severity": ErrorSeverity.WARNING,
+            "description": "财务报表的格式与系统支持的模板不匹配，未能识别出标准的财务报表结构。",
+            "severity": ErrorSeverity.ERROR,
             "suggestions": [
                 "系统支持企业会计准则、小企业会计准则等标准模板",
+                "确保报表包含「资产负债表」「利润表」「现金流量表」等标准报表",
                 "可以尝试手动映射科目对应关系",
                 "联系客服添加自定义模板支持",
             ]
@@ -375,13 +377,16 @@ class ParseErrorDiagnosticService:
         file_info = file_info or {}
 
         # 生成摘要
+        troubleshooting_guide = ""
         if success and not errors and not warnings:
             summary = "解析成功，未发现问题"
         elif success and warnings:
             summary = f"解析完成，但发现 {len(warnings)} 个警告，部分功能可能受影响"
+            troubleshooting_guide = "请根据警告信息检查报表数据，确保数据完整性和准确性"
         elif errors:
             critical_count = sum(1 for e in errors if e.severity == ErrorSeverity.CRITICAL)
             summary = f"解析失败，共 {len(errors)} 个错误（其中严重 {critical_count} 个），{len(warnings)} 个警告"
+            troubleshooting_guide = self._get_troubleshooting_guide(errors)
         else:
             summary = "解析结果未知"
 
@@ -391,7 +396,63 @@ class ParseErrorDiagnosticService:
             warnings=warnings,
             file_info=file_info,
             summary=summary,
+            troubleshooting_guide=troubleshooting_guide,
         )
+
+    def _get_troubleshooting_guide(self, errors: list[ParseErrorDetail]) -> str:
+        """
+        根据错误列表生成排障指南
+
+        Args:
+            errors: 错误列表
+
+        Returns:
+            排障指南文本
+        """
+        if not errors:
+            return ""
+
+        guides = []
+        category_guides = {
+            ParseErrorCategory.FILE_FORMAT_ERROR: "请确认上传的文件是有效的Excel(.xlsx/.xls)或PDF格式，尝试用Excel/WPS打开文件检查是否正常",
+            ParseErrorCategory.FILE_CORRUPTED: "文件可能已损坏，请重新下载或从原始来源获取文件，用Excel打开另存为新文件后重试",
+            ParseErrorCategory.FILE_ENCRYPTED: "请取消文件密码保护，在Excel中通过「审阅 → 撤销工作表保护」或另存为无密码文件",
+            ParseErrorCategory.FILE_TOO_LARGE: "文件过大，请尝试删除不必要的工作表或数据，或将文件拆分为多个较小的文件",
+            ParseErrorCategory.NO_VALID_SHEET: "请确保文件包含名为「资产负债表」「利润表」「现金流量表」的工作表，并检查是否有隐藏工作表",
+            ParseErrorCategory.NO_HEADER_ROW: "请确认表头行包含「项目」「行次」「期末余额」「年初余额」等标准列名，且位于数据区域第一行",
+            ParseErrorCategory.NO_DATA_ROWS: "请确认数据区域包含有效的财务科目数据，如「货币资金」「应收账款」等，数据应从表头行下方开始",
+            ParseErrorCategory.UNKNOWN_TEMPLATE: "报表模板与系统不匹配，建议使用标准财政部格式模板（企业会计准则）重新整理报表",
+            ParseErrorCategory.COLUMN_MISMATCH: "报表列数不符合预期，请确保资产负债表有「期末余额」和「年初余额」两列，利润表有「本期金额」和「上期金额」",
+            ParseErrorCategory.MISSING_REQUIRED_ITEMS: "缺少关键财务科目，请检查报表是否包含资产总计、负债合计、所有者权益等必需科目",
+            ParseErrorCategory.INVALID_NUMERIC_DATA: "数据格式异常，请检查数据列中是否有非数字字符（如文字说明、特殊符号），将单元格格式设置为数值",
+            ParseErrorCategory.INCONSISTENT_PERIODS: "报表期间不一致，请确认各报表属于同一会计期间，检查报表日期是否正确",
+            ParseErrorCategory.DATA_CONFLICT: "报表数据勾稽关系异常，请核对「资产=负债+所有者权益」是否平衡，利润表与资产负债表勾稽是否正确",
+            ParseErrorCategory.PARSE_TIMEOUT: "解析超时，可能是文件过大或数据过于复杂，建议精简数据后重试或联系技术支持",
+            ParseErrorCategory.SYSTEM_ERROR: "系统内部错误，请稍后重试。如问题持续存在，请联系技术支持并提供错误详情",
+            ParseErrorCategory.UNSUPPORTED_VERSION: "文件版本不支持，请将文件另存为.xlsx格式（Excel 2007及以上版本）后重试",
+        }
+
+        # 按严重程度排序
+        sorted_errors = sorted(errors, key=lambda e: {
+            ErrorSeverity.CRITICAL: 0,
+            ErrorSeverity.ERROR: 1,
+            ErrorSeverity.WARNING: 2,
+            ErrorSeverity.INFO: 3,
+        }.get(e.severity, 99))
+
+        for i, error in enumerate(sorted_errors[:5], 1):  # 最多展示5条
+            guide = category_guides.get(error.category)
+            if guide:
+                prefix = f"[{i}] " if len(sorted_errors) > 1 else ""
+                guides.append(f"{prefix}{guide}")
+
+        if len(sorted_errors) > 5:
+            guides.append(f"... 以及其他 {len(sorted_errors) - 5} 个问题")
+
+        if not guides:
+            guides.append("请检查文件是否符合标准财务报表格式，确保数据完整且格式正确")
+
+        return "\n\n".join(guides)
 
     def error_to_dict(self, error: ParseErrorDetail) -> dict:
         """将错误详情转为字典"""
@@ -412,6 +473,7 @@ class ParseErrorDiagnosticService:
         return {
             "success": report.success,
             "summary": report.summary,
+            "troubleshooting_guide": report.troubleshooting_guide,
             "error_count": report.error_count,
             "warning_count": report.warning_count,
             "has_critical": report.has_critical,
