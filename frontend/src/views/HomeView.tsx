@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Upload, BarChart3, FileText, AlertTriangle, MessageSquare, Sparkles, Zap, Shield, Clock, ArrowRight } from 'lucide-react';
+import { Upload, BarChart3, FileText, AlertTriangle, MessageSquare, Sparkles, Zap, Shield, Clock, ArrowRight, CheckCircle2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import UploadPanel from '@/components/upload/UploadPanel';
 import AgentProgressPanel from '@/components/upload/AgentProgressPanel';
@@ -82,9 +82,9 @@ function HomeView() {
 
         {/* Hero / 上传区域（未处理或已完成时显示） */}
         {(!showProgress || taskStatus === 'completed') && (
-          <section className="grid gap-6 md:gap-8 items-center lg:grid-cols-2">
-            {/* Left - 介绍 */}
-            <div className="space-y-4 md:space-y-6">
+          <section className="grid gap-6 md:gap-8 items-start lg:grid-cols-5">
+            {/* Left - 介绍 + 使用流程 */}
+            <div className="lg:col-span-2 space-y-4 md:space-y-6">
               <div className="inline-flex items-center gap-2 px-3 py-1.5 bg-primary-50 text-primary-600 rounded-full text-xs md:text-sm font-medium">
                 <Sparkles className="w-4 h-4" />
                 {taskStatus === 'completed' ? '继续分析新报表' : 'AI 驱动的财务分析'}
@@ -112,7 +112,30 @@ function HomeView() {
                 基于大模型的财务报表智能分析平台，支持 Excel(.xlsx/.xls)、CSV、PDF 等多格式上传，
                 自动解析数据、计算指标、检测冲突，生成专业级财务分析报告。
               </p>
-              <div className="flex flex-wrap gap-3">
+
+              {/* 使用流程说明 */}
+              <div className="space-y-3 pt-2">
+                <p className="text-sm font-semibold text-slate-700">使用流程</p>
+                <div className="space-y-3">
+                  {[
+                    { step: '01', title: '上传报表', desc: '支持 PDF、Excel、CSV 等多种格式' },
+                    { step: '02', title: '智能处理', desc: 'AI 自动解析、计算指标、检测冲突' },
+                    { step: '03', title: '生成报告', desc: '一键生成专业分析报告，支持导出' },
+                  ].map((item, index) => (
+                    <div key={index} className="flex items-start gap-3">
+                      <span className="flex-shrink-0 w-7 h-7 rounded-full bg-primary-100 text-primary-600 text-xs font-bold flex items-center justify-center">
+                        {item.step}
+                      </span>
+                      <div>
+                        <p className="text-sm font-medium text-slate-800">{item.title}</p>
+                        <p className="text-xs text-slate-500 mt-0.5">{item.desc}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-3 pt-2">
                 {taskStatus === 'completed' && currentTaskId ? (
                   <>
                     <Button
@@ -166,15 +189,17 @@ function HomeView() {
             </div>
 
             {/* Right - 上传面板 */}
-            <Card className="p-4 md:p-6">
-              <div className="flex items-center gap-2 mb-4">
-                <Upload className="w-5 h-5 text-primary-500" />
-                <h2 className="text-base md:text-lg font-semibold text-slate-900">
-                  {taskStatus === 'completed' ? '上传新的财务报表' : '上传财务报表'}
-                </h2>
-              </div>
-              <UploadPanel />
-            </Card>
+            <div className="lg:col-span-3">
+              <Card className="p-4 md:p-6">
+                <div className="flex items-center gap-2 mb-4">
+                  <Upload className="w-5 h-5 text-primary-500" />
+                  <h2 className="text-base md:text-lg font-semibold text-slate-900">
+                    {taskStatus === 'completed' ? '上传新的财务报表' : '上传财务报表'}
+                  </h2>
+                </div>
+                <UploadPanel />
+              </Card>
+            </div>
           </section>
         )}
 
@@ -213,29 +238,6 @@ function HomeView() {
                 </p>
                 <p className="text-white/70 text-xs md:text-sm mt-1">{stat.label}</p>
               </div>
-            ))}
-          </div>
-        </section>
-
-        {/* 使用流程 */}
-        <section>
-          <div className="text-center mb-6 md:mb-8">
-            <h2 className="text-xl md:text-2xl font-bold text-slate-900 mb-2">使用流程</h2>
-            <p className="text-sm md:text-base text-slate-500">三步完成财务分析报告生成</p>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 md:gap-6">
-            {[
-              { step: '01', title: '上传报表', desc: '支持 PDF、Word、Excel、图片等多种格式，批量上传' },
-              { step: '02', title: '智能处理', desc: 'AI 自动解析数据、计算指标、检测冲突，全程透明可追溯' },
-              { step: '03', title: '生成报告', desc: '一键生成专业分析报告，支持在线查看、导出和分享' },
-            ].map((item, index) => (
-              <Card key={index} className="p-5 md:p-6 relative">
-                <span className="absolute -top-3 left-6 px-3 py-0.5 bg-primary-500 text-white text-xs font-bold rounded-full">
-                  STEP {item.step}
-                </span>
-                <h3 className="text-base md:text-lg font-semibold text-slate-900 mt-2 mb-2">{item.title}</h3>
-                <p className="text-xs md:text-sm text-slate-500">{item.desc}</p>
-              </Card>
             ))}
           </div>
         </section>

@@ -1,4 +1,4 @@
-import { Sparkles, Bot, Layers, Cpu, HelpCircle } from 'lucide-react';
+import { Sparkles, Bot, Layers, Cpu, HelpCircle, Upload, BarChart3, FileText, CheckCircle2 } from 'lucide-react';
 
 interface WelcomeScreenProps {
   onQuestionClick: (question: string) => void;
@@ -73,6 +73,62 @@ function WelcomeScreen({ onQuestionClick }: WelcomeScreenProps) {
               <span>{q.text}</span>
             </button>
           ))}
+        </div>
+
+        {/* 使用流程 - 新手引导 */}
+        <div className="mb-8 text-left">
+          <div className="flex items-center gap-2 mb-4 justify-center">
+            <CheckCircle2 className="w-4 h-4 text-primary-500" />
+            <span className="text-sm font-semibold text-slate-700">三步开始使用</span>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            {[
+              {
+                icon: Upload,
+                step: '01',
+                title: '上传报表',
+                desc: '点击下方附件按钮，上传 PDF/Excel 等格式财务报表',
+                color: 'from-primary-500 to-primary-600',
+                bgColor: 'bg-primary-50',
+                textColor: 'text-primary-600',
+              },
+              {
+                icon: BarChart3,
+                step: '02',
+                title: '智能分析',
+                desc: 'AI 自动解析数据、计算指标、检测勾稽冲突',
+                color: 'from-violet-500 to-violet-600',
+                bgColor: 'bg-violet-50',
+                textColor: 'text-violet-600',
+              },
+              {
+                icon: FileText,
+                step: '03',
+                title: '生成报告',
+                desc: '一键生成专业分析报告，支持在线查看和导出',
+                color: 'from-emerald-500 to-emerald-600',
+                bgColor: 'bg-emerald-50',
+                textColor: 'text-emerald-600',
+              },
+            ].map((item, index) => {
+              const Icon = item.icon;
+              return (
+                <div
+                  key={index}
+                  className="relative p-3 rounded-xl bg-white border border-slate-200 hover:border-slate-300 hover:shadow-sm transition-all duration-200"
+                >
+                  <span className="absolute -top-2.5 left-3 px-2 py-0.5 text-[10px] font-bold text-white rounded-full bg-gradient-to-r from-primary-500 to-accent-500">
+                    STEP {item.step}
+                  </span>
+                  <div className={`w-8 h-8 mx-auto mb-2 mt-2 rounded-lg ${item.bgColor} flex items-center justify-center`}>
+                    <Icon className={`w-4 h-4 ${item.textColor}`} />
+                  </div>
+                  <div className="text-xs font-semibold text-slate-700 text-center mb-1">{item.title}</div>
+                  <div className="text-[10px] text-slate-500 text-center leading-tight">{item.desc}</div>
+                </div>
+              );
+            })}
+          </div>
         </div>
 
         {/* 技术亮点 */}

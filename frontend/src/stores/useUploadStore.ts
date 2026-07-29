@@ -61,7 +61,8 @@ export const useUploadStore = create<UploadState>((set, get) => ({
     set({ loading: true, error: null });
     try {
       const taskList = await uploadApi.getTaskList({ page: 1, page_size: 10 });
-      const items = taskList?.items || [];
+      // 兼容后端返回数组和对象两种格式
+      const items = Array.isArray(taskList) ? taskList : (taskList?.items || []);
       // 优先选择 completed，其次 processing，最后 pending
       const completedTask = items.find((t: any) => t.task_status === 'completed');
       const processingTask = items.find((t: any) => t.task_status === 'processing');
@@ -177,6 +178,54 @@ export const useUploadStore = create<UploadState>((set, get) => ({
 
       let completed = false;
 
+      // 各阶段预估耗时（秒）- 基于实际经验值，报告生成阶段占主要时间
+      const STAGE_ESTIMATED_SECONDS: Record<string, number> = {
+        'parsing': 20,       // 报表解析约 15-30 秒
+        'calculating': 15,   // 指标计算约 10-20 秒
+        'articulation': 15,  // 勾稽校验约 10-20 秒
+        'report': 120,       // 报告生成约 60-180 秒（LLM 调用，实际可能需要 2-4 分钟）
+        'saving': 10,        // 保存数据约 5-15 秒
+      };
+
+      // 记录每个阶段的实际开始时间，用于动态调整估算
+      const stageStartTimes: Record<string, number> = {};
+      let currentStageKey = 'parsing';
+      let lastStageDuration = 0; // 上一个已完成阶段的实际耗时
+
+      // 计算剩余时间：基于已完成阶段的实际耗时 + 剩余阶段的预估耗时
+      // 采用保守估算策略：宁可多估，也不要出现"剩余3秒"但实际还有很久的情况
+      const calculateRemaining = (stage: string, progress: number): number | null => {
+        const stageOrder = ['parsing', 'calculating', 'articulation', 'report', 'saving'];
+        const currentIdx = stageOrder.indexOf(stage);
+        if (currentIdx === -1) return null;
+
+        let remaining = 0;
+        const now = Date.now();
+
+        // 当前阶段剩余时间
+        const stageStartTime = stageStartTimes[stage] || now;
+        const stageElapsed = (now - stageStartTime) / 1000;
+        const stageEstimate = STAGE_ESTIMATED_SECONDS[stage] || 10;
+
+        if (progress > 10 && progress < 100) {
+          // 基于当前阶段进度的动态估算，但乘以 1.3 安全系数避免低估
+          const stageTotalEstimate = (stageElapsed / (progress / 100)) * 1.3;
+          remaining += Math.max(0, stageTotalEstimate - stageElapsed);
+        } else if (progress <= 10) {
+          // 刚开始，直接使用预估时间的 1.2 倍
+          remaining += Math.max(0, stageEstimate * 1.2 - stageElapsed);
+        }
+
+        // 后续阶段的预估时间，全部乘以 1.2 安全系数
+        for (let i = currentIdx + 1; i < stageOrder.length; i++) {
+          const nextStage = stageOrder[i];
+          remaining += (STAGE_ESTIMATED_SECONDS[nextStage] || 5) * 1.2;
+        }
+
+        // 最少显示 10 秒，避免秒数跳动太频繁
+        return Math.max(10, Math.round(remaining));
+      };
+
       const { close } = createEventSource(taskId, {
         onProgress: (event) => {
           if (completed) return;
@@ -185,13 +234,24 @@ export const useUploadStore = create<UploadState>((set, get) => ({
             'articulation': 'verify', 'report': 'generate', 'saving': 'generate',
           };
           const progress = event.progress_percent || 0;
-          // 计算预计剩余时间
-          let estimated: number | null = null;
-          if (progress > 5) {
-            const elapsed = (Date.now() - startTime) / 1000;
-            const totalEstimated = elapsed / (progress / 100);
-            estimated = Math.max(0, Math.round(totalEstimated - elapsed));
+          const stage = event.stage || currentStageKey;
+
+          // 记录阶段开始时间
+          if (!stageStartTimes[stage]) {
+            // 如果上一个阶段有记录，计算实际耗时并微调后续估算
+            if (currentStageKey && currentStageKey !== stage) {
+              const prevStartTime = stageStartTimes[currentStageKey];
+              if (prevStartTime) {
+                lastStageDuration = (Date.now() - prevStartTime) / 1000;
+              }
+            }
+            stageStartTimes[stage] = Date.now();
+            currentStageKey = stage;
           }
+
+          // 计算预计剩余时间（基于阶段而非整体进度百分比）
+          const estimated = calculateRemaining(stage, progress);
+
           set({
             currentStage: (stageMap[event.stage] || event.stage) as ProcessStage,
             stageProgress: progress,
@@ -208,9 +268,23 @@ export const useUploadStore = create<UploadState>((set, get) => ({
             'parsing': 'parse', 'calculating': 'metrics',
             'articulation': 'verify', 'report': 'generate', 'saving': 'generate',
           };
+          const newStage = event.new_stage || 'parsing';
           const message = event.new_stage_name || event.message || '';
+
+          // 记录新阶段开始时间
+          if (!stageStartTimes[newStage]) {
+            if (currentStageKey && currentStageKey !== newStage) {
+              const prevStartTime = stageStartTimes[currentStageKey];
+              if (prevStartTime) {
+                lastStageDuration = (Date.now() - prevStartTime) / 1000;
+              }
+            }
+            stageStartTimes[newStage] = Date.now();
+            currentStageKey = newStage;
+          }
+
           set({
-            currentStage: (stageMap[event.new_stage] || event.new_stage) as ProcessStage,
+            currentStage: (stageMap[newStage] || newStage) as ProcessStage,
             progressMessage: message,
           });
           if (message) {

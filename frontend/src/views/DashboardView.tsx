@@ -1,5 +1,5 @@
-import { useState, useEffect, useMemo } from 'react';
-import { BarChart3, Filter, RefreshCw, Download, Info, TrendingUp, TrendingDown, Activity, Shield, AlertTriangle, Zap, DollarSign, Target, ChevronDown, FileText, FileBarChart } from 'lucide-react';
+import { useState, useEffect, useMemo, useRef } from 'react';
+import { BarChart3, Filter, RefreshCw, Download, Info, TrendingUp, TrendingDown, Activity, Shield, AlertTriangle, Zap, DollarSign, Target, ChevronDown, FileText, FileBarChart, ChevronRight, Database, Clock, User, CheckCircle, AlertCircle, Link2 } from 'lucide-react';
 import clsx from 'clsx';
 import Header from '@/components/layout/Header';
 import MetricCard from '@/components/metrics/MetricCard';
@@ -38,6 +38,20 @@ function DashboardView() {
   const [refreshing, setRefreshing] = useState(false);
   const { showToast } = useUIStore();
   const [reportSelectorOpen, setReportSelectorOpen] = useState(false);
+  const selectorRef = useRef<HTMLDivElement>(null);
+  const pageContainerRef = useRef<HTMLDivElement>(null);
+
+  // 点击外部关闭报告选择器
+  useEffect(() => {
+    if (!reportSelectorOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (selectorRef.current && !selectorRef.current.contains(e.target as Node)) {
+        setReportSelectorOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [reportSelectorOpen]);
 
   useEffect(() => {
     if (!currentTaskId) {
@@ -111,20 +125,16 @@ function DashboardView() {
   const criticalMetrics = metrics.filter((m: any) => m.health_status === 'poor');
   const attentionMetrics = metrics.filter((m: any) => m.health_status === 'warning');
 
-  // 计算各维度平均评分
+  // 各维度平均评分（直接使用后端返回的 category_scores）
   const categoryScores = useMemo(() => {
-    const scores: Record<string, { total: number; count: number }> = {};
-    metrics.forEach((m: any) => {
-      const cat = m.metric_category || '其他';
-      if (!scores[cat]) scores[cat] = { total: 0, count: 0 };
-      scores[cat].total += m.health_score || 0;
-      scores[cat].count += 1;
-    });
-    return Object.entries(scores).map(([name, v]) => ({
-      name,
-      value: Math.round(v.total / v.count),
-    }));
-  }, [metrics]);
+    const catScores = data?.category_scores as Record<string, { score: number; grade: string; label: string }> | undefined;
+    const catList = data?.metric_categories || [];
+    if (!catScores || catList.length === 0) return [];
+    return catList.map((cat: any) => ({
+      name: cat.category_name || cat.category_key || '未知',
+      value: Math.round(catScores[cat.category_key]?.score || 0),
+    })).filter((item: any) => item.value > 0);
+  }, [data]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -170,6 +180,24 @@ function DashboardView() {
     }
   };
 
+  // "了解更多" - 滚动到对应类别的指标区域
+  const handleLearnMore = (categoryKey: string) => {
+    setActiveCategory(categoryKey);
+    // 使用 setTimeout 确保状态更新后再滚动
+    setTimeout(() => {
+      const categorySection = document.querySelector(`[data-category="${categoryKey}"]`);
+      if (categorySection) {
+        categorySection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else if (pageContainerRef.current) {
+        // 如果找不到具体类别，滚动到筛选栏下方
+        const tabsSection = pageContainerRef.current.querySelector('[data-metrics-tabs]');
+        if (tabsSection) {
+          tabsSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      }
+    }, 50);
+  };
+
   return (
     <div className="min-h-full">
       <Header
@@ -177,18 +205,27 @@ function DashboardView() {
         actions={
           <>
             {completedReports.length > 0 && (
-              <div className="relative">
+              <div className="relative" ref={selectorRef}>
                 <Button
                   variant="ghost"
-                  size="md"
+                  size="sm"
                   leftIcon={<FileBarChart className="w-4 h-4" />}
-                  rightIcon={completedReports.length > 1 ? <ChevronDown className="w-4 h-4" /> : undefined}
-                  onClick={() => completedReports.length > 1 && setReportSelectorOpen(!reportSelectorOpen)}
+                  rightIcon={completedReports.length > 1 ? <ChevronDown className={clsx('w-4 h-4 transition-transform', reportSelectorOpen && 'rotate-180')} /> : undefined}
+                  disabled={completedReports.length <= 1}
+                  title={completedReports.length <= 1 ? '暂无其他报告可切换' : '切换报告'}
+                  onClick={() => {
+                    if (completedReports.length > 1) {
+                      setReportSelectorOpen(!reportSelectorOpen);
+                    }
+                  }}
+                  className="max-w-[140px] sm:max-w-none"
                 >
-                  {reportTitle || companyName || '选择报告'}
+                  <span className="truncate">
+                    {reportTitle || companyName || '选择报告'}
+                  </span>
                 </Button>
                 {reportSelectorOpen && completedReports.length > 1 && (
-                  <div className="absolute right-0 top-full mt-1 w-72 bg-white rounded-lg shadow-lg border border-slate-200 py-1 z-50 max-h-80 overflow-y-auto">
+                  <div className="absolute right-0 top-full mt-1 w-72 sm:w-80 bg-white rounded-lg shadow-xl border border-slate-200 py-1 z-50 max-h-80 overflow-y-auto">
                     {completedReports.map((report: any) => {
                       const reportTaskId = report.task_id;
                       const isActive = reportTaskId === targetTaskId;
@@ -224,39 +261,52 @@ function DashboardView() {
             )}
             <Button
               variant="ghost"
-              size="md"
+              size="sm"
               leftIcon={<RefreshCw className={clsx('w-4 h-4', refreshing && 'animate-spin')} />}
               onClick={handleRefresh}
               disabled={refreshing}
+              className="hidden sm:inline-flex"
             >
               刷新
             </Button>
             <Button
               variant="primary"
-              size="md"
+              size="sm"
               leftIcon={<Download className="w-4 h-4" />}
               onClick={handleExport}
+              className="hidden sm:inline-flex"
             >
               导出
             </Button>
+            {/* 移动端更多操作按钮 */}
+            <div className="sm:hidden relative">
+              <Button
+                variant="ghost"
+                size="sm"
+                leftIcon={<Filter className="w-4 h-4" />}
+                onClick={handleExport}
+              >
+                导出
+              </Button>
+            </div>
           </>
         }
       />
 
-      <div className="page-container space-y-6">
+      <div className="page-container space-y-4 sm:space-y-6 px-3 sm:px-4 md:px-6 py-4 sm:py-6" ref={pageContainerRef}>
         {/* 项目信息概览 */}
         {(companyName || reportPeriod || reportTitle) && (
-          <Card className="p-5 bg-gradient-to-r from-primary-50/50 to-slate-50 border-primary-100">
-            <div className="flex items-start justify-between gap-4">
+          <Card className="p-4 sm:p-5 bg-gradient-to-r from-primary-50/50 to-slate-50 border-primary-100">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-primary-100 flex items-center justify-center">
+                <div className="w-10 h-10 rounded-xl bg-primary-100 flex items-center justify-center flex-shrink-0">
                   <Target className="w-5 h-5 text-primary-600" />
                 </div>
-                <div>
-                  <h2 className="text-lg font-semibold text-slate-900">
+                <div className="min-w-0">
+                  <h2 className="text-base sm:text-lg font-semibold text-slate-900 truncate">
                     {companyName || reportTitle || '待分析公司'}
                   </h2>
-                  <p className="text-sm text-slate-500">
+                  <p className="text-xs sm:text-sm text-slate-500">
                     报告期间：{reportPeriod || '--'} · 指标类别：{metricCategories.length || 0}个
                   </p>
                 </div>
@@ -266,7 +316,8 @@ function DashboardView() {
                   variant="secondary"
                   size="sm"
                   onClick={handleGoToReport}
-                  rightIcon={<ChevronDown className="w-4 h-4 -rotate-90" />}
+                  rightIcon={<ChevronRight className="w-4 h-4" />}
+                  className="self-start sm:self-auto w-full sm:w-auto justify-center"
                 >
                   查看报告
                 </Button>
@@ -277,51 +328,51 @@ function DashboardView() {
 
         {/* 财务健康评估概览 */}
         {data && (
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-            <Card className="p-5 relative overflow-hidden">
-              <div className="absolute top-0 right-0 w-20 h-20 rounded-bl-full bg-primary-50/50 -mr-4 -mt-4" />
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <Card className="p-4 sm:p-5 relative overflow-hidden">
+              <div className="absolute top-0 right-0 w-16 h-16 sm:w-20 sm:h-20 rounded-bl-full bg-primary-50/50 -mr-3 -mt-3 sm:-mr-4 sm:-mt-4" />
               <div className="relative">
-                <div className="flex items-center gap-2 mb-2">
+                <div className="flex items-center gap-2 mb-1.5 sm:mb-2">
                   <Activity className="w-4 h-4 text-primary-500" />
-                  <p className="text-sm text-slate-500">综合健康评分</p>
+                  <p className="text-xs sm:text-sm text-slate-500">综合健康评分</p>
                 </div>
-                <p className="text-3xl font-bold text-primary-600">{healthScore}</p>
+                <p className="text-2xl sm:text-3xl font-bold text-primary-600">{healthScore}</p>
                 <p className="text-xs text-slate-400 mt-1">满分100 · 基于{totalMetrics}项指标</p>
               </div>
             </Card>
-            <Card className="p-5">
-              <div className="flex items-center gap-2 mb-2">
+            <Card className="p-4 sm:p-5">
+              <div className="flex items-center gap-2 mb-1.5 sm:mb-2">
                 <Shield className="w-4 h-4 text-emerald-500" />
-                <p className="text-sm text-slate-500">健康指标</p>
+                <p className="text-xs sm:text-sm text-slate-500">健康指标</p>
               </div>
-              <p className="text-3xl font-bold text-emerald-600">{healthyCount}</p>
-              <div className="mt-2 h-2 bg-emerald-100 rounded-full overflow-hidden">
+              <p className="text-2xl sm:text-3xl font-bold text-emerald-600">{healthyCount}</p>
+              <div className="mt-2 h-1.5 sm:h-2 bg-emerald-100 rounded-full overflow-hidden">
                 <div
                   className="h-full bg-emerald-500 rounded-full transition-all duration-500"
                   style={{ width: `${(healthyCount / totalMetrics) * 100}%` }}
                 />
               </div>
             </Card>
-            <Card className="p-5">
-              <div className="flex items-center gap-2 mb-2">
+            <Card className="p-4 sm:p-5">
+              <div className="flex items-center gap-2 mb-1.5 sm:mb-2">
                 <AlertTriangle className="w-4 h-4 text-amber-500" />
-                <p className="text-sm text-slate-500">需关注</p>
+                <p className="text-xs sm:text-sm text-slate-500">需关注</p>
               </div>
-              <p className="text-3xl font-bold text-amber-600">{warningCount}</p>
-              <div className="mt-2 h-2 bg-amber-100 rounded-full overflow-hidden">
+              <p className="text-2xl sm:text-3xl font-bold text-amber-600">{warningCount}</p>
+              <div className="mt-2 h-1.5 sm:h-2 bg-amber-100 rounded-full overflow-hidden">
                 <div
                   className="h-full bg-amber-500 rounded-full transition-all duration-500"
                   style={{ width: `${(warningCount / totalMetrics) * 100}%` }}
                 />
               </div>
             </Card>
-            <Card className="p-5">
-              <div className="flex items-center gap-2 mb-2">
+            <Card className="p-4 sm:p-5">
+              <div className="flex items-center gap-2 mb-1.5 sm:mb-2">
                 <Zap className="w-4 h-4 text-red-500" />
-                <p className="text-sm text-slate-500">异常指标</p>
+                <p className="text-xs sm:text-sm text-slate-500">异常指标</p>
               </div>
-              <p className="text-3xl font-bold text-red-600">{poorCount}</p>
-              <div className="mt-2 h-2 bg-red-100 rounded-full overflow-hidden">
+              <p className="text-2xl sm:text-3xl font-bold text-red-600">{poorCount}</p>
+              <div className="mt-2 h-1.5 sm:h-2 bg-red-100 rounded-full overflow-hidden">
                 <div
                   className="h-full bg-red-500 rounded-full transition-all duration-500"
                   style={{ width: `${(poorCount / totalMetrics) * 100}%` }}
@@ -333,17 +384,17 @@ function DashboardView() {
 
         {/* 关键风险提示 */}
         {(criticalMetrics.length > 0 || attentionMetrics.length > 0) && (
-          <Card className="p-4 border-l-4 border-amber-400 bg-amber-50/50">
+          <Card className="p-3 sm:p-4 border-l-4 border-amber-400 bg-amber-50/50">
             <div className="flex items-start gap-3">
               <AlertTriangle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
-              <div>
-                <h3 className="font-semibold text-amber-800 mb-1">重点关注提醒</h3>
-                <p className="text-sm text-amber-700">
+              <div className="flex-1 min-w-0">
+                <h3 className="font-semibold text-amber-800 mb-1 text-sm sm:text-base">重点关注提醒</h3>
+                <p className="text-xs sm:text-sm text-amber-700">
                   {criticalMetrics.length > 0 && (
                     <span>{criticalMetrics.length}项指标处于异常状态，建议立即关注。</span>
                   )}
                   {attentionMetrics.length > 0 && (
-                    <span>{attentionMetrics.length}项指标处于预警状态，建议持续跟踪。</span>
+                    <span className="ml-1">{attentionMetrics.length}项指标处于预警状态，建议持续跟踪。</span>
                   )}
                 </p>
                 {criticalMetrics.length > 0 && (
@@ -365,8 +416,8 @@ function DashboardView() {
 
         {/* 数据可视化 */}
         {data && metrics.length > 0 && (
-          <div className="grid md:grid-cols-2 gap-6">
-            <Card className="p-5">
+          <div className="grid sm:grid-cols-2 gap-4 sm:gap-6">
+            <Card className="p-4 sm:p-5">
               <PieChart
                 title="指标健康分布"
                 data={[
@@ -374,14 +425,14 @@ function DashboardView() {
                   { name: '需关注', value: warningCount, color: '#f59e0b' },
                   { name: '异常', value: poorCount, color: '#ef4444' },
                 ].filter((d) => d.value > 0)}
-                height={240}
+                height={220}
               />
             </Card>
-            <Card className="p-5">
+            <Card className="p-4 sm:p-5">
               <VBarChart
                 title="各维度平均评分"
                 data={categoryScores}
-                height={240}
+                height={220}
                 layout="vertical"
                 unit="分"
               />
@@ -391,7 +442,7 @@ function DashboardView() {
 
         {/* 加载状态 */}
         {loading && !data && (
-          <div className="flex items-center justify-center py-20">
+          <div className="flex items-center justify-center py-16 sm:py-20">
             <div className="text-center">
               <div className="w-10 h-10 border-4 border-primary-200 border-t-primary-600 rounded-full animate-spin mx-auto mb-4"></div>
               <p className="text-slate-500">正在加载指标数据...</p>
@@ -401,12 +452,12 @@ function DashboardView() {
 
         {/* 无数据状态 */}
         {!loading && metrics.length === 0 && (
-          <Card className="p-10">
+          <Card className="p-8 sm:p-10">
             <div className="text-center">
-              <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-slate-100 flex items-center justify-center">
-                <BarChart3 className="w-8 h-8 text-slate-400" />
+              <div className="w-14 h-14 sm:w-16 sm:h-16 mx-auto mb-4 rounded-full bg-slate-100 flex items-center justify-center">
+                <BarChart3 className="w-7 h-7 sm:w-8 sm:h-8 text-slate-400" />
               </div>
-              <h3 className="text-lg font-medium text-slate-700 mb-2">暂无指标数据</h3>
+              <h3 className="text-base sm:text-lg font-medium text-slate-700 mb-2">暂无指标数据</h3>
               <p className="text-sm text-slate-500 mb-4">
                 上传财务报表后系统将自动计算各项财务指标
               </p>
@@ -414,6 +465,7 @@ function DashboardView() {
                 variant="primary"
                 onClick={() => navigate('/')}
                 leftIcon={<FileText className="w-4 h-4" />}
+                size="sm"
               >
                 去上传报表
               </Button>
@@ -423,13 +475,14 @@ function DashboardView() {
 
         {/* 类别筛选 */}
         {metrics.length > 0 && (
-          <Card className="p-3 md:p-4 overflow-x-auto">
+          <Card className="p-2 sm:p-4 overflow-x-auto" data-metrics-tabs>
             <Tabs
               tabs={categoryTabs}
               activeKey={activeCategory}
               onChange={setActiveCategory}
               variant="pills"
               size="sm"
+              className="min-w-max px-1"
             />
           </Card>
         )}
@@ -438,23 +491,29 @@ function DashboardView() {
         {metrics.length > 0 && (
           activeCategory === 'all' ? (
             // 按类别分组展示
-            <div className="space-y-8">
+            <div className="space-y-6 sm:space-y-8">
               {metricCategories.map((cat) => {
                 const catMetrics = groupedMetrics[cat.category_key] || [];
                 if (catMetrics.length === 0) return null;
                 return (
-                  <section key={cat.category_key}>
-                    <div className="flex items-center justify-between mb-4">
-                      <div className="flex items-center gap-3">
-                        <h2 className="text-lg font-semibold text-slate-900">{cat.category_name}</h2>
-                        <Badge variant="default">{catMetrics.length} 项</Badge>
+                  <section key={cat.category_key} data-category={cat.category_key}>
+                    <div className="flex items-center justify-between mb-3 sm:mb-4">
+                      <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+                        <h2 className="text-base sm:text-lg font-semibold text-slate-900 truncate">
+                          {cat.category_name}
+                        </h2>
+                        <Badge variant="default" size="sm">{catMetrics.length} 项</Badge>
                       </div>
-                      <button className="text-sm text-primary-600 hover:text-primary-700 flex items-center gap-1">
-                        <Info className="w-4 h-4" />
-                        了解更多
+                      <button
+                        className="text-xs sm:text-sm text-primary-600 hover:text-primary-700 flex items-center gap-1 flex-shrink-0 transition-colors active:scale-95"
+                        onClick={() => handleLearnMore(cat.category_key)}
+                      >
+                        <Info className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                        <span className="hidden sm:inline">了解更多</span>
+                        <span className="sm:hidden">详情</span>
                       </button>
                     </div>
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4">
                       {catMetrics.map((metric) => (
                         <MetricCard
                           key={metric.metric_id}
@@ -469,7 +528,7 @@ function DashboardView() {
             </div>
           ) : (
             // 单类别展示
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4">
               {filteredMetrics.map((metric) => (
                 <MetricCard
                   key={metric.metric_id}
@@ -487,14 +546,14 @@ function DashboardView() {
         open={detailModalOpen}
         onClose={closeMetricDetail}
         title={metricDetail?.metric_name}
-        size="lg"
+        size="xl"
       >
         {metricDetail && (
           <div className="space-y-5">
             {/* 指标值 */}
-            <div className="bg-gradient-to-r from-primary-500 to-accent-500 rounded-xl p-6 text-white">
+            <div className="bg-gradient-to-r from-primary-500 to-accent-500 rounded-xl p-5 sm:p-6 text-white">
               <p className="text-white/70 text-sm">{metricDetail.metric_category}</p>
-              <p className="text-4xl font-bold mt-1">{metricDetail.display_value}</p>
+              <p className="text-3xl sm:text-4xl font-bold mt-1">{metricDetail.display_value}</p>
               {metricDetail.metric_unit && (
                 <p className="text-white/70 mt-1">{metricDetail.metric_unit}</p>
               )}
@@ -517,7 +576,7 @@ function DashboardView() {
             {metricDetail.formula && (
               <div className="bg-slate-50 rounded-xl p-4">
                 <h4 className="text-sm font-semibold text-slate-700 mb-2">计算公式</h4>
-                <p className="text-sm font-mono text-slate-600 bg-white p-3 rounded-lg border border-slate-200">
+                <p className="text-sm font-mono text-slate-600 bg-white p-3 rounded-lg border border-slate-200 overflow-x-auto">
                   {metricDetail.formula}
                 </p>
               </div>
@@ -528,6 +587,147 @@ function DashboardView() {
               <div>
                 <h4 className="text-sm font-semibold text-slate-700 mb-2">指标说明</h4>
                 <p className="text-sm text-slate-600 leading-relaxed">{metricDetail.description}</p>
+              </div>
+            )}
+
+            {/* 数据来源追溯 */}
+            {(metricDetail.data_source_info || metricDetail.source_items_detail) && (
+              <div className="border border-slate-200 rounded-xl overflow-hidden">
+                <div className="bg-slate-50 px-4 py-3 border-b border-slate-200 flex items-center gap-2">
+                  <Database className="w-4 h-4 text-primary-600" />
+                  <h4 className="text-sm font-semibold text-slate-700">数据来源追溯</h4>
+                  {metricDetail.data_quality_level && (
+                    <span className={clsx(
+                      "ml-auto px-2 py-0.5 text-xs font-medium rounded-full",
+                      metricDetail.data_quality_level === 'verified' && "bg-emerald-100 text-emerald-700",
+                      metricDetail.data_quality_level === 'warning' && "bg-amber-100 text-amber-700",
+                      metricDetail.data_quality_level === 'error' && "bg-red-100 text-red-700",
+                      !['verified', 'warning', 'error'].includes(metricDetail.data_quality_level) && "bg-slate-100 text-slate-700",
+                    )}>
+                      数据质量: {metricDetail.data_quality_level === 'verified' ? '已验证' : metricDetail.data_quality_level === 'warning' ? '待复核' : metricDetail.data_quality_level}
+                    </span>
+                  )}
+                </div>
+                <div className="p-4 space-y-4">
+                  {/* 来源报表 */}
+                  {metricDetail.source_statements && metricDetail.source_statements.length > 0 && (
+                    <div>
+                      <p className="text-xs font-medium text-slate-500 mb-2">来源报表</p>
+                      <div className="flex flex-wrap gap-2">
+                        {metricDetail.source_statements.map((stmt: any, idx: number) => (
+                          <span key={idx} className="inline-flex items-center gap-1 px-2.5 py-1 bg-primary-50 text-primary-700 text-xs rounded-md">
+                            <FileBarChart className="w-3 h-3" />
+                            {stmt.statement_name || stmt.statement_type}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 来源项目明细 */}
+                  {metricDetail.source_items_detail && metricDetail.source_items_detail.length > 0 && (
+                    <div>
+                      <p className="text-xs font-medium text-slate-500 mb-2">来源科目明细</p>
+                      <div className="bg-slate-50 rounded-lg overflow-x-auto">
+                        <table className="w-full text-xs">
+                          <thead>
+                            <tr className="bg-slate-100 text-slate-600">
+                              <th className="text-left px-3 py-2 font-medium">科目名称</th>
+                              <th className="text-right px-3 py-2 font-medium">本期值</th>
+                              <th className="text-right px-3 py-2 font-medium">上期值</th>
+                              <th className="text-left px-3 py-2 font-medium">单元格</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {metricDetail.source_items_detail.map((item: any, idx: number) => (
+                              <tr key={idx} className="border-t border-slate-200">
+                                <td className="px-3 py-2 text-slate-700">{item.subject_name}</td>
+                                <td className="px-3 py-2 text-right text-slate-700 font-mono">{item.current_value?.toLocaleString?.() ?? item.current_value}</td>
+                                <td className="px-3 py-2 text-right text-slate-500 font-mono">{item.previous_value?.toLocaleString?.() ?? item.previous_value ?? '-'}</td>
+                                <td className="px-3 py-2 text-slate-500 font-mono">{item.cell_address || '-'}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 计算方法 */}
+                  {metricDetail.calculation_method && (
+                    <div>
+                      <p className="text-xs font-medium text-slate-500 mb-1">计算方法</p>
+                      <p className="text-sm text-slate-700">{metricDetail.calculation_method}</p>
+                    </div>
+                  )}
+
+                  {/* 采集与验证信息 */}
+                  <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+                    {metricDetail.collected_at && (
+                      <div className="flex items-start gap-2">
+                        <Clock className="w-4 h-4 text-slate-400 mt-0.5 flex-shrink-0" />
+                        <div>
+                          <p className="text-xs text-slate-500">采集时间</p>
+                          <p className="text-sm text-slate-700">{metricDetail.collected_at}</p>
+                        </div>
+                      </div>
+                    )}
+                    {metricDetail.responsible_person && (
+                      <div className="flex items-start gap-2">
+                        <User className="w-4 h-4 text-slate-400 mt-0.5 flex-shrink-0" />
+                        <div>
+                          <p className="text-xs text-slate-500">责任人</p>
+                          <p className="text-sm text-slate-700">{metricDetail.responsible_person}</p>
+                        </div>
+                      </div>
+                    )}
+                    {metricDetail.verification_status && (
+                      <div className="flex items-start gap-2">
+                        {metricDetail.verification_status === 'auto_verified' || metricDetail.verification_status === 'verified' ? (
+                          <CheckCircle className="w-4 h-4 text-emerald-500 mt-0.5 flex-shrink-0" />
+                        ) : (
+                          <AlertCircle className="w-4 h-4 text-amber-500 mt-0.5 flex-shrink-0" />
+                        )}
+                        <div>
+                          <p className="text-xs text-slate-500">验证状态</p>
+                          <p className="text-sm text-slate-700">
+                            {metricDetail.verification_status === 'auto_verified' ? '自动验证通过' :
+                             metricDetail.verification_status === 'verified' ? '已验证' :
+                             metricDetail.verification_status === 'needs_review' ? '待人工复核' :
+                             metricDetail.verification_status === 'pending' ? '待验证' :
+                             metricDetail.verification_status}
+                          </p>
+                        </div>
+                      </div>
+                    )}
+                    {metricDetail.verified_at && (
+                      <div className="flex items-start gap-2">
+                        <CheckCircle className="w-4 h-4 text-slate-400 mt-0.5 flex-shrink-0" />
+                        <div>
+                          <p className="text-xs text-slate-500">验证时间</p>
+                          <p className="text-sm text-slate-700">{metricDetail.verified_at}</p>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 验证说明 */}
+                  {metricDetail.verification_note && (
+                    <div className="bg-blue-50 border border-blue-100 rounded-lg p-3">
+                      <p className="text-xs font-medium text-blue-700 mb-1">验证说明</p>
+                      <p className="text-sm text-blue-600">{metricDetail.verification_note}</p>
+                    </div>
+                  )}
+
+                  {/* 数据追溯ID */}
+                  {metricDetail.data_trace_id && (
+                    <div className="flex items-center gap-2 text-xs text-slate-500">
+                      <Link2 className="w-3.5 h-3.5" />
+                      <span>数据追溯ID:</span>
+                      <code className="font-mono bg-slate-100 px-1.5 py-0.5 rounded">{metricDetail.data_trace_id}</code>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>

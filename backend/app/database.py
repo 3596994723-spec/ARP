@@ -64,8 +64,69 @@ def ensure_report_columns():
                 conn.commit()
 
 
+def ensure_data_traceability_columns():
+    """为已存在的 metrics_results、audit_results、conflict_items 表添加数据溯源相关列（SQLite 兼容）"""
+    inspector = inspect(engine)
+
+    tables_to_migrate = [
+        ("metrics_results", [
+            ("data_source_info", "JSON"),
+            ("source_statements", "JSON"),
+            ("source_items_detail", "JSON"),
+            ("calculation_method", "VARCHAR(200)"),
+            ("collected_at", "VARCHAR(50)"),
+            ("responsible_person", "VARCHAR(100)"),
+            ("data_quality_level", "VARCHAR(20) DEFAULT 'verified'"),
+            ("verification_status", "VARCHAR(20) DEFAULT 'pending'"),
+            ("verification_note", "TEXT"),
+            ("verified_at", "VARCHAR(50)"),
+            ("verified_by", "VARCHAR(100)"),
+            ("data_trace_id", "VARCHAR(100)"),
+        ]),
+        ("audit_results", [
+            ("data_source_info", "JSON"),
+            ("source_statements", "JSON"),
+            ("source_items_detail", "JSON"),
+            ("check_method", "VARCHAR(200)"),
+            ("collected_at", "VARCHAR(50)"),
+            ("responsible_person", "VARCHAR(100)"),
+            ("data_quality_level", "VARCHAR(20) DEFAULT 'verified'"),
+            ("verification_status", "VARCHAR(20) DEFAULT 'pending'"),
+            ("verification_note", "TEXT"),
+            ("verified_at", "VARCHAR(50)"),
+            ("verified_by", "VARCHAR(100)"),
+            ("data_trace_id", "VARCHAR(100)"),
+        ]),
+        ("conflict_items", [
+            ("data_source_info", "JSON"),
+            ("source_statements", "JSON"),
+            ("source_items_detail", "JSON"),
+            ("detection_method", "VARCHAR(200)"),
+            ("collected_at", "VARCHAR(50)"),
+            ("responsible_person", "VARCHAR(100)"),
+            ("data_quality_level", "VARCHAR(20) DEFAULT 'verified'"),
+            ("verification_status", "VARCHAR(20) DEFAULT 'pending'"),
+            ("verification_note", "TEXT"),
+            ("verified_at", "VARCHAR(50)"),
+            ("verified_by", "VARCHAR(100)"),
+            ("data_trace_id", "VARCHAR(100)"),
+        ]),
+    ]
+
+    with engine.connect() as conn:
+        for table_name, new_columns in tables_to_migrate:
+            if not inspector.has_table(table_name):
+                continue
+            existing_columns = {col["name"] for col in inspector.get_columns(table_name)}
+            for col_name, col_def in new_columns:
+                if col_name not in existing_columns:
+                    conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}"))
+                    conn.commit()
+
+
 ensure_onboarding_columns()
 ensure_report_columns()
+ensure_data_traceability_columns()
 
 def get_db():
     db = SessionLocal()

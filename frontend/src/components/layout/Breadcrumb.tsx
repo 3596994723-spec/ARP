@@ -56,20 +56,34 @@ function Breadcrumb() {
 
   const items = getBreadcrumbItems();
 
+  if (items.length === 0) return null;
+
   return (
-    <nav className="flex items-center gap-1.5 text-sm text-slate-500">
-      <Link to="/home" className="flex items-center gap-1 hover:text-primary-600 transition-colors">
-        <Home className="w-4 h-4" />
+    <nav
+      className="flex items-center gap-1 text-sm text-slate-500"
+      aria-label="面包屑导航"
+    >
+      <Link
+        to="/home"
+        className="flex items-center gap-1 hover:text-primary-600 transition-colors flex-shrink-0"
+        aria-label="返回首页"
+      >
+        <Home className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
       </Link>
       {items.map((item, index) => (
-        <div key={index} className="flex items-center gap-1.5">
-          <ChevronRight className="w-4 h-4 text-slate-300" />
+        <div key={index} className="flex items-center gap-1 min-w-0">
+          <ChevronRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-300 flex-shrink-0" />
           {item.path ? (
-            <Link to={item.path} className="hover:text-primary-600 transition-colors">
+            <Link
+              to={item.path}
+              className="hover:text-primary-600 transition-colors truncate max-w-[120px] sm:max-w-none"
+            >
               {item.label}
             </Link>
           ) : (
-            <span className="text-slate-700 font-medium">{item.label}</span>
+            <span className="text-slate-700 font-medium truncate max-w-[150px] sm:max-w-none">
+              {item.label}
+            </span>
           )}
         </div>
       ))}

@@ -23,6 +23,27 @@ const CONFLICT_TO_CHAPTER: Record<string, { chapterNo: string; title: string }> 
 };
 
 function ConflictCard({ conflict, onClick, onChapterClick, isHighlighted, relatedChapterNo, relatedChapterTitle }: ConflictCardProps) {
+  // 数据安全检查
+  if (!conflict) {
+    return (
+      <div className="bg-white rounded-card border border-slate-200 p-4 sm:p-5 animate-pulse">
+        <div className="flex items-start gap-3 mb-3">
+          <div className="w-10 h-10 rounded-lg bg-slate-100 flex-shrink-0"></div>
+          <div className="flex-1">
+            <div className="h-4 bg-slate-100 rounded w-3/4 mb-2"></div>
+            <div className="h-3 bg-slate-100 rounded w-1/2"></div>
+          </div>
+        </div>
+        <div className="h-3 bg-slate-100 rounded w-full mb-2"></div>
+        <div className="h-3 bg-slate-100 rounded w-5/6 mb-4"></div>
+        <div className="grid grid-cols-2 gap-3 mb-4">
+          <div className="h-16 bg-slate-100 rounded-lg"></div>
+          <div className="h-16 bg-slate-100 rounded-lg"></div>
+        </div>
+      </div>
+    );
+  }
+
   const severityConfig = {
     high: {
       icon: XCircle,
@@ -50,7 +71,8 @@ function ConflictCard({ conflict, onClick, onChapterClick, isHighlighted, relate
     },
   };
 
-  const config = severityConfig[conflict.severity as keyof typeof severityConfig] || severityConfig.low;
+  const severity = (conflict.severity as keyof typeof severityConfig) || 'low';
+  const config = severityConfig[severity] || severityConfig.low;
   const Icon = config.icon;
 
   // 获取关联章节信息
@@ -58,11 +80,21 @@ function ConflictCard({ conflict, onClick, onChapterClick, isHighlighted, relate
     ? { chapterNo: relatedChapterNo, title: relatedChapterTitle }
     : CONFLICT_TO_CHAPTER[conflict.conflict_type];
 
+  // 安全获取数据
+  const conflictTypeName = conflict.conflict_type_name || conflict.conflict_type || '未知类型';
+  const metricName = conflict.metric_name || '--';
+  const description = conflict.description || '';
+  const sourceA = conflict.statement_source_a || '来源A';
+  const sourceB = conflict.check_type_name || '来源B';
+  const valueA = conflict.value_a_display ?? '--';
+  const valueB = conflict.value_b_display ?? '--';
+  const differenceRatio = Number(conflict.difference_ratio) || 0;
+
   return (
     <div
       onClick={onClick}
       className={clsx(
-        'bg-white rounded-card border shadow-card p-5 transition-all duration-200 cursor-pointer hover:shadow-card-hover hover:-translate-y-0.5 group',
+        'bg-white rounded-card border shadow-card p-4 sm:p-5 transition-all duration-200 cursor-pointer hover:shadow-card-hover hover:-translate-y-0.5 group active:scale-[0.99]',
         isHighlighted
           ? 'border-primary-300 ring-2 ring-primary-200 shadow-primary-100/50'
           : 'border-slate-200 hover:border-slate-300'
@@ -70,48 +102,48 @@ function ConflictCard({ conflict, onClick, onChapterClick, isHighlighted, relate
     >
       {/* Header */}
       <div className="flex items-start gap-3 mb-3">
-        <div className={clsx('w-10 h-10 rounded-lg flex items-center justify-center flex-shrink-0', config.bg, config.color)}>
-          <Icon className="w-5 h-5" />
+        <div className={clsx('w-9 h-9 sm:w-10 sm:h-10 rounded-lg flex items-center justify-center flex-shrink-0', config.bg, config.color)}>
+          <Icon className="w-4 h-4 sm:w-5 sm:h-5" />
         </div>
         <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2">
-            <h4 className="font-medium text-slate-900 truncate">{conflict.conflict_type_name}</h4>
-            <Badge variant={config.badgeVariant} dot>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h4 className="font-medium text-slate-900 truncate text-sm sm:text-base">{conflictTypeName}</h4>
+            <Badge variant={config.badgeVariant} dot size="sm">
               {config.label}
             </Badge>
           </div>
-          <p className="text-sm text-slate-500 mt-0.5">{conflict.metric_name}</p>
+          <p className="text-xs sm:text-sm text-slate-500 mt-0.5 truncate">{metricName}</p>
         </div>
-        <ChevronRight className="w-5 h-5 text-slate-300 group-hover:text-primary-500 transition-colors flex-shrink-0" />
+        <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5 text-slate-300 group-hover:text-primary-500 transition-colors flex-shrink-0" />
       </div>
 
       {/* Description */}
-      <p className="text-sm text-slate-600 line-clamp-2 mb-4">{conflict.description}</p>
+      <p className="text-xs sm:text-sm text-slate-600 line-clamp-2 mb-3 sm:mb-4">{description}</p>
 
       {/* Values comparison */}
-      <div className="grid grid-cols-2 gap-3 mb-4">
-        <div className="bg-slate-50 rounded-lg p-3">
-          <p className="text-xs text-slate-500 mb-1">报表来源</p>
-          <p className="text-sm font-medium text-slate-700">{conflict.statement_source_a}</p>
-          <p className="text-base font-bold text-slate-900 mt-1">{conflict.value_a_display}</p>
+      <div className="grid grid-cols-2 gap-2 sm:gap-3 mb-3 sm:mb-4">
+        <div className="bg-slate-50 rounded-lg p-2.5 sm:p-3">
+          <p className="text-[10px] sm:text-xs text-slate-500 mb-0.5">报表来源</p>
+          <p className="text-xs sm:text-sm font-medium text-slate-700 truncate">{sourceA}</p>
+          <p className="text-base sm:text-lg font-bold text-slate-900 mt-0.5 sm:mt-1 truncate">{valueA}</p>
         </div>
-        <div className="bg-slate-50 rounded-lg p-3">
-          <p className="text-xs text-slate-500 mb-1">勾稽来源</p>
-          <p className="text-sm font-medium text-slate-700">{conflict.check_type_name}</p>
-          <p className="text-base font-bold text-slate-900 mt-1">{conflict.value_b_display}</p>
+        <div className="bg-slate-50 rounded-lg p-2.5 sm:p-3">
+          <p className="text-[10px] sm:text-xs text-slate-500 mb-0.5">勾稽来源</p>
+          <p className="text-xs sm:text-sm font-medium text-slate-700 truncate">{sourceB}</p>
+          <p className="text-base sm:text-lg font-bold text-slate-900 mt-0.5 sm:mt-1 truncate">{valueB}</p>
         </div>
       </div>
 
       {/* Diff and Chapter Link */}
-      <div className="flex items-center justify-between pt-3 border-t border-slate-100">
-        <div className="flex items-center gap-2">
-          <FileText className="w-4 h-4 text-slate-400" />
-          <span className="text-xs text-slate-500">差异率</span>
-          <span className={clsx('text-sm font-semibold', config.color)}>
-            {(conflict.difference_ratio * 100).toFixed(2)}%
+      <div className="flex items-center justify-between pt-2.5 sm:pt-3 border-t border-slate-100">
+        <div className="flex items-center gap-1.5 sm:gap-2">
+          <FileText className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-400" />
+          <span className="text-[10px] sm:text-xs text-slate-500">差异率</span>
+          <span className={clsx('text-xs sm:text-sm font-semibold', config.color)}>
+            {(differenceRatio * 100).toFixed(2)}%
           </span>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 sm:gap-3">
           {/* 关联章节 */}
           {chapterInfo && onChapterClick && (
             <button
@@ -119,16 +151,16 @@ function ConflictCard({ conflict, onClick, onChapterClick, isHighlighted, relate
                 e.stopPropagation();
                 onChapterClick(chapterInfo.chapterNo);
               }}
-              className="flex items-center gap-1 text-xs text-primary-500 hover:text-primary-700 hover:bg-primary-50 px-2 py-1 rounded-md transition-colors"
+              className="hidden sm:flex items-center gap-1 text-xs text-primary-500 hover:text-primary-700 hover:bg-primary-50 px-2 py-1 rounded-md transition-colors min-w-0"
               title={`跳转到报告第${chapterInfo.chapterNo}章：${chapterInfo.title}`}
             >
-              <BookOpen className="w-3.5 h-3.5" />
-              <span>第{chapterInfo.chapterNo}章</span>
+              <BookOpen className="w-3.5 h-3.5 flex-shrink-0" />
+              <span className="truncate">第{chapterInfo.chapterNo}章</span>
             </button>
           )}
-          <div className="flex items-center gap-1 text-xs text-slate-400 group-hover:text-primary-500 transition-colors">
-            <Eye className="w-3.5 h-3.5" />
-            <span>查看详情</span>
+          <div className="flex items-center gap-1 text-[10px] sm:text-xs text-slate-400 group-hover:text-primary-500 transition-colors">
+            <Eye className="w-3.5 h-3.5 flex-shrink-0" />
+            <span className="hidden sm:inline">查看详情</span>
           </div>
         </div>
       </div>

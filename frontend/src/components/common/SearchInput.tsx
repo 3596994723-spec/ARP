@@ -8,9 +8,11 @@ interface SearchInputProps {
   onSearch?: () => void;
   placeholder?: string;
   className?: string;
+  autoFocus?: boolean;
+  inputRef?: React.RefObject<HTMLInputElement>;
 }
 
-function SearchInput({ value, onChange, onSearch, placeholder = '搜索...', className }: SearchInputProps) {
+function SearchInput({ value, onChange, onSearch, placeholder = '搜索...', className, autoFocus, inputRef }: SearchInputProps) {
   const [focused, setFocused] = useState(false);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -44,6 +46,9 @@ function SearchInput({ value, onChange, onSearch, placeholder = '搜索...', cla
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
         placeholder={placeholder}
+        autoFocus={autoFocus}
+        ref={inputRef}
+        data-global-search-input
         className="w-full px-2 py-2 text-sm text-slate-700 placeholder:text-slate-400 bg-transparent focus:outline-none"
       />
       {value && (

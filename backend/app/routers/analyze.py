@@ -99,6 +99,58 @@ CATEGORY_KEY_MAP = {
     "债务结构": "debt",
 }
 
+# 评估级别到健康状态的映射（前端统一使用 good/normal/warning/poor）
+EVAL_TO_HEALTH_MAP = {
+    "excellent": "good",
+    "good": "good",
+    "normal": "normal",
+    "warning": "warning",
+    "poor": "poor",
+}
+
+# 评估级别到健康分数的映射
+EVAL_TO_SCORE_MAP = {
+    "excellent": 90,
+    "good": 80,
+    "normal": 65,
+    "warning": 55,
+    "poor": 40,
+}
+
+
+def get_health_status(evaluation_level: str = None, health_score: float = None) -> str:
+    """根据评估级别或健康分数获取统一的健康状态"""
+    if health_score is not None and health_score > 0:
+        if health_score >= 80:
+            return "good"
+        elif health_score >= 60:
+            return "normal"
+        elif health_score >= 40:
+            return "warning"
+        else:
+            return "poor"
+    if evaluation_level:
+        return EVAL_TO_HEALTH_MAP.get(evaluation_level, "normal")
+    return "normal"
+
+
+def get_health_score(evaluation_level: str = None, health_score: float = None) -> int:
+    """获取统一的健康分数（0-100）"""
+    if health_score is not None and health_score > 0:
+        return round(min(100, max(0, health_score)))
+    if evaluation_level:
+        return EVAL_TO_SCORE_MAP.get(evaluation_level, 70)
+    return 70
+
+
+def get_trend_info(yoy_change: float = None) -> tuple:
+    """获取趋势方向和变化值"""
+    if yoy_change is None or yoy_change == 0:
+        return 0, "flat"
+    trend = round(float(yoy_change), 2)
+    direction = "up" if trend > 0 else "down"
+    return trend, direction
+
 @router.get("/tasks/{task_id}/metrics")
 async def get_metrics(task_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     task = db.query(UploadTask).filter(
@@ -143,9 +195,10 @@ async def get_metrics(task_id: int, current_user: User = Depends(get_current_use
                 "message": message
             })
     else:
+        # 按类别分组
         cat_map = {}
         for m in metrics:
-            cat = m.metric_category
+            cat = m.metric_category or "其他"
             if cat not in cat_map:
                 cat_map[cat] = []
             cat_map[cat].append(m)
@@ -155,24 +208,53 @@ async def get_metrics(task_id: int, current_user: User = Depends(get_current_use
         total_healthy = 0
         total_warning = 0
         total_poor = 0
+        all_scores = []
+        processed_metrics = []
         
         for cat_name, cat_metrics in cat_map.items():
             cat_key = CATEGORY_KEY_MAP.get(cat_name, cat_name)
             cat_scores = []
+            
             for m in cat_metrics:
-                if m.health_score is not None and m.health_score > 0:
-                    cat_scores.append(m.health_score)
-                else:
-                    if m.evaluation_level == "excellent":
-                        cat_scores.append(90)
-                    elif m.evaluation_level == "good":
-                        cat_scores.append(80)
-                    elif m.evaluation_level == "normal":
-                        cat_scores.append(65)
-                    elif m.evaluation_level == "warning":
-                        cat_scores.append(55)
-                    else:
-                        cat_scores.append(40)
+                # 统一计算健康分数
+                score = get_health_score(m.evaluation_level, m.health_score)
+                cat_scores.append(score)
+                all_scores.append(score)
+                
+                # 统一计算健康状态
+                health_status = get_health_status(m.evaluation_level, score)
+                
+                # 统计健康分布
+                if health_status == "good":
+                    total_healthy += 1
+                elif health_status == "warning":
+                    total_warning += 1
+                elif health_status == "poor":
+                    total_poor += 1
+                
+                # 统一计算趋势
+                trend_val, trend_dir = get_trend_info(m.yoy_change)
+                
+                # 构建指标数据
+                processed_metrics.append({
+                    "metric_id": m.id,
+                    "metric_code": m.metric_code or "",
+                    "metric_name": m.metric_name or m.metric_code or "未命名指标",
+                    "metric_category": cat_name,
+                    "metric_category_key": cat_key,
+                    "metric_value": float(m.metric_value) if m.metric_value is not None else 0,
+                    "metric_unit": m.metric_unit or "",
+                    "display_value": m.display_value or str(m.metric_value) if m.metric_value is not None else "--",
+                    "trend": trend_val,
+                    "trend_direction": trend_dir,
+                    "health_status": health_status,
+                    "health_score": score,
+                    "previous_value": float(m.previous_value) if m.previous_value is not None else None,
+                    "yoy_change": float(m.yoy_change) if m.yoy_change is not None else None,
+                    "is_key_metric": bool(m.is_key_metric) if hasattr(m, 'is_key_metric') else False,
+                })
+            
+            # 计算类别平均分数
             avg_score = sum(cat_scores) / len(cat_scores) if cat_scores else 70
             
             if avg_score >= 85:
@@ -194,30 +276,8 @@ async def get_metrics(task_id: int, current_user: User = Depends(get_current_use
                 "grade": grade,
                 "label": label
             }
-            
-            for m in cat_metrics:
-                if m.evaluation_level in ("excellent", "good", "normal"):
-                    total_healthy += 1
-                elif m.evaluation_level == "warning":
-                    total_warning += 1
-                else:
-                    total_poor += 1
         
-        all_scores = []
-        for m in metrics:
-            if m.health_score is not None and m.health_score > 0:
-                all_scores.append(m.health_score)
-            else:
-                if m.evaluation_level == "excellent":
-                    all_scores.append(90)
-                elif m.evaluation_level == "good":
-                    all_scores.append(80)
-                elif m.evaluation_level == "normal":
-                    all_scores.append(65)
-                elif m.evaluation_level == "warning":
-                    all_scores.append(55)
-                else:
-                    all_scores.append(40)
+        # 计算综合评分
         composite_score = round(sum(all_scores) / len(all_scores)) if all_scores else 78
         if composite_score >= 85:
             composite_grade = "excellent"
@@ -238,20 +298,7 @@ async def get_metrics(task_id: int, current_user: User = Depends(get_current_use
             "composite_grade": composite_grade,
             "metric_categories": metric_categories,
             "category_scores": category_scores,
-            "metrics": [{
-                "metric_id": m.id,
-                "metric_code": m.metric_code,
-                "metric_name": m.metric_name,
-                "metric_category": m.metric_category,
-                "metric_category_key": CATEGORY_KEY_MAP.get(m.metric_category, m.metric_category),
-                "metric_value": m.metric_value,
-                "metric_unit": m.metric_unit,
-                "display_value": m.display_value,
-                "trend": m.yoy_change or 0,
-                "trend_direction": "up" if (m.yoy_change or 0) > 0 else "down" if (m.yoy_change or 0) < 0 else "flat",
-                "health_status": m.evaluation_level or "normal",
-                "health_score": m.health_score if m.health_score and m.health_score > 0 else (90 if m.evaluation_level == "excellent" else 80 if m.evaluation_level == "good" else 65 if m.evaluation_level == "normal" else 55 if m.evaluation_level == "warning" else 40)
-            } for m in metrics]
+            "metrics": processed_metrics
         }
     
     return success_response(data)
@@ -281,6 +328,26 @@ async def get_metric_detail(task_id: int, metric_code: str, current_user: User =
             "metric_value": metric.metric_value,
             "metric_unit": metric.metric_unit,
             "display_value": metric.display_value,
+            "previous_value": metric.previous_value,
+            "yoy_change": metric.yoy_change,
+            "health_status": metric.evaluation_level,
+            "health_score": metric.health_score,
+            "evaluation_text": metric.evaluation_text,
+            "formula_desc": metric.formula_desc,
+            "calculation_status": metric.calculation_status,
+            "is_key_metric": metric.is_key_metric,
+            "data_source_info": metric.data_source_info,
+            "source_statements": metric.source_statements,
+            "source_items_detail": metric.source_items_detail,
+            "calculation_method": metric.calculation_method,
+            "collected_at": metric.collected_at,
+            "responsible_person": metric.responsible_person,
+            "data_quality_level": metric.data_quality_level,
+            "verification_status": metric.verification_status,
+            "verification_note": metric.verification_note,
+            "verified_at": metric.verified_at,
+            "verified_by": metric.verified_by,
+            "data_trace_id": metric.data_trace_id,
         })
     
     if settings.ENABLE_DEMO_DATA:

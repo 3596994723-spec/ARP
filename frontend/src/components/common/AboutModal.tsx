@@ -1,5 +1,5 @@
 import Modal from '@/components/common/Modal';
-import { Sparkles, Bot, Layers, Cpu, Shield, Zap, Workflow } from 'lucide-react';
+import { Sparkles, Layers, Workflow, Shield, Zap } from 'lucide-react';
 
 interface AboutModalProps {
   open: boolean;
@@ -8,8 +8,8 @@ interface AboutModalProps {
 
 const techStack = [
   {
-    icon: Bot,
-    title: 'TRAE 智能体平台',
+    icon: Sparkles,
+    title: 'TRAE智能体',
     desc: '基于 TRAE 平台构建的专业财务分析 Agent，集成大语言模型与领域知识库',
     color: 'from-primary-500 to-accent-500',
   },

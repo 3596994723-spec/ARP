@@ -25,4 +25,17 @@ class AuditResult(TimestampMixin, Base):
     related_items: Mapped[list | None] = mapped_column(JSON, nullable=True)
     checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     
+    data_source_info: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    source_statements: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    source_items_detail: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    check_method: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    collected_at: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    responsible_person: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    data_quality_level: Mapped[str] = mapped_column(String(20), default="verified", nullable=False)
+    verification_status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)
+    verification_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    verified_at: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    verified_by: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    data_trace_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    
     task = relationship("UploadTask", back_populates="audits")

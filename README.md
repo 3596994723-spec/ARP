@@ -1,51 +1,55 @@
-# 审报通 · 财会专业报告智能生成Agent
+# 审报通 · 财会专业报告智能生成系统
 
 > 上传财务报表，1分钟生成专业分析报告。所有结论支持全链路溯源核验。
 
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11+-green.svg)](https://www.python.org/)
 [![React](https://img.shields.io/badge/react-18+-61dafb.svg)](https://react.dev/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.100+-009688.svg)](https://fastapi.tiangolo.com/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.0+-3178c6.svg)](https://www.typescriptlang.org/)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 ---
 
 ## 🎯 项目定位
 
-审报通是一款基于 **TRAE 平台**打造的财会专业报告智能生成 Agent。用户上传财务报表（Excel/PDF），系统通过**多 Agent 协作**自动完成报表解析、指标计算、勾稽校验、风险识别和专业报告生成，所有结论支持**全链路溯源核验**。
+**审报通**是一款面向中小企业财务人员、审计助理、财会专业学生的**财会专业报告智能生成系统**。用户上传财务报表（Excel/PDF），系统通过**自研 Agent 引擎 + MCP 协议**自动完成报表解析、指标计算、勾稽校验、风险识别和专业报告生成，所有结论支持**全链路溯源核验**。
 
-> 不是通用文本生成器，是**懂会计准则的专业财务分析 Agent**。
+> 不是通用文本生成器，是**懂会计准则的专业财务分析系统**。
 
 ---
 
 ## ✨ 核心亮点
 
 ### 🔍 8大勾稽关系校验（独创）
-内置资产负债表算术勾稽、会计恒等式校验、净利润跨表勾稽等8条核心规则，自动检测数据质量问题，异常智能分级。
+内置资产负债表算术勾稽、会计恒等式校验、净利润跨表勾稽等8条核心规则，自动检测数据质量问题，异常智能分级（严重/中等/轻微）。
 
 ### 📌 全链路数据溯源
-每个数据结论标注来源（报表名称+行次+单元格），点击可溯源跳转原始数据位置，满足审计严谨性要求，报告溯源覆盖率 100%。
+每个数据结论标注来源（报表名称 + 行次 + 单元格），点击可溯源跳转原始数据位置，满足审计严谨性要求，报告溯源覆盖率 100%。
 
-### 🤖 多 Agent 协作架构
-主控调度 Agent + 解析 Agent + 分析 Agent + 报告 Agent，各环节专业分工，质量管控贯穿全流程。
+### 🤖 自研 Agent 引擎
+基于 LLM + MCP 协议的自研对话引擎，支持工具调用、流式输出、多模型切换、熔断重试、对话持久化，质量管控贯穿全流程。
 
 ### 🔧 MCP 协议工具化
-基于 FastMCP 构建 9 个财务专业工具，Agent 可自主调用，工具调用过程可视化展示。
+基于 FastMCP 构建 9 个财务专业工具，Agent 可自主调用，工具调用过程可视化展示，支持熔断保护和自动重连。
+
+### 📊 6大类32项财务指标
+覆盖盈利能力、偿债能力、营运能力、成长能力、现金流、债务结构六大类，纯规则引擎计算，准确率 100%。
 
 ---
 
-## 📊 功能特性
+## 📋 功能特性
 
 | 模块 | 功能 | 说明 |
 |------|------|------|
-| 📄 报表解析 | Excel/PDF 支持 | 自动识别三大报表类型，100+ 科目智能映射 |
-| 📈 指标计算 | 6大类32项指标 | 盈利/偿债/营运/成长/现金流/结构，100% 准确率 |
-| ✅ 勾稽校验 | 8大核心规则 | 自动检测数据冲突，异常三级分级（严重/中等/轻微） |
-| 📝 报告生成 | 9章节专业报告 | Word 格式输出，专业术语+大白话双语呈现 |
-| ⚠️ 风险报告 | 智能风险识别 | 指标异常、勾稽冲突、数据质量多维度风险评估 |
-| 🔗 数据溯源 | 全链路可追溯 | 每个结论有据可查，点击跳转原始位置 |
-| 💬 智能对话 | 自然语言问答 | 多轮对话深入解读，工具调用可视化 |
-| 👤 用户系统 | 注册登录认证 | 多用户隔离，数据安全，任务历史记录 |
-| 📱 Web 界面 | 完整交互页面 | 上传面板、指标看板、报告预览、冲突检测 |
+| 📄 **报表解析** | Excel/PDF/CSV 支持 | 自动识别三大报表类型，100+ 科目智能映射 |
+| 📈 **指标计算** | 6大类32项指标 | 盈利/偿债/营运/成长/现金流/结构，100% 准确率 |
+| ✅ **勾稽校验** | 8大核心规则 | 自动检测数据冲突，异常三级分级 |
+| 📝 **报告生成** | 9章节专业报告 | 结构化输出，专业术语+大白话双语呈现 |
+| ⚠️ **风险报告** | 智能风险识别 | 指标异常、勾稽冲突、数据质量多维度评估 |
+| 🔗 **数据溯源** | 全链路可追溯 | 每个结论有据可查，点击跳转原始位置 |
+| 💬 **智能对话** | 自然语言问答 | 多轮对话深入解读，工具调用可视化，RAG知识库增强 |
+| 👤 **用户系统** | 注册登录认证 | JWT认证，多用户隔离，数据安全，任务历史记录 |
+| 📱 **Web 界面** | 完整交互页面 | 上传面板、指标看板、报告预览、冲突检测、风险报告 |
 
 ---
 
@@ -53,17 +57,19 @@
 
 ```
 ┌─────────────────────────────────────────────────────────┐
-│                     前端 (React 18)                      │
+│                     前端 (React 18 + TypeScript)         │
 │  ┌─────────┬──────────┬──────────┬──────────┐         │
 │  │ 上传面板 │ 指标看板  │ 报告预览  │ 智能对话  │         │
+│  │ 冲突检测 │ 风险报告  │ 用户认证  │ 全局搜索  │         │
 │  └─────────┴──────────┴──────────┴──────────┘         │
 └────────────────────────────┬────────────────────────────┘
                              │ HTTP / SSE
 ┌────────────────────────────▼────────────────────────────┐
-│                  后端 (FastAPI)                          │
+│                  后端 (FastAPI + Python 3.11)            │
 │  ┌──────────────────────────────────────────────────┐  │
-│  │              自研 Agent 引擎                      │  │
+│  │              自研 Agent 引擎 (engine.py)          │  │
 │  │  对话管理 · 工具调度 · LLM调用 · 流式输出        │  │
+│  │  熔断保护 · 自动重连 · 并发安全 · 连接池复用      │  │
 │  └───────────────────────┬──────────────────────────┘  │
 │                          │ MCP 协议                      │
 │  ┌───────────────────────▼──────────────────────────┐  │
@@ -73,13 +79,14 @@
 │                          │                              │
 │  ┌───────────────────────▼──────────────────────────┐  │
 │  │              数据库 (SQLite)                     │  │
-│  │  用户·任务·报表·科目·指标·校验·报告·风险·溯源·对话  │  │
+│  │  用户·任务·报表·科目·指标·校验·冲突·报告·风险·   │  │
+│  │  溯源·对话·消息·风险分类·风险项（15张表）        │  │
 │  └──────────────────────────────────────────────────┘  │
 └─────────────────────────────────────────────────────────┘
                              │
 ┌────────────────────────────▼────────────────────────────┐
 │               大模型（硅基流动）                         │
-│     DeepSeek-V4-Flash / DeepSeek-V3.2 / Qwen2.5        │
+│  DeepSeek-V4-Pro · DeepSeek-V4-Flash · V3.2 · Qwen2.5  │
 └─────────────────────────────────────────────────────────┘
 ```
 
@@ -88,12 +95,86 @@
 | 层级 | 技术 | 版本 |
 |------|------|------|
 | 前端 | React + TypeScript + Vite + Tailwind CSS | React 18 |
-| 后端 | FastAPI + SQLAlchemy + Pydantic | Python 3.11+ |
+| 后端 | FastAPI + SQLAlchemy 2.0 + Pydantic | Python 3.11+ |
 | 数据库 | SQLite（开发）/ PostgreSQL（生产） | - |
 | Agent | 自研引擎 + httpx + SSE 流式输出 | - |
-| MCP | FastMCP | - |
-| 大模型 | 硅基流动（DeepSeek / Qwen） | - |
-| 开发平台 | TRAE CN | - |
+| MCP | FastMCP（子进程/HTTP双模式） | - |
+| 大模型 | 硅基流动（DeepSeek / Qwen） | 多模型可切换 |
+| 图表 | Recharts | - |
+| 状态管理 | Zustand | - |
+
+---
+
+## 📁 项目结构
+
+```
+AuditReportPass/
+├── backend/                    # 后端服务（FastAPI + Python）
+│   ├── app/
+│   │   ├── agents/            # Agent 引擎
+│   │   │   ├── engine.py      # 核心引擎（对话管理、工具调度、LLM调用）
+│   │   │   ├── prompts.py     # 系统提示词（多版本+多模型自动适配）
+│   │   │   └── citation_manager.py  # 引用溯源管理器
+│   │   ├── routers/           # API 路由（14个模块）
+│   │   ├── models/            # 数据库模型（15张表）
+│   │   ├── services/          # 业务服务层
+│   │   │   ├── finance_parser.py      # 报表解析引擎
+│   │   │   ├── finance_calculator.py  # 财务指标计算引擎
+│   │   │   ├── articulation_checker.py # 勾稽校验引擎
+│   │   │   ├── report_generator.py    # 报告生成引擎
+│   │   │   └── ...
+│   │   ├── schemas/           # Pydantic请求/响应模型
+│   │   ├── utils/             # 工具函数
+│   │   ├── config.py          # 配置管理
+│   │   ├── database.py        # 数据库配置
+│   │   └── main.py            # 应用入口
+│   ├── data/                  # 数据目录
+│   ├── tests/                 # 测试用例
+│   ├── requirements.txt
+│   └── .env.example
+│
+├── frontend/                   # 前端应用（React + TypeScript）
+│   ├── src/
+│   │   ├── components/        # 组件库
+│   │   │   ├── chat/          # 对话组件
+│   │   │   ├── report/        # 报告组件
+│   │   │   ├── riskReport/    # 风险报告组件
+│   │   │   ├── charts/        # 图表组件
+│   │   │   ├── upload/        # 上传组件
+│   │   │   ├── conflict/      # 冲突检测组件
+│   │   │   ├── metrics/       # 指标卡片组件
+│   │   │   ├── common/        # 通用组件
+│   │   │   ├── layout/        # 布局组件
+│   │   │   └── ...
+│   │   ├── views/             # 页面视图（11个页面）
+│   │   ├── stores/            # 状态管理（Zustand）
+│   │   ├── api/               # API 客户端
+│   │   ├── types/             # TypeScript 类型定义
+│   │   ├── router/            # React Router 路由配置
+│   │   ├── utils/             # 工具函数
+│   │   └── styles/            # 全局样式
+│   ├── package.json
+│   └── vite.config.ts
+│
+├── mcp-server/                 # MCP 协议服务器（独立模块）
+│   ├── server.py              # MCP 工具定义（9个工具）
+│   ├── db.py                  # 数据库访问层
+│   ├── requirements.txt
+│   └── .env.example
+│
+├── docs/                       # 项目文档
+│   ├── 01-项目说明.md
+│   ├── 02-数据库字典.md
+│   ├── 03-API接口文档.md
+│   ├── 04-部署指南.md
+│   └── 05-规划功能清单.md
+│
+├── _archive_to_review/         # 待归档文件（不纳入版本控制）
+│
+├── .env.example
+├── .gitignore
+└── README.md
+```
 
 ---
 
@@ -103,13 +184,13 @@
 
 - Python 3.11+
 - Node.js 18+
-- 硅基流动 API Key（用于 AI 对话功能）
+- 硅基流动 API Key（可选，用于 AI 对话功能；未配置时自动降级为规则引擎模式）
 
 ### 1. 克隆项目
 
 ```bash
-git clone https://github.com/your-username/shenbaotong.git
-cd shenbaotong
+git clone https://gitee.com/huang-rutong/audit-report-pass.git
+cd audit-report-pass
 ```
 
 ### 2. 后端启动
@@ -118,9 +199,9 @@ cd shenbaotong
 cd backend
 
 # 创建虚拟环境
-python -m venv venv
-.\venv\Scripts\activate  # Windows
-# source venv/bin/activate  # macOS/Linux
+python -m venv .venv
+.\.venv\Scripts\activate  # Windows
+# source .venv/bin/activate  # macOS/Linux
 
 # 安装依赖
 pip install -r requirements.txt
@@ -129,7 +210,7 @@ pip install -r requirements.txt
 copy .env.example .env
 # 编辑 .env，填入 LLM_API_KEY 等配置（未配置也可运行，自动降级）
 
-# 启动服务（数据库自动初始化，无需手动执行脚本）
+# 启动服务（数据库自动初始化）
 python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
@@ -168,60 +249,7 @@ cp .env.example .env
 python server.py
 ```
 
-> 注意：默认情况下，后端通过子进程方式启动 MCP Server，无需单独启动。
-
----
-
-## 📁 项目结构
-
-```
-AuditReportPass/
-├── backend/                    # 后端服务
-│   ├── app/
-│   │   ├── agents/            # Agent 引擎
-│   │   │   ├── engine.py      # 核心引擎（对话管理、工具调度）
-│   │   │   └── prompts.py     # 系统提示词（多版本）
-│   │   ├── routers/           # API 路由
-│   │   ├── models/            # 数据库模型
-│   │   ├── services/          # 业务服务层
-│   │   │   └── mcp_client.py  # MCP 客户端
-│   │   ├── config.py          # 配置管理
-│   │   ├── database.py        # 数据库配置
-│   │   └── main.py            # 应用入口
-│   ├── data/                  # 数据库文件
-│   ├── tests/                 # 测试用例
-│   ├── requirements.txt
-│   └── .env.example
-│
-├── frontend/                   # 前端应用
-│   ├── src/
-│   │   ├── components/        # 组件库
-│   │   │   ├── chat/          # 对话组件
-│   │   │   ├── report/        # 报告组件
-│   │   │   └── common/        # 通用组件
-│   │   ├── views/             # 页面视图
-│   │   ├── stores/            # 状态管理（Zustand）
-│   │   ├── api/               # API 客户端
-│   │   ├── types/             # TypeScript 类型
-│   │   └── styles/            # 全局样式
-│   ├── package.json
-│   └── vite.config.ts
-│
-├── mcp-server/                 # MCP 协议服务器
-│   ├── server.py              # MCP 工具定义
-│   ├── db.py                  # 数据库访问
-│   └── requirements.txt
-│
-├── docs/                       # 项目文档
-│   ├── 01-项目说明.md
-│   ├── 02-数据库字典.md
-│   ├── 03-API接口文档.md
-│   ├── 04-部署指南.md
-│   ├── 05-规划功能清单.md
-│   └── 06-发布版本记录.md
-│
-└── README.md
-```
+> 默认情况下，后端通过子进程方式自动启动 MCP Server，无需单独启动。
 
 ---
 
@@ -229,12 +257,15 @@ AuditReportPass/
 
 ### 自研 Agent 引擎特性
 
-- **对话上下文管理**：内存存储 + 过期清理，并发安全
-- **LLM 调用重试**：自动超时控制 + 失败重试机制
-- **MCP 工具调度**：工具发现、参数解析、结果回传全链路
+- **对话上下文管理**：LRU内存缓存 + 数据库持久化，并发安全（asyncio.Lock）
+- **LLM 调用重试**：网络错误/5xx自动重试，429尊重Retry-After头
+- **MCP 工具调度**：工具发现、参数解析、结果回传全链路，支持熔断保护
 - **SSE 流式输出**：逐字回复，体验流畅
-- **多模型支持**：V4-Flash / V3.2 / Qwen2.5 一键切换
-- **多版本提示词**：full / compact / tool_only / teaching 四版本
+- **多模型支持**：DeepSeek-V4-Pro / V4-Flash / V3.2 / Qwen2.5 一键切换
+- **多版本提示词**：full / compact / tool_only / teaching 四版本，自动适配模型
+- **扣子兼容**：可选启用扣子智能体，对话历史超2000字自动截断，失败自动降级
+- **RAG 知识库**：FAISS向量检索 + 财务知识库，增强专业分析能力
+- **httpx 连接池**：50连接/10长连接，全局复用
 
 ### MCP 工具列表（9个）
 
@@ -261,8 +292,9 @@ AuditReportPass/
 | 报告溯源覆盖率 | **100%** | 每个数据结论都有来源 |
 | 财务指标 | **32项** | 覆盖 6 大类别 |
 | 勾稽规则 | **8 条** | 核心报表关系全覆盖 |
-| 数据库表 | **15张** | 用户/任务/报表/科目/指标/校验/报告/风险/溯源等 |
-| API接口 | **约44个** | 13个功能模块 |
+| 数据库表 | **15张** | 用户/任务/报表/科目/指标/校验/冲突/报告/风险/溯源/对话等 |
+| API接口 | **约44个** | 14个功能模块 |
+| 前端页面 | **11个** | 含首页/看板/报告/冲突/对话/风险/个人中心等 |
 | 支持科目 | **100+** | 智能映射，自动适配 |
 
 ---
@@ -283,6 +315,18 @@ AuditReportPass/
 
 ---
 
+## 📚 文档索引
+
+| 文档 | 说明 |
+|------|------|
+| [01-项目说明.md](docs/01-项目说明.md) | 项目概述、技术架构、文件结构详解 |
+| [02-数据库字典.md](docs/02-数据库字典.md) | 15张数据表结构、字段说明、索引设计 |
+| [03-API接口文档.md](docs/03-API接口文档.md) | 14个模块、约44个API接口详细说明 |
+| [04-部署指南.md](docs/04-部署指南.md) | 开发环境、生产环境部署步骤 |
+| [05-规划功能清单.md](docs/05-规划功能清单.md) | 功能规划与迭代路线图 |
+
+---
+
 ## 📄 License
 
 MIT License
@@ -291,15 +335,16 @@ MIT License
 
 ## 🙏 致谢
 
-- [TRAE CN](https://trae.cn/) - 全栈 AI 开发平台
-- [FastAPI](https://fastapi.tiangolo.com/) - 现代 Python Web 框架
+- [FastAPI](https://fastapi.tiangong.com/) - 现代 Python Web 框架
 - [React](https://react.dev/) - 前端框架
 - [FastMCP](https://github.com/jlowin/fastmcp) - MCP 协议框架
 - [硅基流动](https://siliconflow.cn/) - 大模型 API 服务
+- [Recharts](https://recharts.org/) - React 图表库
+- [Zustand](https://zustand-demo.pmnd.rs/) - 轻量级状态管理
 
 ---
 
 <p align="center">
   <b>审报通 · 让财务分析更专业</b><br>
-  <sub>基于 TRAE 平台打造</sub>
+  <sub>基于自研 Agent 引擎 + MCP 协议打造</sub>
 </p>

@@ -68,4 +68,16 @@ mcp-server/data/
 
 # Test outputs and evaluation reports
 test-output/
+dogfood-output/
 测评报告/
+
+# Test data files
+星辰科技_*.xlsx
+星辰科技_*.pdf
+
+# Standalone HTML pages (not part of core app)
+audit-report-test/
+coze-agent-creation-guide/
+
+# Empty uploads placeholder
+.uploads/

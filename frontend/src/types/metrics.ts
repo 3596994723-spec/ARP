@@ -89,4 +89,23 @@ export interface MetricDetail {
     citation_no: string;
     description: string;
   }[];
+  health_status?: 'good' | 'normal' | 'warning' | 'poor' | null;
+  health_score?: number;
+  evaluation_text?: string;
+  previous_value?: number;
+  yoy_change?: number;
+  is_key_metric?: boolean;
+  calculation_status?: string;
+  data_source_info?: Record<string, any>;
+  source_statements?: any[];
+  source_items_detail?: any[];
+  calculation_method?: string;
+  collected_at?: string;
+  responsible_person?: string;
+  data_quality_level?: string;
+  verification_status?: string;
+  verification_note?: string;
+  verified_at?: string;
+  verified_by?: string;
+  data_trace_id?: string;
 }

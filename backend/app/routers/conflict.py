@@ -59,7 +59,11 @@ async def get_conflicts(
         'arithmetic': '算术勾稽校验',
         'identity': '恒等式校验',
         'cross_statement': '跨表勾稽校验',
+        'cross_table': '跨表勾稽校验',
         'consistency': '一致性校验',
+        'articulation': '勾稽关系校验',
+        'balance': '平衡校验',
+        'validation': '验证校验',
     }
     
     conflict_items = []
@@ -103,6 +107,18 @@ async def get_conflicts(
             "related_statement_items": ar.related_items or [],
             "resolved_at": ci.updated_at.isoformat() if ci and ci.is_resolved and ci.updated_at else None,
             "resolved_note": ci.resolution_note if ci and ci.is_resolved else None,
+            "data_source_info": ar.data_source_info,
+            "source_statements": ar.source_statements,
+            "source_items_detail": ar.source_items_detail,
+            "check_method": ar.check_method,
+            "collected_at": ar.collected_at,
+            "responsible_person": ar.responsible_person,
+            "data_quality_level": ar.data_quality_level,
+            "verification_status": ar.verification_status,
+            "verification_note": ar.verification_note,
+            "verified_at": ar.verified_at,
+            "verified_by": ar.verified_by,
+            "data_trace_id": ar.data_trace_id,
         })
     
     # 统计数据

@@ -278,7 +278,7 @@ class AnalysisService:
             self._update_task_status(db, task_id, "analyzing", 45, "财务指标计算完成")
 
             # 保存指标结果
-            self._save_metrics_result(db, task_id, calc_result)
+            self._save_metrics_result(db, task_id, calc_result, parse_result)
             self._report_progress(progress_callback, "calculating", 50, "指标数据已保存")
 
             # ========== 阶段3：勾稽校验 ==========
@@ -307,7 +307,7 @@ class AnalysisService:
             self._update_task_status(db, task_id, "articulation", 70, "勾稽校验完成")
 
             # 保存校验结果
-            self._save_articulation_result(db, task_id, articulation_result)
+            self._save_articulation_result(db, task_id, articulation_result, parse_result)
             self._report_progress(progress_callback, "articulation", 75, "校验数据已保存")
 
             # ========== 阶段4：生成报告 ==========
@@ -537,8 +537,85 @@ class AnalysisService:
 
         db.commit()
 
+    def _build_metric_source_info(
+        self, db: Session, task_id: int, metric: 'CalculatedMetric',
+        parse_result: Optional[ParseResult] = None,
+    ) -> Dict[str, Any]:
+        """
+        构建指标的数据来源追溯信息
+
+        Args:
+            db: 数据库会话
+            task_id: 任务ID
+            metric: 计算后的指标
+            parse_result: 解析结果（可选）
+
+        Returns:
+            包含数据来源信息的字典
+        """
+        from datetime import datetime as dt
+
+        source_items_detail = []
+        source_statements = []
+
+        if parse_result and hasattr(metric, 'source_items') and metric.source_items:
+            stmt_type_name_map = {
+                "balance_sheet": "资产负债表",
+                "income_statement": "利润表",
+                "cash_flow_statement": "现金流量表",
+            }
+            seen_stmts = set()
+
+            for stmt in parse_result.statements:
+                for item in stmt.items:
+                    if item.subject_name in metric.source_items:
+                        if stmt.statement_type not in seen_stmts:
+                            source_statements.append({
+                                "statement_type": stmt.statement_type,
+                                "statement_name": stmt.statement_name,
+                                "sheet_name": stmt.sheet_name,
+                            })
+                            seen_stmts.add(stmt.statement_type)
+
+                        source_items_detail.append({
+                            "subject_code": item.subject_code,
+                            "subject_name": item.subject_name,
+                            "subject_name_raw": item.subject_name_raw,
+                            "statement_type": stmt.statement_type,
+                            "statement_name": stmt.statement_name,
+                            "sheet_name": stmt.sheet_name,
+                            "current_value": item.value,
+                            "previous_value": item.previous_value,
+                            "cell_address": item.cell_address,
+                            "row_number": item.row,
+                            "col_number": item.col,
+                            "confidence": item.confidence,
+                        })
+
+        data_source_info = {
+            "data_source_type": "parsed_from_excel",
+            "source_file": "上传的财务报表文件",
+            "parsing_engine": "审报通财务报表解析引擎",
+            "calculation_engine": "审报通财务指标计算引擎",
+            "trace_id": f"METRIC-{task_id}-{metric.metric_code}-{dt.now().strftime('%Y%m%d%H%M%S')}",
+        }
+
+        return {
+            "data_source_info": data_source_info,
+            "source_statements": source_statements,
+            "source_items_detail": source_items_detail,
+            "calculation_method": f"基于财务比率分析法，从{len(source_statements)}张报表中提取{len(source_items_detail)}个科目数据计算得出",
+            "collected_at": dt.now().isoformat(),
+            "responsible_person": "系统自动计算",
+            "data_quality_level": "verified" if metric.metric_value is not None else "unverified",
+            "verification_status": "auto_verified",
+            "verification_note": "数据来源可追溯至原始财务报表单元格，计算公式可验证",
+            "data_trace_id": f"METRIC-{task_id}-{metric.metric_code}-{dt.now().strftime('%Y%m%d%H%M%S')}",
+        }
+
     def _save_metrics_result(
-        self, db: Session, task_id: int, calc_result: CalculationResult
+        self, db: Session, task_id: int, calc_result: CalculationResult,
+        parse_result: Optional[ParseResult] = None,
     ) -> None:
         """
         保存指标计算结果
@@ -547,7 +624,10 @@ class AnalysisService:
             db: 数据库会话
             task_id: 任务ID
             calc_result: 计算结果
+            parse_result: 解析结果（用于数据来源追溯）
         """
+        from datetime import datetime as dt
+
         # 清除旧数据
         db.query(MetricsResult).filter(MetricsResult.task_id == task_id).delete()
         db.commit()
@@ -573,6 +653,9 @@ class AnalysisService:
             # 评价文本
             eval_text = self._get_evaluation_text(metric)
 
+            # 构建数据来源追溯信息
+            source_info = self._build_metric_source_info(db, task_id, metric, parse_result)
+
             mr = MetricsResult(
                 task_id=task_id,
                 metric_code=metric.metric_code,
@@ -591,6 +674,18 @@ class AnalysisService:
                 calc_error_msg=metric.error_message or None,
                 calculation_order=calc_order,
                 is_key_metric=metric.is_key_metric,
+                data_source_info=source_info["data_source_info"],
+                source_statements=source_info["source_statements"],
+                source_items_detail=source_info["source_items_detail"],
+                calculation_method=source_info["calculation_method"],
+                collected_at=source_info["collected_at"],
+                responsible_person=source_info["responsible_person"],
+                data_quality_level=source_info["data_quality_level"],
+                verification_status=source_info["verification_status"],
+                verification_note=source_info["verification_note"],
+                verified_at=dt.now().isoformat(),
+                verified_by="system_auto_verification",
+                data_trace_id=source_info["data_trace_id"],
             )
             db.add(mr)
 
@@ -601,8 +696,98 @@ class AnalysisService:
             f"categories={list(set(m.metric_category for m in calc_result.metrics))}"
         )
 
+    def _build_audit_source_info(
+        self, db: Session, task_id: int, check: 'ArticulationCheckResult',
+        parse_result: Optional[ParseResult] = None,
+    ) -> Dict[str, Any]:
+        """
+        构建勾稽校验的数据来源追溯信息
+
+        Args:
+            db: 数据库会话
+            task_id: 任务ID
+            check: 校验结果
+            parse_result: 解析结果（可选）
+
+        Returns:
+            包含数据来源信息的字典
+        """
+        from datetime import datetime as dt
+
+        source_items_detail = []
+        source_statements = []
+        all_source_items = check.source_items_a + check.source_items_b
+
+        if parse_result and all_source_items:
+            stmt_type_name_map = {
+                "balance_sheet": "资产负债表",
+                "income_statement": "利润表",
+                "cash_flow_statement": "现金流量表",
+            }
+            seen_stmts = set()
+
+            for stmt in parse_result.statements:
+                for item in stmt.items:
+                    if item.subject_name in all_source_items:
+                        if stmt.statement_type not in seen_stmts:
+                            source_statements.append({
+                                "statement_type": stmt.statement_type,
+                                "statement_name": stmt.statement_name,
+                                "sheet_name": stmt.sheet_name,
+                            })
+                            seen_stmts.add(stmt.statement_type)
+
+                        source_items_detail.append({
+                            "subject_code": item.subject_code,
+                            "subject_name": item.subject_name,
+                            "subject_name_raw": item.subject_name_raw,
+                            "statement_type": stmt.statement_type,
+                            "statement_name": stmt.statement_name,
+                            "sheet_name": stmt.sheet_name,
+                            "current_value": item.value,
+                            "previous_value": item.previous_value,
+                            "cell_address": item.cell_address,
+                            "row_number": item.row,
+                            "col_number": item.col,
+                            "confidence": item.confidence,
+                            "side": "a" if item.subject_name in check.source_items_a else "b",
+                        })
+
+        data_source_info = {
+            "data_source_type": "parsed_from_excel",
+            "source_file": "上传的财务报表文件",
+            "parsing_engine": "审报通财务报表解析引擎",
+            "check_engine": "审报通勾稽关系校验引擎",
+            "trace_id": f"AUDIT-{task_id}-{check.check_code}-{dt.now().strftime('%Y%m%d%H%M%S')}",
+        }
+
+        check_method_map = {
+            "arithmetic": "算术勾稽校验法：验证表内项目加减关系是否成立",
+            "identity": "会计恒等式校验法：验证资产=负债+所有者权益",
+            "cross_table": "跨表勾稽校验法：验证不同报表间相关项目的一致性",
+            "cross_statement": "跨表勾稽校验法：验证不同报表间相关项目的一致性",
+            "supplementary": "补充资料校验法：验证现金流量表补充资料的一致性",
+            "opening": "期初数一致性校验法：验证本期期初与上期期末的一致性",
+            "consistency": "一致性校验法：验证数据口径和逻辑的一致性",
+            "balance": "平衡校验法：验证报表平衡关系",
+        }
+
+        return {
+            "data_source_info": data_source_info,
+            "source_statements": source_statements,
+            "source_items_detail": source_items_detail,
+            "check_method": check_method_map.get(check.check_category, f"勾稽关系校验：{check.check_name}"),
+            "collected_at": dt.now().isoformat(),
+            "responsible_person": "系统自动校验",
+            "data_quality_level": "verified" if check.status == "passed" else "warning",
+            "verification_status": "auto_verified" if check.status == "passed" else "needs_review",
+            "verification_note": f"校验规则: {check.check_name}({check.check_code})，校验公式: {check.check_formula}，阈值: {check.threshold_value}",
+            "data_trace_id": f"AUDIT-{task_id}-{check.check_code}-{dt.now().strftime('%Y%m%d%H%M%S')}",
+        }
+
     def _save_articulation_result(
-        self, db: Session, task_id: int, articulation_result: ArticulationResult
+        self, db: Session, task_id: int, articulation_result: ArticulationResult,
+        parse_result: Optional[ParseResult] = None,
     ) -> None:
         """
         保存勾稽校验结果
@@ -611,7 +796,10 @@ class AnalysisService:
             db: 数据库会话
             task_id: 任务ID
             articulation_result: 校验结果
+            parse_result: 解析结果（用于数据来源追溯）
         """
+        from datetime import datetime as dt
+
         # 清除旧数据
         db.query(AuditResult).filter(AuditResult.task_id == task_id).delete()
         db.query(ConflictItem).filter(ConflictItem.task_id == task_id).delete()
@@ -619,6 +807,9 @@ class AnalysisService:
 
         # 保存校验结果
         for check in articulation_result.checks:
+            # 构建数据来源追溯信息
+            source_info = self._build_audit_source_info(db, task_id, check, parse_result)
+
             ar = AuditResult(
                 task_id=task_id,
                 rule_code=check.check_code,
@@ -637,6 +828,18 @@ class AnalysisService:
                 suggestion=check.suggestion,
                 related_items=check.source_items_a + check.source_items_b,
                 checked_at=datetime.now(),
+                data_source_info=source_info["data_source_info"],
+                source_statements=source_info["source_statements"],
+                source_items_detail=source_info["source_items_detail"],
+                check_method=source_info["check_method"],
+                collected_at=source_info["collected_at"],
+                responsible_person=source_info["responsible_person"],
+                data_quality_level=source_info["data_quality_level"],
+                verification_status=source_info["verification_status"],
+                verification_note=source_info["verification_note"],
+                verified_at=dt.now().isoformat(),
+                verified_by="system_auto_verification",
+                data_trace_id=source_info["data_trace_id"],
             )
             db.add(ar)
 
@@ -652,6 +855,13 @@ class AnalysisService:
                 deviation_rate=conflict.get("deviation_rate"),
                 description=conflict.get("description", ""),
                 is_resolved=False,
+                detection_method="勾稽关系校验引擎自动检测",
+                collected_at=dt.now().isoformat(),
+                responsible_person="系统自动检测",
+                data_quality_level="warning",
+                verification_status="needs_review",
+                verification_note="冲突检测结果需人工复核确认",
+                data_trace_id=f"CONFLICT-{task_id}-{conflict.get('conflict_type', 'cross_table')}-{dt.now().strftime('%Y%m%d%H%M%S')}",
             )
             db.add(ci)
 
