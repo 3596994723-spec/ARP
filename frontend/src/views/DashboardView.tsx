@@ -78,10 +78,14 @@ function DashboardView() {
   const currentReport = reportList.find((r: any) => r.task_id === targetTaskId);
   const companyName = (currentReport as any)?.company_name || '';
   const reportPeriod = (currentReport as any)?.report_period || '';
-  const reportTitle = (currentReport as any)?.title || '';
+  const reportTitle = (currentReport as any)?.report_title || (currentReport as any)?.title || '';
 
   // 已完成的报告列表（用于切换）
-  const completedReports = reportList.filter((r: any) => r.status === 'generated' || r.generation_status === 'completed');
+  // 兼容多种状态字段命名：report_status / status / generation_status
+  const completedReports = reportList.filter((r: any) => {
+    const status = r.report_status || r.status || r.generation_status || '';
+    return status === 'generated' || status === 'completed';
+  });
 
   const filteredMetrics = metrics.filter(
     (m) => activeCategory === 'all' || m.metric_category_key === activeCategory
@@ -172,18 +176,18 @@ function DashboardView() {
         title="指标看板"
         actions={
           <>
-            {completedReports.length > 1 && (
+            {completedReports.length > 0 && (
               <div className="relative">
                 <Button
                   variant="ghost"
                   size="md"
                   leftIcon={<FileBarChart className="w-4 h-4" />}
-                  rightIcon={<ChevronDown className="w-4 h-4" />}
-                  onClick={() => setReportSelectorOpen(!reportSelectorOpen)}
+                  rightIcon={completedReports.length > 1 ? <ChevronDown className="w-4 h-4" /> : undefined}
+                  onClick={() => completedReports.length > 1 && setReportSelectorOpen(!reportSelectorOpen)}
                 >
-                  切换报告
+                  {reportTitle || companyName || '选择报告'}
                 </Button>
-                {reportSelectorOpen && (
+                {reportSelectorOpen && completedReports.length > 1 && (
                   <div className="absolute right-0 top-full mt-1 w-72 bg-white rounded-lg shadow-lg border border-slate-200 py-1 z-50 max-h-80 overflow-y-auto">
                     {completedReports.map((report: any) => {
                       const reportTaskId = report.task_id;
@@ -201,7 +205,7 @@ function DashboardView() {
                             <FileText className={clsx('w-4 h-4 flex-shrink-0', isActive ? 'text-primary-500' : 'text-slate-400')} />
                             <div className="flex-1 min-w-0">
                               <p className={clsx('text-sm font-medium truncate', isActive ? 'text-primary-700' : 'text-slate-700')}>
-                                {report.title || report.company_name || '未命名报告'}
+                                {report.report_title || report.title || report.company_name || '未命名报告'}
                               </p>
                               <p className="text-xs text-slate-400 truncate">
                                 {report.report_period || ''}
