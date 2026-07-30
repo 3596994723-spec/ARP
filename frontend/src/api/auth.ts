@@ -1,4 +1,4 @@
-import { get, post, put } from './index';
+import { get, post, put, del } from './index';
 import type { AuthResponse, LoginRequest, RegisterRequest, User, UpdateProfileRequest, ChangePasswordRequest } from '@/types';
 
 export const login = (data: LoginRequest) => {
@@ -47,4 +47,25 @@ export function completeOnboarding() {
 // 更新引导步骤
 export function updateOnboardingStep(step: number) {
   return put<{ user: User }>(`/auth/onboarding/step?step=${step}`);
+}
+
+// 获取用户数据统计
+export function getUserDataStats() {
+  return get<{
+    task_count: number;
+    file_count: number;
+    report_count: number;
+    conversation_count: number;
+    message_count: number;
+  }>('/auth/data/stats');
+}
+
+// 清空用户数据（保留账号）
+export function clearUserData() {
+  return del<void>('/auth/data/clear');
+}
+
+// 注销账号
+export function deleteAccount() {
+  return del<void>('/auth/account');
 }

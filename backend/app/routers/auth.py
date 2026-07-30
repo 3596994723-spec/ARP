@@ -280,9 +280,15 @@ async def login(data: LoginRequest, db: Session = Depends(get_db)):
     
     user = None
     if username:
-        user = db.query(User).filter(User.username == username).first()
+        user = db.query(User).filter(
+            User.username == username,
+            User.is_active == True
+        ).first()
         if not user and data.email:
-            user = db.query(User).filter(User.email == username).first()
+            user = db.query(User).filter(
+                User.email == username,
+                User.is_active == True
+            ).first()
     
     if not user:
         if data.email and not data.username:
@@ -302,7 +308,7 @@ async def login(data: LoginRequest, db: Session = Depends(get_db)):
                 is_active=True
             )
         elif data.username:
-            if db.query(User).filter(User.username == data.username).first():
+            if db.query(User).filter(User.username == username, User.is_active == True).first():
                 raise HTTPException(status_code=400, detail="用户名或密码错误")
             password_hash = get_password_hash(data.password)
             user = User(
@@ -482,6 +488,228 @@ async def reset_password(
     logger.info(f"[Auth] 密码重置成功: user_id={user_id}, ip={client_ip}")
     
     return success_response(None, message="密码重置成功，请使用新密码登录")
+
+
+# ========== 用户数据管理 ==========
+
+@router.get("/data/stats")
+async def get_user_data_stats(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """获取用户数据统计信息"""
+    from app.models import UploadTask, UploadFile, Report, Conversation, ChatMessage
+    
+    task_count = db.query(UploadTask).filter(
+        UploadTask.user_id == current_user.id,
+        UploadTask.is_deleted == False
+    ).count()
+    
+    file_count = db.query(UploadFile).filter(
+        UploadFile.task.has(user_id=current_user.id),
+        UploadFile.is_deleted == False
+    ).count()
+    
+    report_count = db.query(Report).filter(
+        Report.task.has(user_id=current_user.id),
+        Report.is_deleted == False
+    ).count()
+    
+    conversation_count = db.query(Conversation).filter(
+        Conversation.user_id == current_user.id
+    ).count()
+    
+    message_count = db.query(ChatMessage).filter(
+        ChatMessage.conversation.has(user_id=current_user.id)
+    ).count()
+    
+    return success_response({
+        "task_count": task_count,
+        "file_count": file_count,
+        "report_count": report_count,
+        "conversation_count": conversation_count,
+        "message_count": message_count,
+    })
+
+
+@router.delete("/data/clear")
+async def clear_user_data(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """
+    清空用户所有数据（保留账号）
+    
+    删除内容：上传任务、文件、报表数据、报告、对话记录、引用、风险报告等
+    """
+    from app.models import (
+        UploadTask, UploadFile, Statement, FinancialItem,
+        MetricsResult, AuditResult, ConflictItem, Report, Citation,
+        Conversation, ChatMessage, RiskReport, RiskCategory, RiskItem
+    )
+    import os
+    
+    user_id = current_user.id
+    
+    # 获取用户的所有任务ID
+    task_ids = [t.id for t in db.query(UploadTask).filter(
+        UploadTask.user_id == user_id,
+        UploadTask.is_deleted == False
+    ).all()]
+    
+    if task_ids:
+        # 删除上传文件（物理文件）
+        files = db.query(UploadFile).filter(UploadFile.task_id.in_(task_ids)).all()
+        for f in files:
+            if f.file_path and os.path.exists(f.file_path):
+                try:
+                    os.remove(f.file_path)
+                except Exception as e:
+                    logger.warning(f"[Auth] 删除文件失败: {f.file_path}, error: {e}")
+        
+        # 删除 RAG 索引文件
+        try:
+            import shutil
+            faiss_path = settings.faiss_index_path_abs
+            kb_path = settings.knowledge_base_path_abs
+            if faiss_path.exists():
+                faiss_path.unlink()
+            if kb_path.exists():
+                kb_path.unlink()
+        except Exception as e:
+            logger.warning(f"[Auth] 删除RAG索引失败: {e}")
+    
+    # 软删除所有任务（级联删除关联数据通过 is_deleted 标记）
+    if task_ids:
+        db.query(UploadTask).filter(UploadTask.id.in_(task_ids)).update(
+            {"is_deleted": True}, synchronize_session=False
+        )
+        db.query(UploadFile).filter(UploadFile.task_id.in_(task_ids)).update(
+            {"is_deleted": True}, synchronize_session=False
+        )
+        db.query(Statement).filter(Statement.task_id.in_(task_ids)).update(
+            {"is_deleted": True}, synchronize_session=False
+        )
+        db.query(FinancialItem).filter(FinancialItem.task_id.in_(task_ids)).update(
+            {"is_deleted": True}, synchronize_session=False
+        )
+        db.query(MetricsResult).filter(MetricsResult.task_id.in_(task_ids)).update(
+            {"is_deleted": True}, synchronize_session=False
+        )
+        db.query(AuditResult).filter(AuditResult.task_id.in_(task_ids)).update(
+            {"is_deleted": True}, synchronize_session=False
+        )
+        db.query(ConflictItem).filter(ConflictItem.task_id.in_(task_ids)).update(
+            {"is_deleted": True}, synchronize_session=False
+        )
+        db.query(Report).filter(Report.task_id.in_(task_ids)).update(
+            {"is_deleted": True}, synchronize_session=False
+        )
+        db.query(Citation).filter(Citation.task_id.in_(task_ids)).update(
+            {"is_deleted": True}, synchronize_session=False
+        )
+        db.query(RiskReport).filter(RiskReport.task_id.in_(task_ids)).update(
+            {"is_deleted": True}, synchronize_session=False
+        )
+        
+        # 删除风险分类和风险项
+        risk_report_ids = [r.id for r in db.query(RiskReport).filter(RiskReport.task_id.in_(task_ids)).all()]
+        if risk_report_ids:
+            db.query(RiskCategory).filter(RiskCategory.report_id.in_(risk_report_ids)).delete(synchronize_session=False)
+            db.query(RiskItem).filter(RiskItem.report_id.in_(risk_report_ids)).delete(synchronize_session=False)
+    
+    # 删除对话记录
+    conversation_ids = [c.id for c in db.query(Conversation).filter(Conversation.user_id == user_id).all()]
+    if conversation_ids:
+        db.query(ChatMessage).filter(ChatMessage.conversation_id.in_(conversation_ids)).delete(synchronize_session=False)
+        db.query(Conversation).filter(Conversation.id.in_(conversation_ids)).delete(synchronize_session=False)
+    
+    db.commit()
+    
+    logger.info(f"[Auth] 用户数据已清空: user_id={user_id}, task_count={len(task_ids)}")
+    
+    return success_response(None, message="所有数据已成功清空")
+
+
+@router.delete("/account")
+async def delete_account(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """
+    注销账号
+    
+    彻底删除用户账号及所有相关数据，不可恢复
+    """
+    from app.models import (
+        UploadTask, UploadFile, Statement, FinancialItem,
+        MetricsResult, AuditResult, ConflictItem, Report, Citation,
+        Conversation, ChatMessage, RiskReport, RiskCategory, RiskItem
+    )
+    import os
+    
+    user_id = current_user.id
+    username = current_user.username
+    email = current_user.email or ''
+    
+    # 获取用户的所有任务ID（包括已软删除的）
+    task_ids = [t.id for t in db.query(UploadTask).filter(
+        UploadTask.user_id == user_id
+    ).all()]
+    
+    if task_ids:
+        # 删除上传文件（物理文件）
+        files = db.query(UploadFile).filter(UploadFile.task_id.in_(task_ids)).all()
+        for f in files:
+            if f.file_path and os.path.exists(f.file_path):
+                try:
+                    os.remove(f.file_path)
+                except Exception as e:
+                    logger.warning(f"[Auth] 删除文件失败: {f.file_path}, error: {e}")
+        
+        # 删除 RAG 索引文件
+        try:
+            faiss_path = settings.faiss_index_path_abs
+            kb_path = settings.knowledge_base_path_abs
+            if faiss_path.exists():
+                faiss_path.unlink()
+            if kb_path.exists():
+                kb_path.unlink()
+        except Exception as e:
+            logger.warning(f"[Auth] 删除RAG索引失败: {e}")
+    
+    # 硬删除所有关联数据
+    if task_ids:
+        # 风险分类和风险项
+        risk_report_ids = [r.id for r in db.query(RiskReport).filter(RiskReport.task_id.in_(task_ids)).all()]
+        if risk_report_ids:
+            db.query(RiskCategory).filter(RiskCategory.report_id.in_(risk_report_ids)).delete(synchronize_session=False)
+            db.query(RiskItem).filter(RiskItem.report_id.in_(risk_report_ids)).delete(synchronize_session=False)
+        
+        db.query(RiskReport).filter(RiskReport.task_id.in_(task_ids)).delete(synchronize_session=False)
+        db.query(Citation).filter(Citation.task_id.in_(task_ids)).delete(synchronize_session=False)
+        db.query(Report).filter(Report.task_id.in_(task_ids)).delete(synchronize_session=False)
+        db.query(ConflictItem).filter(ConflictItem.task_id.in_(task_ids)).delete(synchronize_session=False)
+        db.query(AuditResult).filter(AuditResult.task_id.in_(task_ids)).delete(synchronize_session=False)
+        db.query(MetricsResult).filter(MetricsResult.task_id.in_(task_ids)).delete(synchronize_session=False)
+        db.query(FinancialItem).filter(FinancialItem.task_id.in_(task_ids)).delete(synchronize_session=False)
+        db.query(Statement).filter(Statement.task_id.in_(task_ids)).delete(synchronize_session=False)
+        db.query(UploadFile).filter(UploadFile.task_id.in_(task_ids)).delete(synchronize_session=False)
+        db.query(UploadTask).filter(UploadTask.id.in_(task_ids)).delete(synchronize_session=False)
+    
+    # 删除对话记录
+    conversation_ids = [c.id for c in db.query(Conversation).filter(Conversation.user_id == user_id).all()]
+    if conversation_ids:
+        db.query(ChatMessage).filter(ChatMessage.conversation_id.in_(conversation_ids)).delete(synchronize_session=False)
+        db.query(Conversation).filter(Conversation.id.in_(conversation_ids)).delete(synchronize_session=False)
+    
+    # 硬删除用户
+    db.delete(current_user)
+    db.commit()
+    
+    logger.info(f"[Auth] 账号已彻底删除: user_id={user_id}, username={username}, email={email}")
+    
+    return success_response(None, message="账号已成功注销")
 
 
 # ========== 新用户引导 ==========

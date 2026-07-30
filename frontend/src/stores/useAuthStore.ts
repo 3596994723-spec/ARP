@@ -3,6 +3,8 @@ import { persist } from 'zustand/middleware';
 import type { User, UpdateProfileRequest } from '@/types';
 import * as authApi from '@/api/auth';
 import { setAuthToken } from '@/api/index';
+import { useUploadStore } from '@/stores/useUploadStore';
+import { useChatStore } from '@/stores/useChatStore';
 
 interface AuthState {
   user: User | null;
@@ -20,6 +22,9 @@ interface AuthState {
   fetchProfile: () => Promise<boolean>;
   completeOnboarding: () => Promise<boolean>;
   updateOnboardingStep: (step: number) => Promise<boolean>;
+  getUserDataStats: () => Promise<{ task_count: number; file_count: number; report_count: number; conversation_count: number; message_count: number } | null>;
+  clearUserData: () => Promise<boolean>;
+  deleteAccount: () => Promise<boolean>;
 }
 
 export interface RegisterData {
@@ -117,6 +122,10 @@ export const useAuthStore = create<AuthState>()(
 
       logout: () => {
         setAuthToken(null);
+        // 重置上传状态
+        useUploadStore.getState().reset();
+        // 重置对话状态
+        useChatStore.getState().reset();
         set({
           user: null,
           token: null,
@@ -200,6 +209,58 @@ export const useAuthStore = create<AuthState>()(
           return true;
         } catch (error: any) {
           console.error('更新引导步骤失败:', error);
+          return false;
+        }
+      },
+
+      getUserDataStats: async () => {
+        try {
+          const stats = await authApi.getUserDataStats();
+          return stats as any;
+        } catch (error: any) {
+          console.error('获取用户数据统计失败:', error);
+          return null;
+        }
+      },
+
+      clearUserData: async () => {
+        set({ loading: true, error: null });
+        try {
+          await authApi.clearUserData();
+          set({ loading: false });
+          return true;
+        } catch (error: any) {
+          console.error('清空用户数据失败:', error);
+          set({
+            error: error.message || '清空失败',
+            loading: false,
+          });
+          return false;
+        }
+      },
+
+      deleteAccount: async () => {
+        set({ loading: true, error: null });
+        try {
+          await authApi.deleteAccount();
+          set({ loading: false });
+          // 注销后退出登录
+          setAuthToken(null);
+          // 重置上传状态
+          useUploadStore.getState().reset();
+          set({
+            user: null,
+            token: null,
+            isAuthenticated: false,
+            error: null,
+          });
+          return true;
+        } catch (error: any) {
+          console.error('注销账号失败:', error);
+          set({
+            error: error.message || '注销失败',
+            loading: false,
+          });
           return false;
         }
       },

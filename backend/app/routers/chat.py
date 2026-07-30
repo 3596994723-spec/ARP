@@ -30,7 +30,10 @@ class SendMessageRequest(BaseModel):
 
 @router.get("/conversations")
 async def list_conversations(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    convs = db.query(Conversation).filter(Conversation.is_deleted == False).order_by(Conversation.updated_at.desc()).all()
+    convs = db.query(Conversation).filter(
+        Conversation.user_id == current_user.id,
+        Conversation.is_deleted == False
+    ).order_by(Conversation.updated_at.desc()).all()
     
     items = []
     for c in convs:
@@ -50,22 +53,89 @@ async def list_conversations(current_user: User = Depends(get_current_user), db:
             "created_at": c.created_at.isoformat() if c.created_at else ""
         })
     
-    if not items:
-        items = [{
-            "id": 1,
-            "title": "新对话",
-            "last_message": "",
-            "last_message_time": datetime.now().isoformat(),
-            "message_count": 0,
-            "created_at": datetime.now().isoformat()
-        }]
-    
     return success_response(items)
+
+@router.get("/conversations/search")
+async def search_conversations(
+    keyword: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """搜索对话（按标题和消息内容搜索）"""
+    keyword = keyword.strip()
+    if not keyword:
+        return success_response([])
+    
+    # 获取用户所有对话
+    convs = db.query(Conversation).filter(
+        Conversation.user_id == current_user.id,
+        Conversation.is_deleted == False
+    ).all()
+    
+    if not convs:
+        return success_response([])
+    
+    conv_ids = [c.id for c in convs]
+    
+    # 搜索消息内容
+    matched_messages = db.query(ChatMessage).filter(
+        ChatMessage.conversation_id.in_(conv_ids),
+        ChatMessage.is_deleted == False,
+        ChatMessage.content.like(f"%{keyword}%")
+    ).all()
+    
+    # 按对话分组匹配的消息
+    msg_by_conv = {}
+    for msg in matched_messages:
+        if msg.conversation_id not in msg_by_conv:
+            msg_by_conv[msg.conversation_id] = []
+        msg_by_conv[msg.conversation_id].append(msg)
+    
+    # 构建结果
+    results = []
+    for conv in convs:
+        title_match = keyword.lower() in conv.title.lower()
+        matched_msgs = msg_by_conv.get(conv.id, [])
+        
+        match_count = len(matched_msgs) + (1 if title_match else 0)
+        if match_count == 0:
+            continue
+        
+        last_msg = db.query(ChatMessage).filter(
+            ChatMessage.conversation_id == conv.id,
+            ChatMessage.role == "assistant"
+        ).order_by(ChatMessage.created_at.desc()).first()
+        
+        results.append({
+            "id": conv.id,
+            "title": conv.title,
+            "last_message": last_msg.content[:50] + "..." if last_msg and len(last_msg.content) > 50 else (last_msg.content if last_msg else ""),
+            "last_message_time": conv.last_message_at.isoformat() if conv.last_message_at else "",
+            "message_count": len(matched_msgs),
+            "task_id": conv.task_id,
+            "created_at": conv.created_at.isoformat() if conv.created_at else "",
+            "match_count": match_count,
+            "matched_messages": [
+                {
+                    "id": m.id,
+                    "content": m.content,
+                    "role": m.role,
+                    "created_at": m.created_at.isoformat() if m.created_at else ""
+                }
+                for m in matched_msgs[:5]
+            ]
+        })
+    
+    # 按匹配数排序
+    results.sort(key=lambda x: x["match_count"], reverse=True)
+    
+    return success_response(results)
 
 @router.post("/conversations")
 async def create_conversation(title: str = "新对话", task_id: int = None, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     conv = Conversation(
         title=title,
+        user_id=current_user.id,
         task_id=task_id,
         last_message_at=datetime.now()
     )
@@ -102,6 +172,7 @@ async def update_conversation(
     """更新对话信息（目前支持修改标题）"""
     conv = db.query(Conversation).filter(
         Conversation.id == conversation_id,
+        Conversation.user_id == current_user.id,
         Conversation.is_deleted == False
     ).first()
     
@@ -128,6 +199,14 @@ async def update_conversation(
 
 @router.get("/conversations/{conversation_id}/messages")
 async def get_messages(conversation_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    conv = db.query(Conversation).filter(
+        Conversation.id == conversation_id,
+        Conversation.user_id == current_user.id,
+        Conversation.is_deleted == False
+    ).first()
+    if not conv:
+        raise HTTPException(status_code=404, detail="对话不存在")
+    
     messages = db.query(ChatMessage).filter(
         ChatMessage.conversation_id == conversation_id,
         ChatMessage.is_deleted == False

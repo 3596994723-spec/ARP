@@ -363,11 +363,9 @@ function ChatInput({ value, onChange, onSubmit, isLoading, placeholder, onUpload
                 {filteredReports.map((report) => {
                   const isReferenced = referencedReports.some((r) => r.report_id === report.report_id);
                   return (
-                    <button
+                    <div
                       key={report.report_id}
-                      type="button"
-                      onClick={() => handleReferenceReport(report)}
-                      disabled={isReferenced}
+                      onClick={() => !isReferenced && handleReferenceReport(report)}
                       className={clsx(
                         'w-full p-3 rounded-lg border text-left transition-all duration-150',
                         isReferenced
@@ -405,11 +403,11 @@ function ChatInput({ value, onChange, onSubmit, isLoading, placeholder, onUpload
                           <CheckCircle2 className="w-5 h-5 text-emerald-500 flex-shrink-0 mt-1" />
                         ) : (
                           <div className="flex-shrink-0 mt-1">
-                            <Button variant="secondary" size="sm">选择</Button>
+                            <Button variant="secondary" size="sm" onClick={(e) => { e.stopPropagation(); handleReferenceReport(report); }}>选择</Button>
                           </div>
                         )}
                       </div>
-                    </button>
+                    </div>
                   );
                 })}
               </div>

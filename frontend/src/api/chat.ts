@@ -33,6 +33,29 @@ export const getConversations = () => {
   return get<Conversation[]>('/chat/conversations');
 };
 
+export interface SearchResultMessage {
+  id: number;
+  content: string;
+  role: string;
+  created_at: string;
+}
+
+export interface SearchConversationResult {
+  id: number;
+  title: string;
+  last_message: string;
+  last_message_time: string;
+  message_count: number;
+  task_id: number | null;
+  created_at: string;
+  match_count: number;
+  matched_messages: SearchResultMessage[];
+}
+
+export const searchConversations = (keyword: string) => {
+  return get<SearchConversationResult[]>('/chat/conversations/search', { keyword });
+};
+
 export const createConversation = (data: { title?: string; task_id?: number }) => {
   return post<Conversation>('/chat/conversations', null, { params: data });
 };

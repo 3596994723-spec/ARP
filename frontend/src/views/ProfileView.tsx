@@ -1,13 +1,18 @@
-import { useState } from 'react';
-import { Building2, Mail, User as UserIcon, Lock, CheckCircle, AlertCircle } from 'lucide-react';
+import { useState, useEffect } from 'react';
+import { Building2, Mail, User as UserIcon, Lock, CheckCircle, AlertCircle, Database, Trash2, UserX, FileText, MessageSquare, BarChart3, Upload } from 'lucide-react';
 import Header from '@/components/layout/Header';
 import Card from '@/components/common/Card';
 import Button from '@/components/common/Button';
 import Tabs from '@/components/common/Tabs';
+import Modal from '@/components/common/Modal';
 import { useAuthStore } from '@/stores/useAuthStore';
+import { useUploadStore } from '@/stores/useUploadStore';
+import { useNavigate } from 'react-router-dom';
 
 function ProfileView() {
-  const { user, updateProfile, changePassword, loading, error, clearError } = useAuthStore();
+  const { user, updateProfile, changePassword, loading, error, clearError, getUserDataStats, clearUserData, deleteAccount, logout } = useAuthStore();
+  const { reset: resetUpload } = useUploadStore();
+  const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState('profile');
 
   // 基本信息表单状态
@@ -24,8 +29,41 @@ function ProfileView() {
   const [passwordSuccess, setPasswordSuccess] = useState(false);
   const [passwordError, setPasswordError] = useState('');
 
+  // 数据管理状态
+  const [dataStats, setDataStats] = useState<{
+    task_count: number;
+    file_count: number;
+    report_count: number;
+    conversation_count: number;
+    message_count: number;
+  } | null>(null);
+  const [statsLoading, setStatsLoading] = useState(false);
+
+  // 确认弹窗状态
+  const [clearDataModalOpen, setClearDataModalOpen] = useState(false);
+  const [deleteAccountModalOpen, setDeleteAccountModalOpen] = useState(false);
+  const [confirmText, setConfirmText] = useState('');
+  const [actionLoading, setActionLoading] = useState(false);
+  const [actionError, setActionError] = useState('');
+
   const displayName = user?.nickname || user?.username || '用户';
   const initial = displayName.charAt(0).toUpperCase();
+
+  // 加载数据统计
+  useEffect(() => {
+    if (activeTab === 'data') {
+      loadDataStats();
+    }
+  }, [activeTab]);
+
+  const loadDataStats = async () => {
+    setStatsLoading(true);
+    const stats = await getUserDataStats();
+    if (stats) {
+      setDataStats(stats);
+    }
+    setStatsLoading(false);
+  };
 
   // 处理基本信息提交
   const handleProfileSubmit = async (e: React.FormEvent) => {
@@ -34,7 +72,6 @@ function ProfileView() {
     setProfileError('');
     clearError();
 
-    // 前端校验
     if (!username.trim()) {
       setProfileError('用户名不能为空');
       return;
@@ -65,7 +102,6 @@ function ProfileView() {
     setPasswordError('');
     clearError();
 
-    // 前端校验
     if (!oldPassword) {
       setPasswordError('请输入当前密码');
       return;
@@ -95,6 +131,53 @@ function ProfileView() {
       setPasswordError(error || '修改失败');
     }
   };
+
+  // 清空用户数据
+  const handleClearData = async () => {
+    if (confirmText !== '确认清空') {
+      setActionError('请输入"确认清空"以继续');
+      return;
+    }
+    setActionLoading(true);
+    setActionError('');
+    const success = await clearUserData();
+    setActionLoading(false);
+    if (success) {
+      setClearDataModalOpen(false);
+      setConfirmText('');
+      resetUpload();
+      loadDataStats();
+    } else {
+      setActionError(error || '清空失败');
+    }
+  };
+
+  // 注销账号
+  const handleDeleteAccount = async () => {
+    if (confirmText !== '确认注销') {
+      setActionError('请输入"确认注销"以继续');
+      return;
+    }
+    setActionLoading(true);
+    setActionError('');
+    const success = await deleteAccount();
+    setActionLoading(false);
+    if (success) {
+      setDeleteAccountModalOpen(false);
+      setConfirmText('');
+      resetUpload();
+      navigate('/login');
+    } else {
+      setActionError(error || '注销失败');
+    }
+  };
+
+  const statItems = dataStats ? [
+    { label: '分析任务', value: dataStats.task_count, icon: BarChart3, color: 'text-blue-500 bg-blue-50' },
+    { label: '上传文件', value: dataStats.file_count, icon: Upload, color: 'text-emerald-500 bg-emerald-50' },
+    { label: '生成报告', value: dataStats.report_count, icon: FileText, color: 'text-violet-500 bg-violet-50' },
+    { label: '对话会话', value: dataStats.conversation_count, icon: MessageSquare, color: 'text-amber-500 bg-amber-50' },
+  ] : [];
 
   return (
     <div className="min-h-full">
@@ -136,6 +219,7 @@ function ProfileView() {
               tabs={[
                 { key: 'profile', label: '基本信息', icon: <UserIcon className="w-4 h-4" /> },
                 { key: 'password', label: '修改密码', icon: <Lock className="w-4 h-4" /> },
+                { key: 'data', label: '数据管理', icon: <Database className="w-4 h-4" /> },
               ]}
               activeKey={activeTab}
               onChange={setActiveTab}
@@ -283,9 +367,233 @@ function ProfileView() {
                 </div>
               </form>
             )}
+
+            {/* 数据管理 */}
+            {activeTab === 'data' && (
+              <div className="space-y-6">
+                {/* 数据统计 */}
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-700 mb-3">我的数据统计</h3>
+                  {statsLoading ? (
+                    <div className="text-sm text-slate-500">加载中...</div>
+                  ) : dataStats ? (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      {statItems.map((item, index) => (
+                        <div key={index} className="p-4 bg-slate-50 rounded-xl">
+                          <div className={`w-9 h-9 rounded-lg ${item.color} flex items-center justify-center mb-2`}>
+                            <item.icon className="w-4 h-4" />
+                          </div>
+                          <p className="text-2xl font-bold text-slate-900">{item.value}</p>
+                          <p className="text-xs text-slate-500 mt-0.5">{item.label}</p>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-sm text-slate-500">暂无数据</div>
+                  )}
+                </div>
+
+                {/* 分割线 */}
+                <div className="border-t border-slate-100" />
+
+                {/* 清空数据 */}
+                <div className="space-y-3">
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center flex-shrink-0">
+                      <Trash2 className="w-5 h-5" />
+                    </div>
+                    <div className="flex-1">
+                      <h4 className="text-sm font-semibold text-slate-800">清空所有数据</h4>
+                      <p className="text-xs text-slate-500 mt-1">
+                        删除所有上传的文件、分析任务、生成的报告和对话记录，保留您的账号信息。
+                      </p>
+                    </div>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    className="text-amber-600 border-amber-200 hover:bg-amber-50 hover:border-amber-300"
+                    onClick={() => {
+                      setClearDataModalOpen(true);
+                      setConfirmText('');
+                      setActionError('');
+                    }}
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    清空数据
+                  </Button>
+                </div>
+
+                {/* 分割线 */}
+                <div className="border-t border-slate-100" />
+
+                {/* 注销账号 */}
+                <div className="space-y-3">
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-red-50 text-red-600 flex items-center justify-center flex-shrink-0">
+                      <UserX className="w-5 h-5" />
+                    </div>
+                    <div className="flex-1">
+                      <h4 className="text-sm font-semibold text-slate-800">注销账号</h4>
+                      <p className="text-xs text-slate-500 mt-1">
+                        永久删除您的账号和所有相关数据，此操作不可恢复，请谨慎操作。
+                      </p>
+                    </div>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    className="text-red-600 border-red-200 hover:bg-red-50 hover:border-red-300"
+                    onClick={() => {
+                      setDeleteAccountModalOpen(true);
+                      setConfirmText('');
+                      setActionError('');
+                    }}
+                  >
+                    <UserX className="w-4 h-4" />
+                    注销账号
+                  </Button>
+                </div>
+              </div>
+            )}
           </Card.Body>
         </Card>
       </div>
+
+      {/* 清空数据确认弹窗 */}
+      <Modal
+        open={clearDataModalOpen}
+        onClose={() => !actionLoading && setClearDataModalOpen(false)}
+        title="确认清空数据"
+        size="sm"
+      >
+        <div className="space-y-4">
+          <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl">
+            <div className="flex items-start gap-3">
+              <AlertCircle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
+              <div className="text-sm text-amber-800">
+                <p className="font-medium">此操作将删除：</p>
+                <ul className="mt-2 space-y-1 text-xs text-amber-700">
+                  <li>• 所有分析任务和上传的文件</li>
+                  <li>• 所有生成的报告和分析数据</li>
+                  <li>• 所有对话记录</li>
+                </ul>
+                <p className="mt-2 font-medium">您的账号信息将被保留。</p>
+              </div>
+            </div>
+          </div>
+
+          {actionError && (
+            <div className="flex items-center gap-2 p-3 bg-red-50 border border-red-200 rounded-lg text-red-700 text-sm">
+              <AlertCircle className="w-4 h-4 flex-shrink-0" />
+              <span>{actionError}</span>
+            </div>
+          )}
+
+          <div className="space-y-2">
+            <label className="block text-sm font-medium text-slate-700">
+              请输入 <span className="text-red-500 font-semibold">确认清空</span> 以继续
+            </label>
+            <input
+              type="text"
+              value={confirmText}
+              onChange={(e) => setConfirmText(e.target.value)}
+              className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-500 transition-colors"
+              placeholder="请输入确认清空"
+              disabled={actionLoading}
+            />
+          </div>
+
+          <div className="flex gap-3 pt-2">
+            <Button
+              variant="secondary"
+              size="md"
+              className="flex-1"
+              onClick={() => setClearDataModalOpen(false)}
+              disabled={actionLoading}
+            >
+              取消
+            </Button>
+            <Button
+              variant="danger"
+              size="md"
+              className="flex-1"
+              onClick={handleClearData}
+              loading={actionLoading}
+            >
+              确认清空
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* 注销账号确认弹窗 */}
+      <Modal
+        open={deleteAccountModalOpen}
+        onClose={() => !actionLoading && setDeleteAccountModalOpen(false)}
+        title="确认注销账号"
+        size="sm"
+      >
+        <div className="space-y-4">
+          <div className="p-4 bg-red-50 border border-red-200 rounded-xl">
+            <div className="flex items-start gap-3">
+              <AlertCircle className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
+              <div className="text-sm text-red-800">
+                <p className="font-medium">此操作将永久删除：</p>
+                <ul className="mt-2 space-y-1 text-xs text-red-700">
+                  <li>• 您的账号和所有个人信息</li>
+                  <li>• 所有分析任务和上传的文件</li>
+                  <li>• 所有生成的报告和分析数据</li>
+                  <li>• 所有对话记录</li>
+                </ul>
+                <p className="mt-2 font-medium">此操作不可恢复，请谨慎操作！</p>
+              </div>
+            </div>
+          </div>
+
+          {actionError && (
+            <div className="flex items-center gap-2 p-3 bg-red-50 border border-red-200 rounded-lg text-red-700 text-sm">
+              <AlertCircle className="w-4 h-4 flex-shrink-0" />
+              <span>{actionError}</span>
+            </div>
+          )}
+
+          <div className="space-y-2">
+            <label className="block text-sm font-medium text-slate-700">
+              请输入 <span className="text-red-500 font-semibold">确认注销</span> 以继续
+            </label>
+            <input
+              type="text"
+              value={confirmText}
+              onChange={(e) => setConfirmText(e.target.value)}
+              className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-500 transition-colors"
+              placeholder="请输入确认注销"
+              disabled={actionLoading}
+            />
+          </div>
+
+          <div className="flex gap-3 pt-2">
+            <Button
+              variant="secondary"
+              size="md"
+              className="flex-1"
+              onClick={() => setDeleteAccountModalOpen(false)}
+              disabled={actionLoading}
+            >
+              取消
+            </Button>
+            <Button
+              variant="danger"
+              size="md"
+              className="flex-1"
+              onClick={handleDeleteAccount}
+              loading={actionLoading}
+            >
+              确认注销
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

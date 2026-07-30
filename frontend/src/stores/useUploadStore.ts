@@ -378,6 +378,7 @@ export const useUploadStore = create<UploadState>((set, get) => ({
       error: null,
       diagnostic: null,
       diagnosticLoading: false,
+      initialized: false,
       eventSourceClose: null,
       estimatedTimeRemaining: null,
     });

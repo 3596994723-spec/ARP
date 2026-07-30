@@ -123,6 +123,7 @@ interface ChatState {
   retryLastMessage: () => Promise<void>;
   clearError: () => void;
   switchEngine: (engine: ChatEngine) => void;
+  reset: () => void;
 }
 
 let messageIdCounter = 100;
@@ -311,6 +312,28 @@ export const useChatStore = create<ChatState>((set, get) => ({
   switchEngine: (engine: ChatEngine) => {
     set({ currentEngine: engine });
     console.debug(`[ChatStore] Engine switched to: ${engine}`);
+  },
+
+  reset: () => {
+    isSendingMessage = false;
+    activeRequestId = null;
+    lastUserMessage = '';
+    set({
+      conversations: [],
+      activeConversationId: null,
+      messages: [],
+      isLoading: false,
+      error: null,
+      errorCode: null,
+      errorSuggestion: null,
+      errorRetryable: false,
+      initialized: false,
+      currentToolCalls: [],
+      currentThinking: '',
+      isThinking: false,
+      currentRagResults: [],
+      activeTaskId: null,
+    });
   },
 
   retryLastMessage: async () => {
