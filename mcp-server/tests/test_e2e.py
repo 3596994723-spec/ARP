@@ -9,8 +9,9 @@ import os
 import sys
 import traceback
 
-# 将 mcp-server 目录加入 path
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# 将 mcp-server 根目录加入 path
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
 
 # 先运行数据库迁移
 import migrate_add_content

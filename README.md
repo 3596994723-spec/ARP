@@ -160,14 +160,24 @@ AuditReportPass/
 │   ├── server.py              # MCP 工具定义（9个工具）
 │   ├── db.py                  # 数据库访问层
 │   ├── requirements.txt
-│   └── .env.example
+│   ├── .env.example
+│   ├── mcp-config-cmd.json    # MCP 配置模板
+│   ├── scripts/               # 辅助脚本
+│   │   ├── check-status.ps1   # 状态检查脚本
+│   │   └── migrate_add_content.py # 数据库迁移脚本
+│   └── tests/                 # 测试文件
+│       ├── test_e2e.py        # 端到端测试
+│       └── test_data/         # 测试数据
 │
 ├── docs/                       # 项目文档
 │   ├── 01-项目说明.md
 │   ├── 02-数据库字典.md
 │   ├── 03-API接口文档.md
 │   ├── 04-部署指南.md
-│   └── 05-规划功能清单.md
+│   ├── 05-规划功能清单.md
+│   ├── 06-MCP-Server配置说明.md
+│   ├── 07-工作流搭建速查手册.md
+│   └── 08-扣子MCP插件版本描述.md
 │
 ├── _archive_to_review/         # 待归档文件（不纳入版本控制）
 │

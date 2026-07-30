@@ -10,7 +10,9 @@ export default defineConfig({
     },
   },
   server: {
-    port: 5173,
+    port: 8080,
+    host: '0.0.0.0',
+    allowedHosts: true,
     open: true,
     proxy: {
       '/api': {

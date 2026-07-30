@@ -1,8 +1,9 @@
 # 审报通 MCP Server 状态检查脚本
-# 用法：在 PowerShell 中执行 .\check-status.ps1
+# 用法：在 PowerShell 中执行 .\scripts\check-status.ps1
 
 $ErrorActionPreference = "SilentlyContinue"
-$mcpServerDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$scriptsDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$mcpServerDir = Split-Path -Parent $scriptsDir
 $projectRoot = Split-Path -Parent $mcpServerDir
 
 Write-Host "========================================" -ForegroundColor Cyan
