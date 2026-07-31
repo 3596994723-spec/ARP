@@ -1,10 +1,11 @@
-import { useEffect } from 'react';
-import { Upload, BarChart3, FileText, AlertTriangle, MessageSquare, Sparkles, Zap, Shield, Clock, ArrowRight, CheckCircle2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Upload, BarChart3, FileText, AlertTriangle, MessageSquare, Sparkles, Zap, Shield, Clock, ArrowRight, CheckCircle2, TrendingDown } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import UploadPanel from '@/components/upload/UploadPanel';
 import AgentProgressPanel from '@/components/upload/AgentProgressPanel';
 import { useUploadStore } from '@/stores/useUploadStore';
 import { useReportStore } from '@/stores/useReportStore';
+import { useRiskReportStore } from '@/stores/useRiskReportStore';
 import { useAuthStore } from '@/stores/useAuthStore';
 import Card from '@/components/common/Card';
 import Button from '@/components/common/Button';
@@ -24,6 +25,12 @@ const features = [
     color: 'from-violet-500 to-purple-500',
   },
   {
+    icon: TrendingDown,
+    title: '风险自动分析',
+    desc: '智能识别财务风险点，自动生成风险分析报告，支持分级分类查看',
+    color: 'from-rose-500 to-pink-500',
+  },
+  {
     icon: AlertTriangle,
     title: '冲突检测溯源',
     desc: '自动检测报表数据冲突，精确定位差异来源，数据可信度一目了然',
@@ -34,6 +41,12 @@ const features = [
     title: '智能对话分析',
     desc: '自然语言问答，深入解读财务数据，支持数据溯源验证',
     color: 'from-emerald-500 to-teal-500',
+  },
+  {
+    icon: Shield,
+    title: '数据安全可靠',
+    desc: '本地处理数据，隐私安全有保障，支持多格式文件上传解析',
+    color: 'from-indigo-500 to-blue-500',
   },
 ];
 
@@ -48,17 +61,24 @@ function HomeView() {
   const navigate = useNavigate();
   const { showProgress, taskStatus, currentTaskId, currentReportId, initDemoTask } = useUploadStore();
   const { fetchReportList } = useReportStore();
+  const { riskReportList, fetchRiskReportList } = useRiskReportStore();
   const { isAuthenticated } = useAuthStore();
 
   useEffect(() => {
     if (isAuthenticated) {
       initDemoTask();
       fetchReportList();
+      fetchRiskReportList();
     }
-  }, [isAuthenticated, initDemoTask, fetchReportList]);
+  }, [isAuthenticated, initDemoTask, fetchReportList, fetchRiskReportList]);
+
+  // 查找当前任务对应的风险报告
+  const currentRiskReport = riskReportList.find(
+    (r) => currentTaskId && r.task_id === currentTaskId
+  );
 
   return (
-    <div className="min-h-full">
+    <div className="h-full flex flex-col">
       <Header
         title="审报通 · 财务分析报告智能生成系统"
         actions={
@@ -72,7 +92,8 @@ function HomeView() {
         }
       />
 
-      <div className="page-container space-y-6 md:space-y-8">
+      <div className="flex-1 overflow-y-auto overflow-x-hidden">
+        <div className="page-container space-y-6 md:space-y-8">
         {/* 进度面板（处理中或完成时显示） */}
         {showProgress && (
           <section>
@@ -89,7 +110,7 @@ function HomeView() {
                 <Sparkles className="w-4 h-4" />
                 {taskStatus === 'completed' ? '继续分析新报表' : 'AI 驱动的财务分析'}
               </div>
-              <h1 className="text-2xl sm:text-3xl md:text-4xl font-bold text-slate-900 leading-tight">
+              <h1 className="text-2xl sm:text-3xl md:text-4xl font-bold text-slate-900 leading-snug">
                 {taskStatus === 'completed' ? (
                   <>
                     分析已完成，
@@ -108,7 +129,7 @@ function HomeView() {
                   </>
                 )}
               </h1>
-              <p className="text-sm md:text-base text-slate-600 leading-relaxed">
+              <p className="text-sm md:text-base text-slate-600 leading-loose">
                 基于大模型的财务报表智能分析平台，支持 Excel(.xlsx/.xls)、CSV、PDF 等多格式上传，
                 自动解析数据、计算指标、检测冲突，生成专业级财务分析报告。
               </p>
@@ -151,16 +172,27 @@ function HomeView() {
                       }}
                       rightIcon={<ArrowRight className="w-4 h-4" />}
                     >
-                      查看本次分析结果
+                      查看财务分析报告
                     </Button>
+                    {currentRiskReport && (
+                      <Button
+                        variant="secondary"
+                        size="md"
+                        className="md:px-6 md:py-3 md:text-base border-rose-200 text-rose-600 hover:bg-rose-50"
+                        onClick={() => navigate(`/reports/${currentRiskReport.report_id}/risk`)}
+                        leftIcon={<TrendingDown className="w-4 h-4" />}
+                      >
+                        查看风险分析报告
+                      </Button>
+                    )}
                     <Button
-                      variant="secondary"
+                      variant="ghost"
                       size="md"
                       className="md:px-6 md:py-3 md:text-base"
                       onClick={() => navigate('/reports')}
                       leftIcon={<FileText className="w-4 h-4" />}
                     >
-                      报告列表
+                      全部报告
                     </Button>
                   </>
                 ) : (
@@ -209,7 +241,7 @@ function HomeView() {
             <h2 className="text-xl md:text-2xl font-bold text-slate-900 mb-2">核心功能</h2>
             <p className="text-sm md:text-base text-slate-500">全方位的财务分析能力，让报告生成更高效、更准确</p>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {features.map((feature, index) => (
               <Card key={index} hover className="p-4 md:p-5">
                 <div
@@ -241,6 +273,7 @@ function HomeView() {
             ))}
           </div>
         </section>
+        </div>
       </div>
     </div>
   );

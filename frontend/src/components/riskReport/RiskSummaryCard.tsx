@@ -70,7 +70,7 @@ function RiskSummaryCard({ items, totalRiskCount, overallLevel, onClick }: RiskS
 
       {/* 汇总数据行 */}
       <div className="px-5 md:px-6 py-4 md:py-5 border-b border-slate-100 bg-slate-50/50">
-        <div className="grid grid-cols-4 gap-4 text-center">
+        <div className="grid grid-cols-5 gap-4 text-center">
           <div>
             <div className="text-2xl font-bold text-slate-800">{totalRiskCount}</div>
             <div className="text-xs text-slate-500 mt-1">检测项总数</div>
@@ -92,6 +92,12 @@ function RiskSummaryCard({ items, totalRiskCount, overallLevel, onClick }: RiskS
               {items.reduce((sum, i) => sum + i.warning_count, 0)}
             </div>
             <div className="text-xs text-slate-500 mt-1">需关注</div>
+          </div>
+          <div>
+            <div className="text-2xl font-bold text-emerald-600">
+              {items.reduce((sum, i) => sum + i.normal_count, 0)}
+            </div>
+            <div className="text-xs text-slate-500 mt-1">正常</div>
           </div>
         </div>
       </div>

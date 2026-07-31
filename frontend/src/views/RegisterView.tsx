@@ -1,6 +1,7 @@
 import { useState, useRef } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { Eye, EyeOff, Mail, Lock, Sparkles, Building2, User, CheckCircle2, Shield } from 'lucide-react';
+import clsx from 'clsx';
 import { useAuthStore } from '@/stores/useAuthStore';
 import Button from '@/components/common/Button';
 import CaptchaField, { type CaptchaFieldRef } from '@/components/auth/CaptchaField';
@@ -57,7 +58,7 @@ function RegisterView() {
         }
         break;
       case 'email':
-        if (value && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
+        if (value && !/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(value)) {
           fieldError = '请输入有效的邮箱地址';
         }
         break;
@@ -155,7 +156,14 @@ function RegisterView() {
         captcha_code: captchaCode,
       });
       if (result.success) {
-        navigate(from, { replace: true });
+        navigate('/login', { 
+          replace: true, 
+          state: { 
+            registered: true,
+            username: formData.username,
+            email: formData.email
+          } 
+        });
       } else {
         // 显示后端返回的具体错误信息
         setError(result.error || '注册失败，请稍后重试');
@@ -329,7 +337,7 @@ function RegisterView() {
                 </div>
                 {fieldErrors.email ? (
                   <p className="text-xs text-red-500 mt-1">{fieldErrors.email}</p>
-                ) : formData.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email) ? (
+                ) : formData.email && /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(formData.email) ? (
                   <p className="text-xs text-emerald-500 mt-1">✓ 邮箱格式正确</p>
                 ) : null}
               </div>
@@ -357,6 +365,39 @@ function RegisterView() {
                   </button>
                 </div>
                 <p className="text-xs text-slate-400">至少8位，必须包含字母、数字和特殊字符</p>
+                {/* 密码要求检查 */}
+                {formData.password && (
+                  <div className="grid grid-cols-2 gap-1.5 mt-2">
+                    <div className={clsx(
+                      'flex items-center gap-1.5 text-xs',
+                      formData.password.length >= 8 ? 'text-emerald-500' : 'text-slate-400'
+                    )}>
+                      <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" />
+                      <span>至少8位字符</span>
+                    </div>
+                    <div className={clsx(
+                      'flex items-center gap-1.5 text-xs',
+                      /[A-Za-z]/.test(formData.password) ? 'text-emerald-500' : 'text-slate-400'
+                    )}>
+                      <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" />
+                      <span>包含字母</span>
+                    </div>
+                    <div className={clsx(
+                      'flex items-center gap-1.5 text-xs',
+                      /[0-9]/.test(formData.password) ? 'text-emerald-500' : 'text-slate-400'
+                    )}>
+                      <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" />
+                      <span>包含数字</span>
+                    </div>
+                    <div className={clsx(
+                      'flex items-center gap-1.5 text-xs',
+                      /[^A-Za-z0-9]/.test(formData.password) ? 'text-emerald-500' : 'text-slate-400'
+                    )}>
+                      <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" />
+                      <span>包含特殊字符</span>
+                    </div>
+                  </div>
+                )}
                 {/* 密码强度 */}
                 {formData.password && (
                   <div className="flex items-center gap-2">

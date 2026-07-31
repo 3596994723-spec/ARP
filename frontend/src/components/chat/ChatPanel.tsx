@@ -14,22 +14,12 @@ import ConversationSearch from './ConversationSearch';
 import CitationDrawer from '@/components/report/CitationDrawer';
 import type { SuggestedAction } from '@/types/chat';
 
-// 快捷问题列表
-const quickQuestions = [
-  { id: 'q1', text: '支持哪些格式的报表？' },
-  { id: 'q2', text: '怎么使用审报通？' },
-  { id: 'q3', text: '什么是勾稽校验？' },
-  { id: 'q4', text: '可以分析哪些财务指标？' },
-  { id: 'q5', text: '如何查看数据来源？' },
-  { id: 'q6', text: '报告可以导出吗？' },
-];
-
 interface ChatPanelProps {
   onOpenMobileSidebar?: () => void;
 }
 
 function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
-  const { messages, isLoading, sendMessage, activeConversationId, conversations, selectConversation, currentThinking, isThinking, currentRagResults, retryLastMessage } = useChatStore();
+  const { messages, isLoading, sendMessage, activeConversationId, conversations, selectConversation, currentThinking, isThinking, currentRagResults, retryLastMessage, quickQuestions, quickQuestionsLoading, fetchQuickQuestions, activeTaskId } = useChatStore();
   const { chatSidebarCollapsed, toggleChatSidebar } = useUIStore();
   const { openCitationDetail } = useReportStore();
   const { files, clearFiles } = useUploadStore();
@@ -49,6 +39,10 @@ function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
   useEffect(() => {
     scrollToBottom();
   }, [messages, isLoading]);
+
+  useEffect(() => {
+    fetchQuickQuestions(activeTaskId ?? undefined);
+  }, [fetchQuickQuestions, activeTaskId]);
 
   const handleSubmit = (taskId?: number) => {
     if (!inputValue.trim() || isLoading) return;
@@ -114,7 +108,11 @@ function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
       <div className="flex-1 overflow-y-auto">
         <div className="max-w-3xl mx-auto py-4 md:py-8 px-4 md:px-6 space-y-5">
           {messages.length === 0 ? (
-            <WelcomeScreen onQuestionClick={handleQuestionClick} />
+            <WelcomeScreen 
+              onQuestionClick={handleQuestionClick}
+              quickQuestions={quickQuestions}
+              isLoading={quickQuestionsLoading}
+            />
           ) : (
             <>
               {messages.map((message, index) => {

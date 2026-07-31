@@ -27,13 +27,17 @@ class SendMessageRequest(BaseModel):
     content: str = Field(..., description="消息内容", min_length=1)
     task_id: int | None = Field(None, description="关联的任务ID")
     engine: str = Field("coze", description="引擎类型: local（本地Agent引擎）或 coze（扣子智能体）")
+    stream_mode: str = Field("standard", description="流式输出模式: standard（标准增量）或 delta（精细逐字）")
 
 @router.get("/conversations")
 async def list_conversations(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     convs = db.query(Conversation).filter(
         Conversation.user_id == current_user.id,
         Conversation.is_deleted == False
-    ).order_by(Conversation.updated_at.desc()).all()
+    ).order_by(
+        Conversation.is_pinned.desc(),
+        Conversation.updated_at.desc()
+    ).all()
     
     items = []
     for c in convs:
@@ -50,7 +54,8 @@ async def list_conversations(current_user: User = Depends(get_current_user), db:
             "last_message_time": c.last_message_at.isoformat() if c.last_message_at else "",
             "message_count": msg_count,
             "task_id": c.task_id,
-            "created_at": c.created_at.isoformat() if c.created_at else ""
+            "created_at": c.created_at.isoformat() if c.created_at else "",
+            "is_pinned": c.is_pinned
         })
     
     return success_response(items)
@@ -78,10 +83,11 @@ async def search_conversations(
     conv_ids = [c.id for c in convs]
     
     # 搜索消息内容
+    search_pattern = f"%{keyword}%"
     matched_messages = db.query(ChatMessage).filter(
         ChatMessage.conversation_id.in_(conv_ids),
         ChatMessage.is_deleted == False,
-        ChatMessage.content.like(f"%{keyword}%")
+        ChatMessage.content.ilike(search_pattern)
     ).all()
     
     # 按对话分组匹配的消息
@@ -194,8 +200,66 @@ async def update_conversation(
     return success_response({
         "id": conv.id,
         "title": conv.title,
+        "is_pinned": conv.is_pinned,
         "updated_at": conv.updated_at.isoformat() if conv.updated_at else ""
     })
+
+
+@router.put("/conversations/{conversation_id}/pin")
+async def pin_conversation(
+    conversation_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """置顶对话"""
+    conv = db.query(Conversation).filter(
+        Conversation.id == conversation_id,
+        Conversation.user_id == current_user.id,
+        Conversation.is_deleted == False
+    ).first()
+    
+    if not conv:
+        raise HTTPException(status_code=404, detail="对话不存在")
+    
+    conv.is_pinned = True
+    conv.updated_at = datetime.now()
+    db.commit()
+    db.refresh(conv)
+    
+    return success_response({
+        "id": conv.id,
+        "is_pinned": True,
+        "updated_at": conv.updated_at.isoformat() if conv.updated_at else ""
+    })
+
+
+@router.put("/conversations/{conversation_id}/unpin")
+async def unpin_conversation(
+    conversation_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """取消置顶对话"""
+    conv = db.query(Conversation).filter(
+        Conversation.id == conversation_id,
+        Conversation.user_id == current_user.id,
+        Conversation.is_deleted == False
+    ).first()
+    
+    if not conv:
+        raise HTTPException(status_code=404, detail="对话不存在")
+    
+    conv.is_pinned = False
+    conv.updated_at = datetime.now()
+    db.commit()
+    db.refresh(conv)
+    
+    return success_response({
+        "id": conv.id,
+        "is_pinned": False,
+        "updated_at": conv.updated_at.isoformat() if conv.updated_at else ""
+    })
+
 
 @router.get("/conversations/{conversation_id}/messages")
 async def get_messages(conversation_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
@@ -343,6 +407,26 @@ async def send_message(
         logger.info(f"[Chat] 会话 {conversation_id} 更新关联任务ID: {task_id}")
     elif task_id:
         logger.info(f"[Chat] 会话 {conversation_id} 关联任务ID: {task_id}")
+    
+    # 流式输出模式
+    use_delta_mode = request.stream_mode == "delta"
+    
+    async def _yield_delta_content(content: str, delay: float = 0.01):
+        """精细Delta模式：逐字输出内容，模拟打字机效果"""
+        for i, char in enumerate(content):
+            yield {
+                "event": "message",
+                "data": json.dumps({
+                    "role": "assistant",
+                    "delta": char,
+                    "content": "",  # delta模式下delta字段存储增量
+                    "done": False,
+                    "mode": "delta"
+                }, ensure_ascii=False)
+            }
+            # 短暂延迟模拟打字效果（仅在内容较长时添加延迟避免太慢）
+            if i % 3 == 0:
+                await asyncio.sleep(delay)
 
     async def event_generator():
         """SSE 事件生成器"""
@@ -371,14 +455,21 @@ async def send_message(
                 if event_type == "message":
                     content = data.get("content", "")
                     full_response += content
-                    yield {
-                        "event": "message",
-                        "data": json.dumps({
-                            "role": "assistant",
-                            "content": content,
-                            "done": False
-                        }, ensure_ascii=False)
-                    }
+                    if use_delta_mode and content:
+                        # Delta模式：逐字输出
+                        async for delta_event in _yield_delta_content(content):
+                            yield delta_event
+                    else:
+                        # 标准模式：增量输出
+                        yield {
+                            "event": "message",
+                            "data": json.dumps({
+                                "role": "assistant",
+                                "content": content,
+                                "done": False,
+                                "mode": "standard"
+                            }, ensure_ascii=False)
+                        }
 
                 elif event_type == "thinking":
                     content = data.get("content", "")
@@ -465,6 +556,8 @@ async def send_message(
                         "event": "done",
                         "data": json.dumps({
                             "done": True,
+                            "mode": "delta" if use_delta_mode else "standard",
+                            "content": full_response,
                             "tool_calls": tool_calls_info,
                             "citations": citations,
                             "confidence": confidence
@@ -715,14 +808,21 @@ async def send_message(
                             # 文本内容
                             content = data.get("content", "")
                             full_response += content
-                            yield {
-                                "event": "message",
-                                "data": json.dumps({
-                                    "role": "assistant",
-                                    "content": content,
-                                    "done": False
-                                }, ensure_ascii=False)
-                            }
+                            if use_delta_mode and content:
+                                # Delta模式：逐字输出
+                                async for delta_event in _yield_delta_content(content):
+                                    yield delta_event
+                            else:
+                                # 标准模式：增量输出
+                                yield {
+                                    "event": "message",
+                                    "data": json.dumps({
+                                        "role": "assistant",
+                                        "content": content,
+                                        "done": False,
+                                        "mode": "standard"
+                                    }, ensure_ascii=False)
+                                }
 
                         elif event_type == "thinking":
                             # 思考内容
@@ -827,6 +927,8 @@ async def send_message(
                                 "event": "done",
                                 "data": json.dumps({
                                     "done": True,
+                                    "mode": "delta" if use_delta_mode else "standard",
+                                    "content": full_response,
                                     "tool_calls": tool_calls_info,
                                     "citations": citations,
                                     "confidence": confidence
@@ -896,14 +998,20 @@ async def send_message(
                 # ========== 本地 Agent 引擎模式 ==========
                 # 如果用户选择了扣子但配置未启用，发送降级提示
                 if request.engine == "coze":
-                    yield {
-                        "event": "message",
-                        "data": json.dumps({
-                            "role": "assistant",
-                            "content": "> ⚙️ 扣子智能体暂未配置，已自动切换到本地 TRAE 智能体为您服务。\n\n",
-                            "done": False
-                        }, ensure_ascii=False)
-                    }
+                    fallback_notice = "> ⚙️ 扣子智能体暂未配置，已自动切换到本地 TRAE 智能体为您服务。\n\n"
+                    if use_delta_mode:
+                        async for delta_event in _yield_delta_content(fallback_notice):
+                            yield delta_event
+                    else:
+                        yield {
+                            "event": "message",
+                            "data": json.dumps({
+                                "role": "assistant",
+                                "content": fallback_notice,
+                                "done": False,
+                                "mode": "standard"
+                            }, ensure_ascii=False)
+                        }
 
                 async for evt in _stream_local_engine():
                     yield evt
@@ -948,3 +1056,95 @@ async def send_message(
                     logger.error(f"保存助手消息失败: {save_err}")
 
     return EventSourceResponse(event_generator())
+
+
+@router.get("/quick-questions")
+async def get_quick_questions(
+    task_id: int | None = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """获取智能推荐的快捷问题"""
+    
+    # 默认通用问题
+    default_questions = [
+        {"id": "q1", "text": "支持哪些格式的报表？", "category": "使用指南"},
+        {"id": "q2", "text": "怎么使用审报通？", "category": "使用指南"},
+        {"id": "q3", "text": "什么是勾稽校验？", "category": "功能说明"},
+        {"id": "q4", "text": "可以分析哪些财务指标？", "category": "功能说明"},
+        {"id": "q5", "text": "如何查看数据来源？", "category": "使用指南"},
+        {"id": "q6", "text": "报告可以导出吗？", "category": "功能说明"},
+    ]
+    
+    # 如果有关联任务，生成任务相关的推荐问题
+    if task_id:
+        from app.models import Statement, MetricsResult, ConflictItem
+        
+        statements = db.query(Statement).filter(
+            Statement.task_id == task_id,
+            Statement.is_deleted == False
+        ).all()
+        
+        metrics = db.query(MetricsResult).filter(
+            MetricsResult.task_id == task_id,
+            MetricsResult.is_deleted == False,
+            MetricsResult.is_key_metric == True
+        ).limit(5).all()
+        
+        conflicts = db.query(ConflictItem).filter(
+            ConflictItem.task_id == task_id,
+            ConflictItem.is_deleted == False,
+            ConflictItem.is_resolved == False
+        ).all()
+        
+        task_questions = []
+        
+        if statements:
+            task_questions.append({
+                "id": f"tq1",
+                "text": "分析一下这份报表的财务状况",
+                "category": "报表分析"
+            })
+            task_questions.append({
+                "id": "tq2",
+                "text": "这份报表有什么风险点？",
+                "category": "风险分析"
+            })
+        
+        if metrics:
+            metric_names = [m.metric_name for m in metrics[:3]]
+            task_questions.append({
+                "id": "tq3",
+                "text": f"解释一下{'、'.join(metric_names)}这些指标的含义",
+                "category": "指标解释"
+            })
+        
+        if conflicts:
+            high_risk_count = sum(1 for c in conflicts if c.severity_level == "high")
+            if high_risk_count > 0:
+                task_questions.append({
+                    "id": "tq4",
+                    "text": f"发现了{high_risk_count}个高风险冲突，详细说明一下",
+                    "category": "冲突检测"
+                })
+            task_questions.append({
+                "id": "tq5",
+                "text": "帮我生成一份完整的审计报告",
+                "category": "报告生成"
+            })
+        
+        # 合并任务相关问题 + 默认问题，最多返回8个
+        all_questions = task_questions + default_questions
+        questions = all_questions[:8]
+        
+        return success_response({
+            "questions": questions,
+            "has_task_context": True,
+            "task_id": task_id
+        })
+    
+    return success_response({
+        "questions": default_questions,
+        "has_task_context": False,
+        "task_id": None
+    })

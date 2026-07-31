@@ -180,10 +180,11 @@ function ProfileView() {
   ] : [];
 
   return (
-    <div className="min-h-full">
+    <div className="h-full flex flex-col">
       <Header title="个人中心" />
 
-      <div className="p-4 md:p-6 max-w-3xl mx-auto space-y-6">
+      <div className="flex-1 overflow-y-auto overflow-x-hidden">
+        <div className="p-4 md:p-6 max-w-3xl mx-auto space-y-6">
         {/* 用户信息概览卡片 */}
         <Card>
           <Card.Body>
@@ -458,6 +459,7 @@ function ProfileView() {
             )}
           </Card.Body>
         </Card>
+        </div>
       </div>
 
       {/* 清空数据确认弹窗 */}

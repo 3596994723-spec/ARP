@@ -124,7 +124,7 @@ function ReportListView() {
     }
   }, [isRisk, riskKeyword, riskStatus, financialKeyword, financialStatus, fetchRiskReportList, fetchReportList]);
 
-  // 监听分析完成事件，自动刷新报告列表
+  // 监听分析开始和完成事件，自动刷新报告列表
   useEffect(() => {
     const handler = () => {
       if (isRisk) {
@@ -134,7 +134,11 @@ function ReportListView() {
       }
     };
     window.addEventListener('analysis-complete', handler);
-    return () => window.removeEventListener('analysis-complete', handler);
+    window.addEventListener('analysis-started', handler);
+    return () => {
+      window.removeEventListener('analysis-complete', handler);
+      window.removeEventListener('analysis-started', handler);
+    };
   }, [isRisk, riskKeyword, riskStatus, financialKeyword, financialStatus, fetchRiskReportList, fetchReportList]);
 
   // 轮询：当存在"生成中"的报告时，每5秒刷新一次列表
@@ -142,7 +146,9 @@ function ReportListView() {
     const hasGenerating = reportList.some(
       (r: any) => r.report_status === 'generating' || r.generation_status === 'generating'
     );
-    if (!hasGenerating) return;
+    // 如果当前筛选的是"生成中"或"全部"，且列表为空，也启动轮询（可能是刚上传还没显示出来）
+    const shouldPoll = hasGenerating || (statusFilter === 'generating' && listLoading === false && reportList.length === 0);
+    if (!shouldPoll) return;
 
     const interval = setInterval(() => {
       if (isRisk) {
@@ -153,7 +159,7 @@ function ReportListView() {
     }, 5000);
 
     return () => clearInterval(interval);
-  }, [reportList, isRisk, riskKeyword, riskStatus, financialKeyword, financialStatus, fetchRiskReportList, fetchReportList]);
+  }, [reportList, isRisk, riskKeyword, riskStatus, financialKeyword, financialStatus, statusFilter, listLoading, fetchRiskReportList, fetchReportList]);
 
   // 点击卡片跳转
   const handleCardClick = (reportId: number) => {
@@ -296,7 +302,7 @@ function ReportListView() {
   );
 
   return (
-    <div className="min-h-full">
+    <div className="h-full flex flex-col">
       <Header
         title="报告列表"
         actions={
@@ -311,7 +317,8 @@ function ReportListView() {
         }
       />
 
-      <div className="page-container space-y-4 md:space-y-6">
+      <div className="flex-1 overflow-y-auto overflow-x-hidden">
+        <div className="page-container space-y-4 md:space-y-6">
         {/* 类型切换 Tab */}
         <div className="flex overflow-x-auto -mx-1 px-1">
           <Tabs
@@ -529,6 +536,7 @@ function ReportListView() {
             </div>
           )
         )}
+        </div>
       </div>
 
       {/* 删除确认弹窗 */}

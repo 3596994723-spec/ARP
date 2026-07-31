@@ -34,7 +34,8 @@ class CalculatedMetric:
     Attributes:
         metric_code: 指标编码
         metric_name: 指标名称
-        metric_category: 指标分类
+        metric_category: 指标分类（中文名）
+        category_key: 指标分类键（英文名）
         metric_value: 指标值
         metric_unit: 单位
         health_score: 健康度评分 0-100
@@ -51,6 +52,7 @@ class CalculatedMetric:
     metric_category: str
     metric_value: Optional[float]
     metric_unit: str
+    category_key: str = ""
     health_score: float = 0.0
     health_status: str = "unknown"
     calculation_formula: str = ""
@@ -1234,6 +1236,7 @@ class FinanceCalculator:
                         metric_code=metric_def.code,
                         metric_name=metric_def.name,
                         metric_category=metric_def.category,
+                        category_key=metric_def.category_key,
                         metric_value=value,
                         metric_unit=metric_def.unit,
                         calculation_formula=formula,
@@ -1269,6 +1272,7 @@ class FinanceCalculator:
                         metric_code=metric_def.code,
                         metric_name=metric_def.name,
                         metric_category=metric_def.category,
+                        category_key=metric_def.category_key,
                         metric_value=None,
                         metric_unit=metric_def.unit,
                         calculation_formula=metric_def.calc_fn.__doc__ or "",

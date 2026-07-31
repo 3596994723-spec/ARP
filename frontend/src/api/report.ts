@@ -70,3 +70,83 @@ export const getCitationList = (params?: CitationListParams) => {
 export const deleteReport = (reportId: number) => {
   return del<{ report_id: number; deleted: boolean; message: string }>(`/report/${reportId}`);
 };
+
+// 报告导出
+export interface ExportReportRequest {
+  format: 'docx' | 'pdf';
+  include_citations?: boolean;
+  include_conflicts?: boolean;
+}
+
+const getAuthToken = (): string | null => {
+  try {
+    const authStorage = localStorage.getItem('sbt-auth-storage');
+    if (authStorage) {
+      const parsed = JSON.parse(authStorage);
+      return parsed.state?.token || null;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+};
+
+export const exportReport = async (reportId: number, params: ExportReportRequest): Promise<void> => {
+  const token = getAuthToken();
+  const response = await fetch(`/api/v1/report/${reportId}/export`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(params),
+  });
+  
+  if (!response.ok) {
+    throw new Error('导出失败');
+  }
+  
+  const blob = await response.blob();
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  
+  const contentDisposition = response.headers.get('content-disposition');
+  let filename = `report.${params.format}`;
+  if (contentDisposition) {
+    // 优先匹配 RFC 5987 格式的 filename*=UTF-8''...
+    const starMatches = contentDisposition.match(/filename\*=UTF-8''([^;]+)/i);
+    if (starMatches && starMatches[1]) {
+      try {
+        filename = decodeURIComponent(starMatches[1].trim());
+      } catch {
+        filename = starMatches[1].trim();
+      }
+    } else {
+      // 回退到普通 filename=... 格式
+      const matches = contentDisposition.match(/filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/);
+      if (matches != null && matches[1]) {
+        filename = matches[1].replace(/['"]/g, '');
+        // 尝试解码 URL 编码的文件名
+        if (/%[0-9A-Fa-f]{2}/.test(filename)) {
+          try {
+            filename = decodeURIComponent(filename);
+          } catch {
+            // 解码失败则保持原样
+          }
+        }
+      }
+    }
+  }
+  
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.URL.revokeObjectURL(url);
+};
+
+// 下载报告文件
+export const downloadReportFile = (reportId: number, format: 'docx' | 'pdf') => {
+  return `/api/v1/report/${reportId}/download?format=${format}`;
+};

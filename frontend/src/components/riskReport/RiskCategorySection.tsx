@@ -72,17 +72,15 @@ function RiskCategorySection({ category }: RiskCategorySectionProps) {
             )}>
               <Icon className={clsx('w-5 h-5', config.iconColor)} />
             </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <h2 className="text-base md:text-lg font-bold text-slate-800 truncate flex items-center gap-2">
                 <span className={clsx(
-                  'text-xs md:text-sm font-bold',
+                  'text-sm md:text-base font-bold flex-shrink-0',
                   config.iconColor
                 )}>
                   {category.category_no}
                 </span>
-              </div>
-              <h2 className="text-base md:text-lg font-bold text-slate-800 truncate">
-                {category.category_name}
+                <span className="truncate">{category.category_name}</span>
               </h2>
             </div>
           </div>

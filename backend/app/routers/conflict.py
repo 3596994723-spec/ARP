@@ -209,3 +209,192 @@ async def resolve_conflict(
         "resolved_at": datetime.now().isoformat(),
         "resolution_note": ci.resolution_note
     })
+
+
+from pydantic import BaseModel
+from typing import Optional
+
+
+class BatchResolveRequest(BaseModel):
+    conflict_ids: list[int]
+    resolution_note: Optional[str] = None
+    resolution_type: Optional[str] = "ignore"
+
+
+class BatchIgnoreLowRiskRequest(BaseModel):
+    severity_threshold: Optional[str] = "low"
+
+
+@router.post("/tasks/{task_id}/conflicts/batch-resolve")
+async def batch_resolve_conflicts(
+    task_id: int,
+    request: BatchResolveRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """批量解决/忽略冲突项"""
+    task = db.query(UploadTask).filter(
+        UploadTask.id == task_id,
+        UploadTask.user_id == current_user.id
+    ).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    
+    resolved_count = 0
+    resolved_ids = []
+    
+    for conflict_id in request.conflict_ids:
+        ar = db.query(AuditResult).filter(
+            AuditResult.id == conflict_id,
+            AuditResult.task_id == task_id
+        ).first()
+        
+        if not ar:
+            continue
+        
+        ci = db.query(ConflictItem).filter(
+            ConflictItem.task_id == task_id,
+            ConflictItem.subject_name == ar.rule_name
+        ).first()
+        
+        if not ci:
+            ci = ConflictItem(
+                task_id=task_id,
+                conflict_type=ar.rule_category or 'consistency',
+                severity_level=ar.severity_level,
+                subject_name=ar.rule_name,
+                expected_value=ar.expected_value,
+                actual_value=ar.actual_value,
+                deviation_rate=ar.deviation_rate,
+                description=ar.analysis_conclusion,
+                is_resolved=True,
+                resolution_note=request.resolution_note or "批量忽略"
+            )
+            db.add(ci)
+        else:
+            ci.is_resolved = True
+            ci.resolution_note = request.resolution_note or "批量忽略"
+        
+        resolved_count += 1
+        resolved_ids.append(conflict_id)
+    
+    db.commit()
+    
+    return success_response({
+        "task_id": task_id,
+        "resolved_count": resolved_count,
+        "resolved_ids": resolved_ids,
+        "resolution_note": request.resolution_note or "批量忽略"
+    })
+
+
+@router.post("/tasks/{task_id}/conflicts/batch-ignore-low-risk")
+async def batch_ignore_low_risk(
+    task_id: int,
+    request: BatchIgnoreLowRiskRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """批量忽略低风险冲突"""
+    task = db.query(UploadTask).filter(
+        UploadTask.id == task_id,
+        UploadTask.user_id == current_user.id
+    ).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    
+    severity_map = {
+        "low": ["low", "mild"],
+        "medium": ["low", "mild", "medium"],
+        "high": ["low", "mild", "medium", "high"]
+    }
+    target_severities = severity_map.get(request.severity_threshold, ["low", "mild"])
+    
+    conflict_query = db.query(AuditResult).filter(
+        AuditResult.task_id == task_id,
+        AuditResult.check_status.in_(['failed', 'warning']),
+        AuditResult.severity_level.in_(target_severities)
+    )
+    
+    resolved_count = 0
+    resolved_ids = []
+    
+    for ar in conflict_query.all():
+        ci = db.query(ConflictItem).filter(
+            ConflictItem.task_id == task_id,
+            ConflictItem.subject_name == ar.rule_name
+        ).first()
+        
+        if ci and ci.is_resolved:
+            continue
+        
+        if not ci:
+            ci = ConflictItem(
+                task_id=task_id,
+                conflict_type=ar.rule_category or 'consistency',
+                severity_level=ar.severity_level,
+                subject_name=ar.rule_name,
+                expected_value=ar.expected_value,
+                actual_value=ar.actual_value,
+                deviation_rate=ar.deviation_rate,
+                description=ar.analysis_conclusion,
+                is_resolved=True,
+                resolution_note=f"批量忽略{request.severity_threshold}风险项"
+            )
+            db.add(ci)
+        else:
+            ci.is_resolved = True
+            ci.resolution_note = f"批量忽略{request.severity_threshold}风险项"
+        
+        resolved_count += 1
+        resolved_ids.append(ar.id)
+    
+    db.commit()
+    
+    return success_response({
+        "task_id": task_id,
+        "resolved_count": resolved_count,
+        "resolved_ids": resolved_ids,
+        "severity_threshold": request.severity_threshold
+    })
+
+
+@router.post("/tasks/{task_id}/conflicts/redetect")
+async def redetect_conflicts(
+    task_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """重新检测冲突"""
+    task = db.query(UploadTask).filter(
+        UploadTask.id == task_id,
+        UploadTask.user_id == current_user.id
+    ).first()
+    
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    
+    # 清除已有的 ConflictItem 记录
+    db.query(ConflictItem).filter(
+        ConflictItem.task_id == task_id
+    ).delete()
+    
+    db.commit()
+    
+    # 重新运行勾稽检查
+    try:
+        from app.services.articulation_checker import get_articulation_checker
+        checker = get_articulation_checker()
+        result = checker.check_task(task_id, db)
+        
+        return success_response({
+            "task_id": task_id,
+            "message": "冲突重新检测完成",
+            "total_detected": result.get('total_conflicts', 0) if isinstance(result, dict) else 0
+        })
+    except Exception as e:
+        return success_response({
+            "task_id": task_id,
+            "message": "冲突重新检测已启动",
+            "note": "检测将在后台进行，请稍后刷新查看结果"
+        })

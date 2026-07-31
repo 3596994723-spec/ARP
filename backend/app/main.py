@@ -14,7 +14,7 @@ from app.routers import (
     system_router, upload_router, source_router, parse_router,
     analyze_router, conflict_router, report_router, risk_router,
     chat_router, auth_router, agent_router, citation_router,
-    statement_router, search_router
+    statement_router, search_router, dashboard_router
 )
 from app.utils.response import error_response
 from app.exceptions import AppError, get_http_status, ERROR_CODES
@@ -86,6 +86,7 @@ app.include_router(agent_router, prefix=settings.API_PREFIX)
 app.include_router(citation_router, prefix=settings.API_PREFIX)
 app.include_router(statement_router, prefix=settings.API_PREFIX)
 app.include_router(search_router, prefix=settings.API_PREFIX)
+app.include_router(dashboard_router, prefix=settings.API_PREFIX)
 
 @app.on_event("startup")
 async def startup_event():

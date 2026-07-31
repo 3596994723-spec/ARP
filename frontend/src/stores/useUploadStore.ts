@@ -173,6 +173,11 @@ export const useUploadStore = create<UploadState>((set, get) => ({
     // 记录初始日志
     get().addProgressLog('正在启动分析引擎...');
 
+    // 通知其他视图：分析已开始，请刷新列表以显示"生成中"状态
+    window.dispatchEvent(new CustomEvent('analysis-started', {
+      detail: { taskId }
+    }));
+
     try {
       await uploadApi.startProcess(taskId);
 

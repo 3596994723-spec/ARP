@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import type { Conversation, ChatMessage, SuggestedAction, ChatEngine } from '@/types';
 import * as chatApi from '@/api/chat';
-import type { ToolCallInfo, RagResultItem } from '@/api/chat';
+import type { ToolCallInfo, RagResultItem, QuickQuestion } from '@/api/chat';
 import { parseError, isRetryable } from '@/utils/errors';
 import { useUploadStore } from '@/stores/useUploadStore';
 
@@ -113,16 +113,21 @@ interface ChatState {
   currentRagResults: RagResultItem[];
   currentEngine: ChatEngine;
   activeTaskId: number | null;
+  quickQuestions: QuickQuestion[];
+  quickQuestionsLoading: boolean;
 
   initConversations: () => Promise<void>;
   createConversation: (taskId?: number) => Promise<number>;
   selectConversation: (id: number) => Promise<void>;
   deleteConversation: (id: number) => void;
   renameConversation: (id: number, title: string) => Promise<boolean>;
+  pinConversation: (id: number) => Promise<void>;
+  unpinConversation: (id: number) => Promise<void>;
   sendMessage: (content: string, taskId?: number, attachedFiles?: ChatMessage['attachedFiles']) => Promise<void>;
   retryLastMessage: () => Promise<void>;
   clearError: () => void;
   switchEngine: (engine: ChatEngine) => void;
+  fetchQuickQuestions: (taskId?: number) => Promise<void>;
   reset: () => void;
 }
 
@@ -147,6 +152,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
   currentRagResults: [],
   currentEngine: 'coze' as ChatEngine,
   activeTaskId: null,
+  quickQuestions: [],
+  quickQuestionsLoading: false,
 
   initConversations: async () => {
     if (get().initialized) return;
@@ -305,6 +312,44 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
   },
 
+  pinConversation: async (id: number) => {
+    try {
+      await chatApi.pinConversation(id);
+      set((state) => {
+        const updatedConversations = state.conversations.map((c) =>
+          c.id === id ? { ...c, is_pinned: true } : c
+        );
+        updatedConversations.sort((a, b) => {
+          if (a.is_pinned && !b.is_pinned) return -1;
+          if (!a.is_pinned && b.is_pinned) return 1;
+          return 0;
+        });
+        return { conversations: updatedConversations };
+      });
+    } catch (error: any) {
+      console.error('置顶对话失败:', error);
+    }
+  },
+
+  unpinConversation: async (id: number) => {
+    try {
+      await chatApi.unpinConversation(id);
+      set((state) => {
+        const updatedConversations = state.conversations.map((c) =>
+          c.id === id ? { ...c, is_pinned: false } : c
+        );
+        updatedConversations.sort((a, b) => {
+          if (a.is_pinned && !b.is_pinned) return -1;
+          if (!a.is_pinned && b.is_pinned) return 1;
+          return 0;
+        });
+        return { conversations: updatedConversations };
+      });
+    } catch (error: any) {
+      console.error('取消置顶对话失败:', error);
+    }
+  },
+
   clearError: () => {
     set({ error: null, errorCode: null, errorSuggestion: null, errorRetryable: false });
   },
@@ -312,6 +357,23 @@ export const useChatStore = create<ChatState>((set, get) => ({
   switchEngine: (engine: ChatEngine) => {
     set({ currentEngine: engine });
     console.debug(`[ChatStore] Engine switched to: ${engine}`);
+  },
+
+  fetchQuickQuestions: async (taskId?: number) => {
+    set({ quickQuestionsLoading: true });
+    try {
+      const response = await chatApi.getQuickQuestions(taskId);
+      set({
+        quickQuestions: response.questions,
+        quickQuestionsLoading: false,
+      });
+    } catch (error) {
+      console.error('获取快捷问题失败:', error);
+      set({
+        quickQuestions: [],
+        quickQuestionsLoading: false,
+      });
+    }
   },
 
   reset: () => {
@@ -333,6 +395,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
       isThinking: false,
       currentRagResults: [],
       activeTaskId: null,
+      quickQuestions: [],
+      quickQuestionsLoading: false,
     });
   },
 

@@ -10,6 +10,7 @@ import {
   Sparkles,
   LogOut,
   Building2,
+  LayoutDashboard,
   type LucideIcon,
 } from 'lucide-react';
 import { useUIStore } from '@/stores/useUIStore';
@@ -25,6 +26,7 @@ interface NavItem {
 
 const navItems: NavItem[] = [
   { path: '/home', label: '首页', icon: Home },
+  { path: '/workbench', label: '工作台', icon: LayoutDashboard, onboardingId: 'nav-workbench' },
   { path: '/reports', label: '报告列表', icon: FileText, onboardingId: 'nav-reports' },
   { path: '/dashboard', label: '指标看板', icon: BarChart3, onboardingId: 'nav-dashboard' },
   { path: '/conflict', label: '冲突检测', icon: AlertTriangle },

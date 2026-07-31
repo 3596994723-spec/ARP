@@ -41,6 +41,30 @@ def _migrate_user_columns():
                     print(f"  迁移：添加 users.{col_name} 失败: {e}")
 
 
+def _migrate_conversation_columns():
+    """为已存在的 conversations 表添加新增列（SQLite 兼容的增量迁移）"""
+    from sqlalchemy import text
+    from app.database import engine
+
+    new_columns = [
+        ("is_pinned", "BOOLEAN DEFAULT 0 NOT NULL"),
+    ]
+
+    with engine.connect() as conn:
+        # 获取现有列名
+        result = conn.execute(text("PRAGMA table_info(conversations)"))
+        existing_cols = {row[1] for row in result.fetchall()}
+
+        for col_name, col_def in new_columns:
+            if col_name not in existing_cols:
+                try:
+                    conn.execute(text(f"ALTER TABLE conversations ADD COLUMN {col_name} {col_def}"))
+                    conn.commit()
+                    print(f"  迁移：已添加 conversations.{col_name} 列")
+                except Exception as e:
+                    print(f"  迁移：添加 conversations.{col_name} 失败: {e}")
+
+
 def init_db():
     settings.init_dirs()
 
@@ -48,6 +72,7 @@ def init_db():
 
     # 增量迁移：为已有数据库补充新增字段
     _migrate_user_columns()
+    _migrate_conversation_columns()
 
     db = SessionLocal()
     try:

@@ -1,6 +1,10 @@
+import json
 import logging
+import os
+import urllib.parse
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db, SessionLocal
@@ -12,6 +16,30 @@ from app.routers.auth import get_current_user
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/report", tags=["报告"])
+
+
+def _file_response_with_chinese_filename(file_path: str, filename: str, media_type: str) -> FileResponse:
+    """
+    返回支持中文文件名的 FileResponse。
+    同时设置 filename（ASCII兼容）和 filename*（RFC 5987 UTF-8编码），
+    确保各种浏览器都能正确显示中文文件名。
+    """
+    # 生成 ASCII 兼容的文件名（用于 filename 参数）
+    ascii_filename = filename.encode('ascii', errors='ignore').decode('ascii') or 'report'
+    
+    response = FileResponse(
+        path=file_path,
+        filename=ascii_filename,
+        media_type=media_type,
+    )
+    
+    # 手动设置 Content-Disposition 头，同时包含 filename 和 filename*
+    # RFC 5987 格式：filename*=UTF-8''<percent-encoded-filename>
+    encoded_filename = urllib.parse.quote(filename, safe='')
+    content_disposition = f"attachment; filename=\"{ascii_filename}\"; filename*=UTF-8''{encoded_filename}"
+    response.headers["Content-Disposition"] = content_disposition
+    
+    return response
 
 DEMO_REPORT_LIST = [
     {
@@ -1134,3 +1162,556 @@ async def delete_report(
         "deleted": True,
         "message": "报告删除成功"
     })
+
+
+import os
+import json
+from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel
+from typing import Optional
+
+
+class ExportReportRequest(BaseModel):
+    format: str = "docx"
+    include_citations: bool = True
+    include_conflicts: bool = True
+
+
+@router.post("/{report_id}/export")
+async def export_report(
+    report_id: int,
+    request: ExportReportRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """导出报告为 PDF 或 Word 格式"""
+    
+    if request.format not in ["pdf", "docx"]:
+        raise HTTPException(status_code=400, detail="不支持的导出格式，仅支持 pdf 和 docx")
+    
+    report = db.query(Report).filter(
+        Report.id == report_id,
+        Report.is_deleted == False
+    ).first()
+    
+    if not report:
+        raise HTTPException(status_code=404, detail="报告不存在")
+    
+    # 验证权限
+    task = db.query(UploadTask).filter(
+        UploadTask.id == report.task_id,
+        UploadTask.user_id == current_user.id
+    ).first()
+    if not task:
+        raise HTTPException(status_code=403, detail="无权限导出该报告")
+    
+    if report.generation_status != "completed":
+        raise HTTPException(status_code=400, detail="报告尚未生成完成，无法导出")
+    
+    # 如果已经有对应的文件，直接返回
+    if report.file_path and report.file_format == request.format and os.path.exists(report.file_path):
+        report.downloaded_count += 1
+        report.last_downloaded_at = datetime.now()
+        db.commit()
+        
+        base_title = report.report_title or '财务分析报告'
+        invalid_chars = '<>:"/\\|?*'
+        safe_title = ''.join(c for c in base_title if c not in invalid_chars).strip()
+        if not safe_title:
+            safe_title = '财务分析报告'
+        filename = f"{safe_title}.{request.format}"
+        
+        return _file_response_with_chinese_filename(
+            file_path=report.file_path,
+            filename=filename,
+            media_type=(
+                "application/pdf" if request.format == "pdf" 
+                else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            )
+        )
+    
+    # 否则生成导出文件（这里使用简单的占位实现）
+    try:
+        # 构建导出目录
+        export_dir = os.path.join(settings.UPLOAD_DIR, "exports")
+        os.makedirs(export_dir, exist_ok=True)
+        
+        # 生成文件名
+        base_title = report.report_title or '财务分析报告'
+        # 清理文件名中的非法字符，但保留中文
+        invalid_chars = '<>:"/\\|?*'
+        safe_title = ''.join(c for c in base_title if c not in invalid_chars).strip()
+        if not safe_title:
+            safe_title = '财务分析报告'
+        # 添加报告编号（如果有）
+        if report.report_no:
+            filename = f"{safe_title}_{report.report_no}.{request.format}"
+        else:
+            filename = f"{safe_title}.{request.format}"
+        file_path = os.path.join(export_dir, filename)
+        
+        # 这里是简化实现，实际项目中应该使用 python-docx 或 reportlab 等库生成真实的文档
+        # 我们生成一个简单的文本文件作为占位
+        if request.format == "docx":
+            _generate_simple_docx(report, file_path, request, db)
+        else:
+            _generate_simple_pdf(report, file_path, request, db)
+        
+        # 更新报告记录
+        report.file_path = file_path
+        report.file_format = request.format
+        report.file_size = os.path.getsize(file_path)
+        report.downloaded_count += 1
+        report.last_downloaded_at = datetime.now()
+        db.commit()
+        
+        return _file_response_with_chinese_filename(
+            file_path=file_path,
+            filename=filename,
+            media_type=(
+                "application/pdf" if request.format == "pdf" 
+                else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            )
+        )
+        
+    except Exception as e:
+        logger.error(f"[Report Export] 导出报告失败: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"导出失败: {str(e)}")
+
+
+def _generate_simple_docx(report: Report, file_path: str, request: ExportReportRequest, db: Session):
+    """生成 Word 文档"""
+    try:
+        from docx import Document
+        from docx.shared import Pt, Inches
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
+        
+        doc = Document()
+        
+        # 设置默认字体
+        style = doc.styles['Normal']
+        style.font.name = '微软雅黑'
+        style.font.size = Pt(11)
+        
+        # 标题
+        title = doc.add_heading(report.report_title, level=0)
+        title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        
+        # 报告编号
+        if report.report_no:
+            p = doc.add_paragraph()
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            run = p.add_run(f"报告编号：{report.report_no}")
+            run.font.size = Pt(10)
+            run.font.color.rgb = None
+        
+        doc.add_paragraph()  # 空行
+        
+        # 报告摘要
+        if report.report_summary:
+            doc.add_heading('报告摘要', level=1)
+            # 处理摘要文本，按段落分割
+            summary_text = report.report_summary or ''
+            for para in summary_text.split('\n'):
+                if para.strip():
+                    doc.add_paragraph(para.strip())
+        
+        # 报告内容（各章节）
+        if report.report_content:
+            try:
+                rc = report.report_content
+                if isinstance(rc, str):
+                    rc = json.loads(rc)
+                if isinstance(rc, dict):
+                    chapters = rc.get('chapters', [])
+                    for chapter in chapters:
+                        if isinstance(chapter, dict):
+                            chap_no = chapter.get('chapter_no', '')
+                            chap_title = chapter.get('title', '') or chapter.get('chapter_title', '')
+                            chap_content = chapter.get('content', '') or chapter.get('chapter_content', '')
+                            
+                            # 章节标题
+                            if chap_title:
+                                full_title = f"{chap_no} {chap_title}".strip() if chap_no else chap_title
+                                doc.add_heading(full_title, level=1)
+                            
+                            # 章节内容（如果有直接的 content 字段）
+                            if chap_content:
+                                for para in str(chap_content).split('\n'):
+                                    if para.strip():
+                                        doc.add_paragraph(para.strip())
+                            
+                            # 章节内的小节（sections 结构）
+                            sections = chapter.get('sections', [])
+                            for sec in sections:
+                                if isinstance(sec, dict):
+                                    sec_no = sec.get('section_no', '')
+                                    sec_title = sec.get('title', '') or sec.get('section_title', '')
+                                    if sec_title:
+                                        full_sec_title = f"{sec_no} {sec_title}".strip() if sec_no else sec_title
+                                        doc.add_heading(full_sec_title, level=2)
+                                    
+                                    # 小节内的段落
+                                    paragraphs = sec.get('paragraphs', [])
+                                    for para in paragraphs:
+                                        if isinstance(para, dict):
+                                            para_content = para.get('content', '')
+                                            if para_content:
+                                                doc.add_paragraph(para_content)
+                                        elif isinstance(para, str):
+                                            if para.strip():
+                                                doc.add_paragraph(para.strip())
+                                    
+                                    # 小节的直接 content 字段（兼容旧格式）
+                                    sec_content = sec.get('content', '')
+                                    if sec_content and not paragraphs:
+                                        for para in str(sec_content).split('\n'):
+                                            if para.strip():
+                                                doc.add_paragraph(para.strip())
+            except (json.JSONDecodeError, TypeError) as e:
+                logger.warning(f"[Docx Export] 解析报告内容失败: {e}")
+        
+        # 引用列表
+        if request.include_citations:
+            citations = db.query(Citation).filter(
+                Citation.report_id == report.id,
+                Citation.is_deleted == False
+            ).all()
+            if citations:
+                doc.add_heading('数据引用来源', level=1)
+                for i, cit in enumerate(citations, 1):
+                    p = doc.add_paragraph()
+                    run = p.add_run(f"[{i}] ")
+                    run.bold = True
+                    if cit.context_text:
+                        p.add_run(cit.context_text)
+                    elif cit.source_name:
+                        p.add_run(cit.source_name)
+        
+        # 冲突列表
+        if request.include_conflicts:
+            conflicts = db.query(ConflictItem).filter(
+                ConflictItem.task_id == report.task_id,
+                ConflictItem.is_deleted == False
+            ).all()
+            if conflicts:
+                doc.add_heading('勾稽冲突检测', level=1)
+                for i, conf in enumerate(conflicts, 1):
+                    p = doc.add_paragraph()
+                    run = p.add_run(f"{i}. {conf.conflict_type}")
+                    run.bold = True
+                    if conf.severity_level:
+                        run.add_text(f"（{conf.severity_level}）")
+                    if conf.subject_name:
+                        p.add_run(f"\n涉及项目：{conf.subject_name}")
+                    if conf.description:
+                        p.add_run(f"\n{conf.description}")
+        
+        doc.save(file_path)
+        logger.info(f"[Docx Export] Word文档生成成功: {file_path}")
+        
+    except ImportError:
+        # 如果没有 python-docx，就生成一个简单的文本文件
+        with open(file_path, 'w', encoding='utf-8') as f:
+            f.write(f"{report.report_title}\n\n")
+            if report.report_summary:
+                f.write("报告摘要\n")
+                f.write(report.report_summary + "\n\n")
+            f.write("（这是一个导出占位文件，安装 python-docx 库后可生成真实的 Word 文档）\n")
+    except Exception as e:
+        logger.error(f"[Docx Export] 生成Word文档失败: {e}", exc_info=True)
+        raise
+
+
+def _generate_simple_pdf(report: Report, file_path: str, request: ExportReportRequest, db: Session):
+    """生成 PDF 文档（使用 Platypus 自动排版，支持中文和自动换页）"""
+    try:
+        from reportlab.lib.pagesizes import A4
+        from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+        from reportlab.lib.units import cm
+        from reportlab.lib.enums import TA_CENTER, TA_LEFT
+        from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
+        from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.ttfonts import TTFont
+        
+        # 注册中文字体
+        font_name = "Helvetica"
+        font_bold_name = "Helvetica-Bold"
+        try:
+            font_paths = [
+                (r"C:\Windows\Fonts\msyh.ttc", 0, "MSYH", "MSYH-Bold"),  # 微软雅黑
+                (r"C:\Windows\Fonts\simhei.ttf", None, "SimHei", "SimHei"),  # 黑体
+                (r"C:\Windows\Fonts\simsun.ttc", 0, "SimSun", "SimSun"),    # 宋体
+            ]
+            for fp_info in font_paths:
+                fp = fp_info[0]
+                if os.path.exists(fp):
+                    try:
+                        if fp_info[1] is not None:
+                            # TTC 字体
+                            from reportlab.pdfbase.ttfonts import TTFont
+                            pdfmetrics.registerFont(TTFont("ChineseFont", fp, subfontIndex=fp_info[1]))
+                        else:
+                            pdfmetrics.registerFont(TTFont("ChineseFont", fp))
+                        font_name = "ChineseFont"
+                        font_bold_name = "ChineseFont"
+                        break
+                    except Exception:
+                        continue
+        except Exception:
+            pass
+        
+        # 创建 PDF 文档
+        doc = SimpleDocTemplate(
+            file_path,
+            pagesize=A4,
+            leftMargin=2*cm,
+            rightMargin=2*cm,
+            topMargin=2*cm,
+            bottomMargin=2*cm,
+        )
+        
+        # 定义样式
+        styles = getSampleStyleSheet()
+        
+        title_style = ParagraphStyle(
+            'CustomTitle',
+            parent=styles['Title'],
+            fontName=font_bold_name,
+            fontSize=18,
+            alignment=TA_CENTER,
+            spaceAfter=20,
+        )
+        
+        h1_style = ParagraphStyle(
+            'CustomH1',
+            parent=styles['Heading1'],
+            fontName=font_bold_name,
+            fontSize=15,
+            spaceBefore=15,
+            spaceAfter=10,
+        )
+        
+        h2_style = ParagraphStyle(
+            'CustomH2',
+            parent=styles['Heading2'],
+            fontName=font_bold_name,
+            fontSize=13,
+            spaceBefore=10,
+            spaceAfter=8,
+        )
+        
+        normal_style = ParagraphStyle(
+            'CustomNormal',
+            parent=styles['Normal'],
+            fontName=font_name,
+            fontSize=11,
+            leading=18,
+            spaceAfter=8,
+            firstLineIndent=22,  # 首行缩进
+        )
+        
+        noindent_style = ParagraphStyle(
+            'CustomNoIndent',
+            parent=styles['Normal'],
+            fontName=font_name,
+            fontSize=11,
+            leading=18,
+            spaceAfter=8,
+        )
+        
+        subtitle_style = ParagraphStyle(
+            'CustomSubtitle',
+            parent=styles['Normal'],
+            fontName=font_name,
+            fontSize=10,
+            alignment=TA_CENTER,
+            textColor='#666666',
+            spaceAfter=20,
+        )
+        
+        # 构建内容
+        story = []
+        
+        # 标题
+        story.append(Paragraph(report.report_title, title_style))
+        
+        # 报告编号
+        if report.report_no:
+            story.append(Paragraph(f"报告编号：{report.report_no}", subtitle_style))
+        
+        story.append(Spacer(1, 10))
+        
+        # 报告摘要
+        if report.report_summary:
+            story.append(Paragraph("报告摘要", h1_style))
+            summary_text = report.report_summary or ''
+            for para in summary_text.split('\n'):
+                if para.strip():
+                    # 转义 HTML 特殊字符
+                    safe_text = para.strip().replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+                    story.append(Paragraph(safe_text, normal_style))
+        
+        # 报告内容（各章节）
+        if report.report_content:
+            try:
+                rc = report.report_content
+                if isinstance(rc, str):
+                    rc = json.loads(rc)
+                if isinstance(rc, dict):
+                    chapters = rc.get('chapters', [])
+                    for chapter in chapters:
+                        if isinstance(chapter, dict):
+                            chap_no = chapter.get('chapter_no', '')
+                            chap_title = chapter.get('title', '') or chapter.get('chapter_title', '')
+                            chap_content = chapter.get('content', '') or chapter.get('chapter_content', '')
+                            
+                            # 章节标题
+                            if chap_title:
+                                full_title = f"{chap_no} {chap_title}".strip() if chap_no else chap_title
+                                safe_title = full_title.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+                                story.append(Paragraph(safe_title, h1_style))
+                            
+                            # 章节内容（如果有直接的 content 字段）
+                            if chap_content:
+                                for para in str(chap_content).split('\n'):
+                                    if para.strip():
+                                        safe_text = para.strip().replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+                                        story.append(Paragraph(safe_text, normal_style))
+                            
+                            # 章节内的小节（sections 结构）
+                            sections = chapter.get('sections', [])
+                            for sec in sections:
+                                if isinstance(sec, dict):
+                                    sec_no = sec.get('section_no', '')
+                                    sec_title = sec.get('title', '') or sec.get('section_title', '')
+                                    if sec_title:
+                                        full_sec_title = f"{sec_no} {sec_title}".strip() if sec_no else sec_title
+                                        safe_title = full_sec_title.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+                                        story.append(Paragraph(safe_title, h2_style))
+                                    
+                                    # 小节内的段落
+                                    paragraphs = sec.get('paragraphs', [])
+                                    for para in paragraphs:
+                                        if isinstance(para, dict):
+                                            para_content = para.get('content', '')
+                                            if para_content:
+                                                safe_text = para_content.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+                                                story.append(Paragraph(safe_text, normal_style))
+                                        elif isinstance(para, str):
+                                            if para.strip():
+                                                safe_text = para.strip().replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+                                                story.append(Paragraph(safe_text, normal_style))
+                                    
+                                    # 小节的直接 content 字段（兼容旧格式）
+                                    sec_content = sec.get('content', '')
+                                    if sec_content and not paragraphs:
+                                        for para in str(sec_content).split('\n'):
+                                            if para.strip():
+                                                safe_text = para.strip().replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+                                                story.append(Paragraph(safe_text, normal_style))
+            except (json.JSONDecodeError, TypeError) as e:
+                logger.warning(f"[Pdf Export] 解析报告内容失败: {e}")
+        
+        # 引用列表
+        if request.include_citations:
+            citations = db.query(Citation).filter(
+                Citation.report_id == report.id,
+                Citation.is_deleted == False
+            ).all()
+            if citations:
+                story.append(Paragraph("数据引用来源", h1_style))
+                for i, cit in enumerate(citations, 1):
+                    text = f"[{i}] "
+                    if cit.context_text:
+                        text += cit.context_text
+                    elif cit.source_name:
+                        text += cit.source_name
+                    safe_text = text.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+                    story.append(Paragraph(safe_text, noindent_style))
+        
+        # 冲突列表
+        if request.include_conflicts:
+            conflicts = db.query(ConflictItem).filter(
+                ConflictItem.task_id == report.task_id,
+                ConflictItem.is_deleted == False
+            ).all()
+            if conflicts:
+                story.append(Paragraph("勾稽冲突检测", h1_style))
+                for i, conf in enumerate(conflicts, 1):
+                    text = f"<b>{i}. {conf.conflict_type}"
+                    if conf.severity_level:
+                        text += f"（{conf.severity_level}）"
+                    text += "</b>"
+                    if conf.subject_name:
+                        text += f"<br/>涉及项目：{conf.subject_name}"
+                    if conf.description:
+                        text += f"<br/>{conf.description}"
+                    safe_text = text.replace('&', '&amp;')
+                    story.append(Paragraph(safe_text, noindent_style))
+        
+        # 生成 PDF
+        doc.build(story)
+        logger.info(f"[Pdf Export] PDF文档生成成功: {file_path}")
+        
+    except ImportError:
+        # 如果没有 reportlab，就生成一个简单的文本文件
+        with open(file_path, 'w', encoding='utf-8') as f:
+            f.write(f"{report.report_title}\n\n")
+            if report.report_summary:
+                f.write("报告摘要\n")
+                f.write(report.report_summary + "\n\n")
+            f.write("（这是一个导出占位文件，安装 reportlab 库后可生成真实的 PDF 文档）\n")
+    except Exception as e:
+        logger.error(f"[Pdf Export] 生成PDF文档失败: {e}", exc_info=True)
+        raise
+
+
+
+@router.get("/{report_id}/download")
+async def download_report(
+    report_id: int,
+    format: str = "docx",
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """下载报告（兼容旧接口）"""
+    
+    if format not in ["pdf", "docx"]:
+        format = "docx"
+    
+    report = db.query(Report).filter(
+        Report.id == report_id,
+        Report.is_deleted == False
+    ).first()
+    
+    if not report:
+        raise HTTPException(status_code=404, detail="报告不存在")
+    
+    # 验证权限
+    task = db.query(UploadTask).filter(
+        UploadTask.id == report.task_id,
+        UploadTask.user_id == current_user.id
+    ).first()
+    if not task:
+        raise HTTPException(status_code=403, detail="无权限下载该报告")
+    
+    # 如果已有对应格式的文件，直接返回
+    if report.file_path and report.file_format == format and os.path.exists(report.file_path):
+        report.downloaded_count += 1
+        report.last_downloaded_at = datetime.now()
+        db.commit()
+        
+        filename = f"{report.report_title}.{format}"
+        return _file_response_with_chinese_filename(
+            file_path=report.file_path,
+            filename=filename,
+            media_type=(
+                "application/pdf" if format == "pdf" 
+                else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            )
+        )
+    
+    # 否则调用导出接口生成
+    export_request = ExportReportRequest(format=format)
+    return await export_report(report_id, export_request, current_user, db)

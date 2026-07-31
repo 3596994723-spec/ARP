@@ -59,9 +59,9 @@ export const useRiskReportStore = create<RiskReportState>((set, get) => ({
   detailError: null,
   initialized: false,
 
-  activeCategory: 'indicator',
-  activeSubCategory: 'profitability',
-  activeItemId: 1,
+  activeCategory: null,
+  activeSubCategory: null,
+  activeItemId: null,
   currentReportId: null,
 
   fetchRiskReportList: async (params) => {
@@ -128,12 +128,15 @@ export const useRiskReportStore = create<RiskReportState>((set, get) => ({
     set({ detailLoading: true, detailError: null, currentReportId: id });
     try {
       const detail = await riskApi.getRiskReportDetail(id);
+      const firstCategory = detail.categories[0];
+      const firstSubCategory = firstCategory?.sub_categories?.[0];
+      const firstItem = firstSubCategory?.items?.[0];
       set({
         detail,
         detailLoading: false,
-        activeCategory: 'indicator',
-        activeSubCategory: detail.categories.find(c => c.category_code === 'indicator')?.sub_categories?.[0]?.sub_code || null,
-        activeItemId: detail.categories.find(c => c.category_code === 'indicator')?.sub_categories?.[0]?.items?.[0]?.item_id || null,
+        activeCategory: firstCategory?.category_code || null,
+        activeSubCategory: firstSubCategory?.sub_code || null,
+        activeItemId: firstItem?.item_id || null,
       });
     } catch (error: any) {
       console.error('获取风险详情失败:', error);

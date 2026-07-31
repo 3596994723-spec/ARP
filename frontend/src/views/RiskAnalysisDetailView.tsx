@@ -15,6 +15,8 @@ import {
   Printer,
   FileText,
   Lightbulb,
+  AlertCircle,
+  RotateCcw,
 } from 'lucide-react';
 import clsx from 'clsx';
 import { exportRiskAsHtml, triggerPrint } from '@/utils/export';
@@ -26,6 +28,7 @@ function RiskAnalysisDetailView() {
   const {
     detail,
     detailLoading,
+    detailError,
     activeCategory,
     activeSubCategory,
     activeItemId,
@@ -233,16 +236,42 @@ function RiskAnalysisDetailView() {
     }));
   }, [detail?.categories]);
 
-  if (detailLoading || !detail) {
+  if (detailLoading) {
     return (
-      <div className="min-h-full flex items-center justify-center">
+      <div className="h-full flex items-center justify-center">
         <div className="text-slate-500">加载中...</div>
       </div>
     );
   }
 
+  if (detailError || !detail) {
+    return (
+      <div className="h-full flex items-center justify-center">
+        <div className="text-center">
+          <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-red-50 flex items-center justify-center">
+            <AlertCircle className="w-8 h-8 text-red-500" />
+          </div>
+          <div className="text-slate-700 font-medium mb-2">
+            {detailError ? '加载失败' : '暂无数据'}
+          </div>
+          <div className="text-sm text-slate-500 mb-4">
+            {detailError || '风险报告数据不存在'}
+          </div>
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => reportId && fetchDetail(Number(reportId))}
+            icon={<RotateCcw className="w-4 h-4" />}
+          >
+            重新加载
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="min-h-full">
+    <div className="h-full flex flex-col">
       <Header
         title={detail.report_title}
         subtitle={`${detail.enterprise_info.enterprise_name} · ${detail.generated_at}`}
@@ -271,7 +300,8 @@ function RiskAnalysisDetailView() {
         }
       />
 
-      <div className="page-container">
+      <div className="flex-1 overflow-y-auto overflow-x-hidden">
+        <div className="page-container">
         <div className="flex flex-col lg:flex-row gap-6">
           <div className="w-full lg:w-64 flex-shrink-0">
             <Card className="overflow-hidden lg:sticky lg:top-20">
@@ -342,6 +372,7 @@ function RiskAnalysisDetailView() {
               </div>
             </Card>
           </div>
+        </div>
         </div>
       </div>
     </div>

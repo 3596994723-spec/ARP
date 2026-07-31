@@ -36,28 +36,32 @@ function OnboardingProvider({ children }: OnboardingProviderProps) {
   const [showWelcome, setShowWelcome] = useState(false);
   const [isActive, setIsActive] = useState(false);
   const [currentStep, setCurrentStep] = useState(0);
-  // 标记用户是否已经与引导交互过（点击了开始/跳过/完成）
-  // 用于防止user引用变化导致useEffect重复触发弹窗
   const [hasInteracted, setHasInteracted] = useState(false);
 
-  // 检查是否需要显示引导
+  const getStorageKey = () => {
+    if (user?.id) {
+      return `${ONBOARDING_STORAGE_KEY}_${user.id}`;
+    }
+    return ONBOARDING_STORAGE_KEY;
+  };
+
   useEffect(() => {
     if (!isAuthenticated || !user) return;
-    if (hasInteracted) return;  // 已交互过就不再自动弹出
-    if (isActive) return;       // tour进行中不弹出
+    if (hasInteracted) return;
+    if (isActive) return;
+    if (showWelcome) return;
 
-    // 检查localStorage
-    const hasShown = localStorage.getItem(ONBOARDING_STORAGE_KEY) === 'true';
+    const storageKey = getStorageKey();
+    const hasShown = localStorage.getItem(storageKey) === 'true';
     if (hasShown) return;
 
-    // 如果用户未完成引导
     if (!user.onboarding_completed) {
       const timer = setTimeout(() => {
         setShowWelcome(true);
-      }, 500);
+      }, 800);
       return () => clearTimeout(timer);
     }
-  }, [isAuthenticated, user, hasInteracted, isActive]);
+  }, [isAuthenticated, user, hasInteracted, isActive, showWelcome]);
 
   const startTour = useCallback(() => {
     setHasInteracted(true);
@@ -72,19 +76,20 @@ function OnboardingProvider({ children }: OnboardingProviderProps) {
     setShowWelcome(false);
     setIsActive(false);
     setCurrentStep(0);
-    // 标记为已完成，不再弹出
-    localStorage.setItem(ONBOARDING_STORAGE_KEY, 'true');
+    const storageKey = getStorageKey();
+    localStorage.setItem(storageKey, 'true');
     apiCompleteOnboarding();
-  }, [apiCompleteOnboarding]);
+  }, [apiCompleteOnboarding, user?.id]);
 
   const skipFromWelcome = useCallback(() => {
     setHasInteracted(true);
     setShowWelcome(false);
     setIsActive(false);
     setCurrentStep(0);
-    localStorage.setItem(ONBOARDING_STORAGE_KEY, 'true');
+    const storageKey = getStorageKey();
+    localStorage.setItem(storageKey, 'true');
     apiCompleteOnboarding();
-  }, [apiCompleteOnboarding]);
+  }, [apiCompleteOnboarding, user?.id]);
 
   const nextStep = useCallback(() => {
     if (currentStep < tourSteps.length - 1) {
@@ -106,9 +111,10 @@ function OnboardingProvider({ children }: OnboardingProviderProps) {
     setHasInteracted(true);
     setIsActive(false);
     setCurrentStep(0);
-    localStorage.setItem(ONBOARDING_STORAGE_KEY, 'true');
+    const storageKey = getStorageKey();
+    localStorage.setItem(storageKey, 'true');
     apiCompleteOnboarding();
-  }, [apiCompleteOnboarding]);
+  }, [apiCompleteOnboarding, user?.id]);
 
   const contextValue: OnboardingContextType = {
     isActive,
@@ -124,12 +130,10 @@ function OnboardingProvider({ children }: OnboardingProviderProps) {
     <OnboardingContext.Provider value={contextValue}>
       {children}
 
-      {/* 欢迎弹窗 */}
       {showWelcome && (
         <WelcomeModal onStart={startTour} onSkip={skipFromWelcome} />
       )}
 
-      {/* 引导遮罩和提示 */}
       {isActive && (
         <>
           <OnboardingOverlay step={tourSteps[currentStep]} onSkip={skipTour} />

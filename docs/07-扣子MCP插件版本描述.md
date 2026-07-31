@@ -141,16 +141,46 @@ $env:FASTMCP_PORT="8001"
 ```
 
 ### 2. 启动 cpolar 内网穿透
+
+#### 方式一：命令行启动（临时）
 ```powershell
 cpolar http 8001 -region=cn_vip
 ```
 
-### 3. 扣子平台配置
+#### 方式二：配置文件启动（推荐，固定隧道名称）
+```powershell
+# 确保cpolar配置文件中已配置sbt-mcp隧道
+cpolar start sbt-mcp
+```
+
+#### 方式三：cpolar Web UI 查看
+- 打开浏览器访问：`http://127.0.0.1:9200`
+- 登录后在仪表盘查看隧道列表和公网URL
+
+> **注意**：cpolar免费版每次重启URL会变化，如需固定域名需要升级套餐
+
+### 3. 获取公网URL查看方法
+
+| 方法 | 说明 |
+|------|------|
+| 命令行输出 | 启动cpolar后，终端会直接显示公网URL |
+| Web UI | 访问 http://127.0.0.1:9200 登录后查看 |
+| 日志文件 | 查看 `C:\Users\你的用户名\.cpolar\logs\ 目录 |
+
+### 4. 扣子平台配置
 - 插件类型：MCP 插件
 - 插件 URL：`https://你的cpolar地址/mcp`
 - ⚠️ 末尾必须加 `/mcp`
+- 示例：`https://2d6e71d0.r30.cpolar.top/mcp`
 
-### 4. 验证连接
+### 5. 更新扣子插件URL步骤
+1. 登录 [扣子平台](https://www.coze.cn/)
+2. 进入「插件」页面，找到「审报通财务分析」插件
+3. 点击「编辑」或「配置」
+4. 更新「插件URL」为新的cpolar公网地址 + `/mcp`
+5. 保存并测试连接
+
+### 6. 验证连接
 调用 `health_check` 工具，确认返回状态为 "healthy"。
 
 ---

@@ -101,13 +101,7 @@ export const useAuthStore = create<AuthState>()(
             captcha_code: data.captcha_code,
             agreed_terms: true,
           });
-          setAuthToken(result.access_token);
-          set({
-            user: result.user as unknown as User,
-            token: result.access_token,
-            isAuthenticated: true,
-            loading: false,
-          });
+          set({ loading: false });
           return { success: true };
         } catch (error: any) {
           const errMsg = error.message || '注册失败';

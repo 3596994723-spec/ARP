@@ -53,7 +53,9 @@ export interface SearchConversationResult {
 }
 
 export const searchConversations = (keyword: string) => {
-  return get<SearchConversationResult[]>('/chat/conversations/search', { keyword });
+  return get<SearchConversationResult[]>('/chat/conversations/search', {
+    params: { keyword },
+  });
 };
 
 export const createConversation = (data: { title?: string; task_id?: number }) => {
@@ -64,8 +66,38 @@ export const updateConversation = (conversationId: number, data: { title: string
   return put<Conversation>(`/chat/conversations/${conversationId}`, null, { params: data });
 };
 
+export const pinConversation = (conversationId: number) => {
+  return put<{ id: number; is_pinned: boolean; updated_at: string }>(
+    `/chat/conversations/${conversationId}/pin`
+  );
+};
+
+export const unpinConversation = (conversationId: number) => {
+  return put<{ id: number; is_pinned: boolean; updated_at: string }>(
+    `/chat/conversations/${conversationId}/unpin`
+  );
+};
+
 export const getMessages = (conversationId: number) => {
   return get<ChatMessage[]>(`/chat/conversations/${conversationId}/messages`);
+};
+
+export interface QuickQuestion {
+  id: string;
+  text: string;
+  category: string;
+}
+
+export interface QuickQuestionsResponse {
+  questions: QuickQuestion[];
+  has_task_context: boolean;
+  task_id: number | null;
+}
+
+export const getQuickQuestions = (taskId?: number) => {
+  return get<QuickQuestionsResponse>('/chat/quick-questions', {
+    params: taskId ? { task_id: taskId } : {},
+  });
 };
 
 const getAuthToken = (): string | null => {
@@ -90,7 +122,8 @@ export const sendMessage = (
   content: string,
   callbacks: SendMessageCallbacks,
   engine: ChatEngine = 'coze',
-  taskId?: number
+  taskId?: number,
+  streamMode: 'standard' | 'delta' = 'delta'
 ) => {
   return new Promise<ChatMessage>((resolve, reject) => {
     const requestId = `req_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
@@ -98,7 +131,7 @@ export const sendMessage = (
     const url = `/api/v1/chat/conversations/${conversationId}/messages`;
     const token = getAuthToken();
 
-    console.debug(`[SSE ${requestId}] Starting request, conversation: ${conversationId}, taskId: ${taskId || 'none'}`);
+    console.debug(`[SSE ${requestId}] Starting request, conversation: ${conversationId}, taskId: ${taskId || 'none'}, streamMode: ${streamMode}`);
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -193,6 +226,7 @@ export const sendMessage = (
       body: JSON.stringify({
         content,
         engine,
+        stream_mode: streamMode,
         ...(taskId ? { task_id: taskId } : {}),
       }),
     })
@@ -238,8 +272,15 @@ export const sendMessage = (
             const data = JSON.parse(dataStr);
 
             if (eventType === 'message') {
+              const delta = data.delta || '';
               const contentPiece = data.content || '';
-              fullContent += contentPiece;
+              if (delta) {
+                // Delta模式：追加单个字符/片段
+                fullContent += delta;
+              } else {
+                // 标准模式：追加内容块
+                fullContent += contentPiece;
+              }
               callbacks.onMessage?.(fullContent, false);
             } else if (eventType === 'thinking') {
               const thinkingPiece = data.content || '';
@@ -276,6 +317,10 @@ export const sendMessage = (
               }
               callbacks.onToolError?.(toolName, error);
             } else if (eventType === 'done') {
+              // 如果有完整内容，使用完整内容覆盖（确保Delta模式下内容一致）
+              if (data.content && data.content.length > fullContent.length) {
+                fullContent = data.content;
+              }
               if (data.tool_calls) {
                 toolCalls = data.tool_calls;
               }

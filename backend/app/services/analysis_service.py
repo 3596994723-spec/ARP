@@ -1002,8 +1002,8 @@ class AnalysisService:
                 risk_level = "low"
                 low_count += 1
 
-            # 映射分类
-            cat_code = metric.metric_category or "other"
+            # 映射分类（使用英文分类键，与sub_cat_name_map的key保持一致）
+            cat_code = metric.category_key or "other"
             if cat_code not in sub_category_items:
                 sub_category_items[cat_code] = []
 

@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
-import { Eye, EyeOff, User, Lock, Sparkles, Building2 } from 'lucide-react';
+import { Eye, EyeOff, User, Lock, Sparkles, Building2, CheckCircle2 } from 'lucide-react';
 import { useAuthStore } from '@/stores/useAuthStore';
 import Button from '@/components/common/Button';
 
@@ -13,8 +13,24 @@ function LoginView() {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [showSuccess, setShowSuccess] = useState(false);
 
   const from = (location.state as any)?.from || '/home';
+  const registered = (location.state as any)?.registered;
+  const registeredUsername = (location.state as any)?.username;
+  const registeredEmail = (location.state as any)?.email;
+
+  useEffect(() => {
+    if (registered) {
+      setShowSuccess(true);
+      if (registeredUsername) {
+        setAccount(registeredUsername);
+      } else if (registeredEmail) {
+        setAccount(registeredEmail);
+      }
+      setPassword('');
+    }
+  }, [registered, registeredUsername, registeredEmail]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -155,6 +171,17 @@ function LoginView() {
             {error && (
               <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-600">
                 {error}
+              </div>
+            )}
+
+            {/* 注册成功提示 */}
+            {showSuccess && (
+              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg flex items-start gap-2.5">
+                <CheckCircle2 className="w-5 h-5 text-emerald-500 flex-shrink-0 mt-0.5" />
+                <div className="text-sm text-emerald-700">
+                  <p className="font-medium">注册成功！</p>
+                  <p className="text-emerald-600 mt-0.5">请使用您的账号密码登录</p>
+                </div>
               </div>
             )}
 

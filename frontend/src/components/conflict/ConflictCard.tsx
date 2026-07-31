@@ -10,6 +10,9 @@ interface ConflictCardProps {
   isHighlighted?: boolean;
   relatedChapterNo?: string;
   relatedChapterTitle?: string;
+  showCheckbox?: boolean;
+  selected?: boolean;
+  onSelectChange?: (selected: boolean) => void;
 }
 
 /** 冲突类型到报告章节的映射 */
@@ -22,7 +25,7 @@ const CONFLICT_TO_CHAPTER: Record<string, { chapterNo: string; title: string }> 
   validation: { chapterNo: '9', title: '勾稽校验与风险提示' },
 };
 
-function ConflictCard({ conflict, onClick, onChapterClick, isHighlighted, relatedChapterNo, relatedChapterTitle }: ConflictCardProps) {
+function ConflictCard({ conflict, onClick, onChapterClick, isHighlighted, relatedChapterNo, relatedChapterTitle, showCheckbox, selected, onSelectChange }: ConflictCardProps) {
   // 数据安全检查
   if (!conflict) {
     return (
@@ -74,6 +77,7 @@ function ConflictCard({ conflict, onClick, onChapterClick, isHighlighted, relate
   const severity = (conflict.severity as keyof typeof severityConfig) || 'low';
   const config = severityConfig[severity] || severityConfig.low;
   const Icon = config.icon;
+  const isResolved = conflict.status === 'resolved';
 
   // 获取关联章节信息
   const chapterInfo = relatedChapterNo && relatedChapterTitle
@@ -94,20 +98,49 @@ function ConflictCard({ conflict, onClick, onChapterClick, isHighlighted, relate
     <div
       onClick={onClick}
       className={clsx(
-        'bg-white rounded-card border shadow-card p-4 sm:p-5 transition-all duration-200 cursor-pointer hover:shadow-card-hover hover:-translate-y-0.5 group active:scale-[0.99]',
+        'bg-white rounded-card border shadow-card p-4 sm:p-5 transition-all duration-200 cursor-pointer group active:scale-[0.99]',
+        !isResolved && 'hover:shadow-card-hover hover:-translate-y-0.5',
+        isResolved && 'opacity-60',
         isHighlighted
           ? 'border-primary-300 ring-2 ring-primary-200 shadow-primary-100/50'
-          : 'border-slate-200 hover:border-slate-300'
+          : selected
+            ? 'border-blue-400 ring-2 ring-blue-200 bg-blue-50/30'
+            : isResolved
+              ? 'border-slate-200'
+              : 'border-slate-200 hover:border-slate-300'
       )}
     >
       {/* Header */}
       <div className="flex items-start gap-3 mb-3">
+        {showCheckbox && (
+          <label
+            onClick={(e) => {
+              e.stopPropagation();
+            }}
+            className="flex-shrink-0 pt-1 cursor-pointer p-1 -m-1 rounded hover:bg-slate-100 transition-colors"
+          >
+            <input
+              type="checkbox"
+              checked={selected}
+              onChange={(e) => {
+                e.stopPropagation();
+                onSelectChange?.(e.target.checked);
+              }}
+              className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+            />
+          </label>
+        )}
         <div className={clsx('w-9 h-9 sm:w-10 sm:h-10 rounded-lg flex items-center justify-center flex-shrink-0', config.bg, config.color)}>
           <Icon className="w-4 h-4 sm:w-5 sm:h-5" />
         </div>
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <h4 className="font-medium text-slate-900 truncate text-sm sm:text-base">{conflictTypeName}</h4>
+            {isResolved && (
+              <Badge variant="success" dot size="sm">
+                已解决
+              </Badge>
+            )}
             <Badge variant={config.badgeVariant} dot size="sm">
               {config.label}
             </Badge>

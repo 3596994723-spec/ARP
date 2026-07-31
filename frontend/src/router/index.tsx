@@ -4,6 +4,7 @@ import AuthLayout from '@/components/layout/AuthLayout';
 import ProtectedRoute from '@/components/auth/ProtectedRoute';
 import PublicRoute from '@/components/auth/PublicRoute';
 import HomeView from '@/views/HomeView';
+import WorkbenchView from '@/views/WorkbenchView';
 import DashboardView from '@/views/DashboardView';
 import ReportListView from '@/views/ReportListView';
 import ReportDetailView from '@/views/ReportDetailView';
@@ -56,6 +57,7 @@ export const router = createBrowserRouter([
         element: <AppLayout />,
         children: [
           { path: 'home', element: <HomeView /> },
+          { path: 'workbench', element: <WorkbenchView /> },
           { path: 'dashboard', element: <DashboardView /> },
           { path: 'dashboard/:taskId', element: <DashboardView /> },
           { path: 'reports', element: <ReportListView /> },

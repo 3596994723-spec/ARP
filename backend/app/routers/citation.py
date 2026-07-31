@@ -262,3 +262,183 @@ async def list_citations(
         "page_size": page_size,
         "total_pages": (total + page_size - 1) // page_size,
     })
+
+
+from pydantic import BaseModel
+from typing import Optional
+
+
+class ReverseTraceRequest(BaseModel):
+    task_id: Optional[int] = None
+    metric_code: Optional[str] = None
+    metric_name: Optional[str] = None
+    item_name: Optional[str] = None
+    item_id: Optional[int] = None
+
+
+@router.post("/reverse-trace")
+async def reverse_trace(
+    request: ReverseTraceRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """反向溯源：从数据点查询其在报告中的引用位置"""
+    results = []
+    
+    if request.task_id:
+        query = db.query(Citation).filter(
+            Citation.task_id == request.task_id,
+            Citation.is_deleted == False
+        )
+        
+        # 按指标查找
+        if request.metric_code or request.metric_name:
+            metric = None
+            if request.metric_code:
+                metric = db.query(MetricsResult).filter(
+                    MetricsResult.task_id == request.task_id,
+                    MetricsResult.metric_code == request.metric_code,
+                    MetricsResult.is_deleted == False
+                ).first()
+            elif request.metric_name:
+                metric = db.query(MetricsResult).filter(
+                    MetricsResult.task_id == request.task_id,
+                    MetricsResult.metric_name.ilike(f"%{request.metric_name}%"),
+                    MetricsResult.is_deleted == False
+                ).first()
+            
+            if metric:
+                query = query.filter(Citation.source_metric_id == metric.id)
+        
+        # 按科目查找
+        if request.item_id:
+            query = query.filter(Citation.source_item_id == request.item_id)
+        elif request.item_name:
+            items = db.query(FinancialItem).filter(
+                FinancialItem.task_id == request.task_id,
+                (FinancialItem.subject_name_std.ilike(f"%{request.item_name}%")) | 
+                (FinancialItem.subject_name_raw.ilike(f"%{request.item_name}%")),
+                FinancialItem.is_deleted == False
+            ).all()
+            if items:
+                item_ids = [i.id for i in items]
+                query = query.filter(Citation.source_item_id.in_(item_ids))
+        
+        citations = query.all()
+        
+        for c in citations:
+            report = db.query(Report).filter(
+                Report.id == c.report_id,
+                Report.is_deleted == False
+            ).first() if c.report_id else None
+            
+            results.append({
+                "citation_id": c.id,
+                "citation_no": c.citation_no,
+                "report_id": c.report_id,
+                "report_title": report.report_title if report else "",
+                "chapter_no": c.chapter_no or "",
+                "context_text": c.context_text or "",
+                "target_type": c.target_type,
+                "target_value": c.target_value,
+                "position_in_report": {
+                    "chapter": c.chapter_no or "",
+                    "citation_no": c.citation_no
+                }
+            })
+    
+    return success_response({
+        "total": len(results),
+        "results": results
+    })
+
+
+@router.get("/metrics/{metric_id}/citations")
+async def get_metric_citations(
+    metric_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """查询某个指标在报告中的所有引用"""
+    metric = db.query(MetricsResult).filter(
+        MetricsResult.id == metric_id,
+        MetricsResult.is_deleted == False
+    ).first()
+    
+    if not metric:
+        raise HTTPException(status_code=404, detail="指标不存在")
+    
+    citations = db.query(Citation).filter(
+        Citation.source_metric_id == metric_id,
+        Citation.is_deleted == False
+    ).all()
+    
+    results = []
+    for c in citations:
+        report = db.query(Report).filter(
+            Report.id == c.report_id,
+            Report.is_deleted == False
+        ).first() if c.report_id else None
+        
+        results.append({
+            "citation_id": c.id,
+            "citation_no": c.citation_no,
+            "report_id": c.report_id,
+            "report_title": report.report_title if report else "",
+            "chapter_no": c.chapter_no or "",
+            "context_text": c.context_text or "",
+            "target_value": c.target_value,
+        })
+    
+    return success_response({
+        "metric_id": metric_id,
+        "metric_name": metric.metric_name,
+        "metric_code": metric.metric_code,
+        "total_citations": len(results),
+        "citations": results
+    })
+
+
+@router.get("/items/{item_id}/citations")
+async def get_item_citations(
+    item_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """查询某个报表科目在报告中的所有引用"""
+    item = db.query(FinancialItem).filter(
+        FinancialItem.id == item_id,
+        FinancialItem.is_deleted == False
+    ).first()
+    
+    if not item:
+        raise HTTPException(status_code=404, detail="科目不存在")
+    
+    citations = db.query(Citation).filter(
+        Citation.source_item_id == item_id,
+        Citation.is_deleted == False
+    ).all()
+    
+    results = []
+    for c in citations:
+        report = db.query(Report).filter(
+            Report.id == c.report_id,
+            Report.is_deleted == False
+        ).first() if c.report_id else None
+        
+        results.append({
+            "citation_id": c.id,
+            "citation_no": c.citation_no,
+            "report_id": c.report_id,
+            "report_title": report.report_title if report else "",
+            "chapter_no": c.chapter_no or "",
+            "context_text": c.context_text or "",
+            "target_value": c.target_value,
+        })
+    
+    return success_response({
+        "item_id": item_id,
+        "subject_name": item.subject_name_std or item.subject_name_raw,
+        "total_citations": len(results),
+        "citations": results
+    })

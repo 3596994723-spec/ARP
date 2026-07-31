@@ -92,7 +92,7 @@ function AppLayout() {
         </>
 
         {/* 主内容区 */}
-        <main className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 w-full">
+        <main className="flex-1 overflow-hidden min-w-0 w-full flex flex-col">
           <Outlet />
         </main>
 

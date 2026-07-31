@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Download, Share2, X, Menu, List, Pencil, Check, FileText } from 'lucide-react';
+import { ArrowLeft, Download, Share2, X, Menu, List, Pencil, Check, FileText, ChevronDown, FileDown, FileType } from 'lucide-react';
 import { useReportStore } from '@/stores/useReportStore';
 import CitationDrawer from '@/components/report/CitationDrawer';
 import ReportTocTree from '@/components/report/ReportTocTree';
@@ -13,6 +13,7 @@ import Button from '@/components/common/Button';
 import { unescapeText } from '@/utils/format';
 import { exportReportAsHtml, shareReport } from '@/utils/export';
 import { useUIStore } from '@/stores/useUIStore';
+import { exportReport as exportReportApi } from '@/api/report';
 import clsx from 'clsx';
 
 /**
@@ -82,6 +83,8 @@ function ReportDetailView() {
   const [editTitleValue, setEditTitleValue] = useState('');
   const [savingTitle, setSavingTitle] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const chapterRefs = useRef<Record<string, HTMLElement | null>>({});
   const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
@@ -93,6 +96,18 @@ function ReportDetailView() {
       fetchReportDetail(Number(reportId));
     }
   }, [reportId, fetchReportDetail]);
+
+  // 点击外部关闭导出菜单
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [exportMenuOpen]);
 
   const handleStartEditTitle = () => {
     const currentTitle = currentReport?.report_title || currentReport?.title || '';
@@ -115,7 +130,7 @@ function ReportDetailView() {
     setEditTitleValue('');
   };
 
-  const handleExport = () => {
+  const handleExportHtml = () => {
     if (!currentReport) return;
     setExporting(true);
     try {
@@ -126,6 +141,22 @@ function ReportDetailView() {
       showToast('导出失败，请重试', 'error');
     } finally {
       setExporting(false);
+      setExportMenuOpen(false);
+    }
+  };
+
+  const handleExportFile = async (format: 'docx' | 'pdf') => {
+    if (!currentReport) return;
+    setExporting(true);
+    try {
+      const reportId = (currentReport as any).report_id || (currentReport as any).id;
+      await exportReportApi(reportId, { format });
+      showToast(`报告导出成功（${format.toUpperCase()}）`, 'success');
+    } catch {
+      showToast(`导出${format.toUpperCase()}失败，请重试`, 'error');
+    } finally {
+      setExporting(false);
+      setExportMenuOpen(false);
     }
   };
 
@@ -373,15 +404,52 @@ function ReportDetailView() {
               >
                 <Share2 className="w-5 h-5" />
               </button>
-              <button
-                onClick={handleExport}
-                disabled={exporting}
-                className="flex items-center gap-1 md:gap-2 px-3 md:px-4 py-2.5 bg-primary-500 text-white rounded-lg hover:bg-primary-600 transition-colors text-xs md:text-sm font-medium min-h-11 disabled:opacity-60"
-              >
-                <Download className="w-4 h-4" />
-                <span className="hidden sm:inline">{exporting ? '导出中...' : '导出报告'}</span>
-                <span className="sm:hidden">{exporting ? '...' : '导出'}</span>
-              </button>
+              <div className="relative" ref={exportMenuRef}>
+                <button
+                  onClick={() => setExportMenuOpen(!exportMenuOpen)}
+                  disabled={exporting}
+                  className="flex items-center gap-1 md:gap-2 px-3 md:px-4 py-2.5 bg-primary-500 text-white rounded-lg hover:bg-primary-600 transition-colors text-xs md:text-sm font-medium min-h-11 disabled:opacity-60"
+                >
+                  <Download className="w-4 h-4" />
+                  <span className="hidden sm:inline">{exporting ? '导出中...' : '导出报告'}</span>
+                  <span className="sm:hidden">{exporting ? '...' : '导出'}</span>
+                  <ChevronDown className="w-3.5 h-3.5 hidden sm:block" />
+                </button>
+                {exportMenuOpen && (
+                  <div className="absolute right-0 top-full mt-1 w-48 bg-white rounded-lg shadow-xl border border-slate-200 py-1 z-50">
+                    <button
+                      onClick={handleExportHtml}
+                      className="w-full px-3 py-2.5 text-left hover:bg-slate-50 transition-colors flex items-center gap-2.5"
+                    >
+                      <FileText className="w-4 h-4 text-slate-400" />
+                      <div>
+                        <p className="text-sm text-slate-700">HTML 网页</p>
+                        <p className="text-xs text-slate-400">本地导出，保留格式</p>
+                      </div>
+                    </button>
+                    <button
+                      onClick={() => handleExportFile('docx')}
+                      className="w-full px-3 py-2.5 text-left hover:bg-slate-50 transition-colors flex items-center gap-2.5"
+                    >
+                      <FileDown className="w-4 h-4 text-blue-500" />
+                      <div>
+                        <p className="text-sm text-slate-700">Word 文档</p>
+                        <p className="text-xs text-slate-400">.docx 格式</p>
+                      </div>
+                    </button>
+                    <button
+                      onClick={() => handleExportFile('pdf')}
+                      className="w-full px-3 py-2.5 text-left hover:bg-slate-50 transition-colors flex items-center gap-2.5"
+                    >
+                      <FileType className="w-4 h-4 text-red-500" />
+                      <div>
+                        <p className="text-sm text-slate-700">PDF 文档</p>
+                        <p className="text-xs text-slate-400">.pdf 格式</p>
+                      </div>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </div>

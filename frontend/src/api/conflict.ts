@@ -18,3 +18,20 @@ export const resolveConflict = (taskId: number, conflictId: number, note?: strin
     params: { resolution_note: note },
   });
 };
+
+export const batchResolveConflicts = (taskId: number, conflictIds: number[], resolutionNote?: string) => {
+  return post(`/conflict/tasks/${taskId}/conflicts/batch-resolve`, {
+    conflict_ids: conflictIds,
+    resolution_note: resolutionNote,
+  });
+};
+
+export const batchIgnoreLowRisk = (taskId: number, severityThreshold: string = 'low') => {
+  return post(`/conflict/tasks/${taskId}/conflicts/batch-ignore-low-risk`, {
+    severity_threshold: severityThreshold,
+  });
+};
+
+export const redetectConflicts = (taskId: number) => {
+  return post(`/conflict/tasks/${taskId}/conflicts/redetect`, null);
+};

@@ -1,10 +1,13 @@
 import json
+import logging
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import RiskReport, RiskCategory, RiskItem, Report as ReportModel, UploadTask, User
 from app.utils.response import success_response
 from app.routers.auth import get_current_user
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/risk", tags=["风险报告"])
 
@@ -13,6 +16,74 @@ RISK_LEVEL_MAP = {
     "medium": "medium",
     "low": "normal"
 }
+
+def _parse_data_table(data_table_json: str) -> list:
+    """
+    将数据库中存储的 data_table JSON 转换为前端期望的 data_rows 格式。
+    数据库中存储的是二维数组（第一行是中文表头），前端期望的是英文键名的对象数组。
+    """
+    if not data_table_json:
+        return []
+    try:
+        table = json.loads(data_table_json)
+    except:
+        return []
+    
+    if not table or len(table) < 2:
+        return []
+    
+    headers = table[0]
+    rows = table[1:]
+    
+    # 中文表头到英文键名的映射
+    header_key_map = {
+        "指标": "label",
+        "项目": "label",
+        "数值": "value",
+        "本期值": "value",
+        "单位": "unit",
+        "状态": "level",
+        "本期": "value",
+        "上期": "reference",
+        "同比变化": "deviation",
+        "期望值": "label",
+        "实际值": "label",
+        "差异": "label",
+    }
+    
+    # 状态值映射（中文 -> 英文）
+    status_level_map = {
+        "优秀": "normal",
+        "良好": "normal",
+        "一般": "normal",
+        "警示": "warning",
+        "较差": "high",
+    }
+    
+    result = []
+    for row in rows:
+        row_data = {}
+        for i, h in enumerate(headers):
+            if i >= len(row):
+                continue
+            key = header_key_map.get(h, h)
+            val = row[i]
+            
+            # 特殊处理：状态列需要映射为英文
+            if key == "level" and isinstance(val, str):
+                val = status_level_map.get(val, val)
+            
+            row_data[key] = val
+        
+        # 勾稽类表格特殊处理：第一列是"期望值/实际值/差异"作为label，第二列是value
+        # 检查是否有"数值"列且"项目"列是期望值/实际值/差异
+        if "label" in row_data and "value" in row_data:
+            if row_data["label"] in ("期望值", "实际值", "差异"):
+                pass  # 已经是正确的格式
+        
+        result.append(row_data)
+    
+    return result
 
 def resolve_risk_report(db: Session, report_id: int, user_id: int):
     report = db.query(RiskReport).filter(
@@ -84,19 +155,7 @@ def build_risk_categories(db: Session, report_id: int):
                 
                 items_data = []
                 for item in items:
-                    data_rows = []
-                    if item.data_table:
-                        try:
-                            table = json.loads(item.data_table)
-                            if len(table) > 1:
-                                headers = table[0]
-                                for row in table[1:]:
-                                    row_data = {}
-                                    for i, h in enumerate(headers):
-                                        row_data[h] = row[i] if i < len(row) else ""
-                                    data_rows.append(row_data)
-                        except:
-                            pass
+                    data_rows = _parse_data_table(item.data_table)
                     
                     suggestions = []
                     if item.suggestion:
@@ -140,19 +199,7 @@ def build_risk_categories(db: Session, report_id: int):
             
             cat_items = []
             for item in items:
-                data_rows = []
-                if item.data_table:
-                    try:
-                        table = json.loads(item.data_table)
-                        if len(table) > 1:
-                            headers = table[0]
-                            for row in table[1:]:
-                                row_data = {}
-                                for i, h in enumerate(headers):
-                                    row_data[h] = row[i] if i < len(row) else ""
-                                data_rows.append(row_data)
-                    except:
-                        pass
+                data_rows = _parse_data_table(item.data_table)
                 
                 suggestions = []
                 if item.suggestion:
@@ -212,14 +259,15 @@ def get_risk_list_data(reports):
     for r in reports:
         items.append({
             "report_id": r.id,
+            "task_id": r.task_id,
             "report_title": r.report_title,
             "report_type": "risk",
             "report_type_name": "风险分析报告",
             "enterprise_name": r.company_name,
             "report_period": r.report_period,
             "report_status": "completed",
-            "total_risk_count": r.total_risks or 12,
-            "high_risk_count": r.high_risk_count or 2,
+            "total_risk_count": r.total_risks or 0,
+            "high_risk_count": r.high_risk_count or 0,
             "overall_level": RISK_LEVEL_MAP.get(r.overall_risk_level, "medium"),
             "category_count": 3,
             "summary": r.summary,
@@ -293,6 +341,8 @@ async def get_risk_overview(report_id: int, current_user: User = Depends(get_cur
             "overall_level": cat["overall_level"]
         })
     
+    total_count = sum(sc["risk_count"] for cat in categories for sc in cat["sub_categories"])
+    
     return success_response({
         "report_id": report.id,
         "enterprise_info": {
@@ -306,9 +356,10 @@ async def get_risk_overview(report_id: int, current_user: User = Depends(get_cur
         },
         "report_title": report.report_title,
         "generated_at": report.generated_at.isoformat() if report.generated_at else "",
-        "total_risk_count": report.total_risks or 12,
+        "total_risk_count": report.total_risks or total_count,
         "high_risk_count": report.high_risk_count or high_total,
         "medium_risk_count": report.medium_risk_count or medium_total,
+        "normal_count": normal_total,
         "warning_risk_count": 0,
         "overall_level": RISK_LEVEL_MAP.get(report.overall_risk_level, "medium"),
         "risk_summary": risk_summary,

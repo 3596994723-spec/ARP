@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { AlertTriangle, Shield, Filter, RefreshCw, CheckCircle, XCircle, AlertCircle, Zap, Target, FileText, Info, LayoutGrid, List, ChevronDown, FileBarChart, ArrowRight, Search, Database, Clock, User, Link2 } from 'lucide-react';
+import { AlertTriangle, Shield, Filter, RefreshCw, CheckCircle, XCircle, AlertCircle, Zap, Target, FileText, Info, LayoutGrid, List, ChevronDown, ChevronRight, FileBarChart, ArrowRight, Search, Database, Clock, User, Link2 } from 'lucide-react';
 import clsx from 'clsx';
 import Header from '@/components/layout/Header';
 import ConflictCard from '@/components/conflict/ConflictCard';
@@ -13,9 +13,10 @@ import Modal from '@/components/common/Modal';
 import EmptyState from '@/components/common/EmptyState';
 import PieChart from '@/components/charts/PieChart';
 import VBarChart from '@/components/charts/BarChart';
-import { getConflicts } from '@/api/conflict';
+import { getConflicts, batchResolveConflicts, batchIgnoreLowRisk, redetectConflicts } from '@/api/conflict';
 import { useUploadStore } from '@/stores/useUploadStore';
 import { useReportStore } from '@/stores/useReportStore';
+import { useUIStore } from '@/stores/useUIStore';
 import type { ConflictResult } from '@/types';
 
 const severityTabs = [
@@ -23,6 +24,12 @@ const severityTabs = [
   { key: 'high', label: '严重' },
   { key: 'medium', label: '中等' },
   { key: 'low', label: '轻微' },
+];
+
+const statusTabs = [
+  { key: 'pending', label: '未解决' },
+  { key: 'resolved', label: '已解决' },
+  { key: 'all', label: '全部' },
 ];
 
 const typeTabs = [
@@ -50,11 +57,13 @@ function ConflictView() {
   const storeTaskId = useUploadStore((state) => state.currentTaskId);
   const taskId = urlTaskId ? parseInt(urlTaskId, 10) : storeTaskId;
   const { reportList, fetchReportList } = useReportStore();
+  const { showToast } = useUIStore();
   const navigate = useNavigate();
 
   const [loading, setLoading] = useState(false);
   const [conflictData, setConflictData] = useState<ConflictResult | null>(null);
   const [severityFilter, setSeverityFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState('pending');
   const [typeFilter, setTypeFilter] = useState('all');
   const [searchKeyword, setSearchKeyword] = useState('');
   const [selectedConflict, setSelectedConflict] = useState<any>(null);
@@ -63,6 +72,9 @@ function ConflictView() {
   const [highlightedType, setHighlightedType] = useState<string | null>(null);
   const [reportSelectorOpen, setReportSelectorOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [selectedConflictIds, setSelectedConflictIds] = useState<number[]>([]);
+  const [batchActionLoading, setBatchActionLoading] = useState(false);
+  const [batchMode, setBatchMode] = useState(false);
   const selectorRef = useRef<HTMLDivElement>(null);
 
   // 点击外部关闭报告选择器
@@ -125,11 +137,12 @@ function ConflictView() {
 
   const filteredConflicts = conflicts.filter((c) => {
     const severityMatch = severityFilter === 'all' || c.severity === severityFilter;
+    const statusMatch = statusFilter === 'all' || c.status === statusFilter;
     const typeMatch = typeFilter === 'all' || c.conflict_type === typeFilter;
     const keywordMatch = !searchKeyword ||
       c.metric_name.toLowerCase().includes(searchKeyword.toLowerCase()) ||
       c.conflict_type_name.toLowerCase().includes(searchKeyword.toLowerCase());
-    return severityMatch && typeMatch && keywordMatch;
+    return severityMatch && statusMatch && typeMatch && keywordMatch;
   });
 
   // 冲突类型分布数据（用于图表）
@@ -182,6 +195,82 @@ function ConflictView() {
     }
   };
 
+  // 切换冲突选择
+  const toggleConflictSelection = (conflictId: number) => {
+    setSelectedConflictIds((prev) =>
+      prev.includes(conflictId)
+        ? prev.filter((id) => id !== conflictId)
+        : [...prev, conflictId]
+    );
+  };
+
+  // 全选/取消全选
+  const toggleSelectAll = () => {
+    if (selectedConflictIds.length === filteredConflicts.length) {
+      setSelectedConflictIds([]);
+    } else {
+      setSelectedConflictIds(filteredConflicts.map((c) => c.conflict_id || c.id));
+    }
+  };
+
+  // 批量解决
+  const handleBatchResolve = async () => {
+    if (selectedConflictIds.length === 0 || !taskId) return;
+    setBatchActionLoading(true);
+    try {
+      await batchResolveConflicts(taskId, selectedConflictIds, '批量解决');
+      const count = selectedConflictIds.length;
+      showToast(`已批量解决 ${count} 项冲突${statusFilter === 'pending' ? '（可切换到"全部"或"已解决"查看）' : ''}`, 'success');
+      setSelectedConflictIds([]);
+      // 如果当前筛选"未解决"，批量解决后自动切换到"全部"以便查看结果
+      if (statusFilter === 'pending') {
+        setStatusFilter('all');
+      }
+      fetchData();
+    } catch (error: any) {
+      console.error('批量解决失败:', error);
+      showToast(error.message || '批量解决失败', 'error');
+    } finally {
+      setBatchActionLoading(false);
+    }
+  };
+
+  // 批量忽略低风险
+  const handleBatchIgnoreLowRisk = async () => {
+    if (!taskId) return;
+    setBatchActionLoading(true);
+    try {
+      const result: any = await batchIgnoreLowRisk(taskId, 'low');
+      const count = result?.resolved_count || 0;
+      showToast(`已忽略 ${count} 项低风险冲突${statusFilter === 'pending' ? '（可切换到"全部"或"已解决"查看）' : ''}`, 'success');
+      setSelectedConflictIds([]);
+      // 如果当前筛选"未解决"，批量忽略后自动切换到"全部"以便查看结果
+      if (statusFilter === 'pending') {
+        setStatusFilter('all');
+      }
+      fetchData();
+    } catch (error: any) {
+      console.error('批量忽略失败:', error);
+      showToast(error.message || '批量忽略失败', 'error');
+    } finally {
+      setBatchActionLoading(false);
+    }
+  };
+
+  // 重新检测
+  const handleRedetect = async () => {
+    if (!taskId) return;
+    try {
+      await redetectConflicts(taskId);
+      showToast('重新检测完成', 'success');
+      setSelectedConflictIds([]);
+      fetchData();
+    } catch (error: any) {
+      console.error('重新检测失败:', error);
+      showToast(error.message || '重新检测失败', 'error');
+    }
+  };
+
   // 按类型分组的冲突数据
   const groupedConflicts = viewMode === 'group'
     ? filteredConflicts.reduce((groups: Record<string, any[]>, conflict) => {
@@ -199,7 +288,7 @@ function ConflictView() {
   };
 
   return (
-    <div className="min-h-full">
+    <div className="h-full flex flex-col">
       <Header
         title="冲突检测"
         actions={
@@ -271,7 +360,7 @@ function ConflictView() {
               variant="ghost"
               size="sm"
               leftIcon={<RefreshCw className="w-4 h-4" />}
-              onClick={fetchData}
+              onClick={handleRedetect}
               className="hidden sm:inline-flex"
             >
               重新检测
@@ -293,7 +382,8 @@ function ConflictView() {
         </div>
       )}
 
-      <div className="page-container space-y-4 sm:space-y-6 px-3 sm:px-4 md:px-6 py-4 sm:py-6">
+      <div className="flex-1 overflow-y-auto overflow-x-hidden">
+        <div className="page-container space-y-4 sm:space-y-6 px-3 sm:px-4 md:px-6 py-4 sm:py-6">
         {/* 加载状态 */}
         {loading && (
           <div className="flex items-center justify-center py-16 sm:py-20">
@@ -329,18 +419,18 @@ function ConflictView() {
           <>
             {/* 项目信息 */}
             {(companyName || reportPeriod || reportTitle) && (
-              <Card className="p-3 sm:p-4 bg-gradient-to-r from-amber-50/50 to-white border-amber-100">
+              <Card className="p-4 sm:p-5 bg-gradient-to-r from-amber-50/50 to-slate-50 border-amber-100">
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                   <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-lg bg-amber-100 flex items-center justify-center flex-shrink-0">
-                      <Target className="w-4 h-4 text-amber-600" />
+                    <div className="w-10 h-10 rounded-xl bg-amber-100 flex items-center justify-center flex-shrink-0">
+                      <Target className="w-5 h-5 text-amber-600" />
                     </div>
                     <div className="min-w-0">
-                      <p className="text-sm font-bold text-slate-800 truncate">
-                        {companyName || reportTitle || '待分析公司'}{reportPeriod && ` · ${reportPeriod}`}
-                      </p>
-                      <p className="text-xs text-slate-500">
-                        勾稽校验共 {conflictData?.total_checked ?? 0} 项，发现 {conflictData?.total_conflicts ?? 0} 处数据不一致
+                      <h2 className="text-base sm:text-lg font-semibold text-slate-900 truncate">
+                        {companyName || reportTitle || '待分析公司'}
+                      </h2>
+                      <p className="text-xs sm:text-sm text-slate-500">
+                        报告期间：{reportPeriod || '--'} · 勾稽校验 {conflictData?.total_checked ?? 0} 项，发现 {conflictData?.total_conflicts ?? 0} 处不一致
                       </p>
                     </div>
                   </div>
@@ -432,7 +522,7 @@ function ConflictView() {
             )}
 
             {/* 筛选栏 */}
-            <Card className="p-3 sm:p-4 space-y-3 sm:space-y-4">
+            <Card className="pt-4 sm:pt-5 pb-3 sm:pb-4 px-3 sm:px-4 space-y-3 sm:space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="overflow-x-auto -mx-1 px-1 sm:overflow-visible sm:mx-0 sm:px-0">
                   <Tabs
@@ -444,15 +534,80 @@ function ConflictView() {
                     className="min-w-max"
                   />
                 </div>
-                <div className="hidden sm:block">
-                  <SearchInput
-                    value={searchKeyword}
-                    onChange={setSearchKeyword}
-                    placeholder="搜索冲突项..."
-                    className="w-full sm:w-64"
-                  />
+                <div className="flex items-center gap-2 sm:gap-3">
+                  <div className="hidden sm:block">
+                    <SearchInput
+                      value={searchKeyword}
+                      onChange={setSearchKeyword}
+                      placeholder="搜索冲突项..."
+                      className="w-full sm:w-64"
+                    />
+                  </div>
+                  <Button
+                    variant={batchMode ? 'primary' : 'secondary'}
+                    size="sm"
+                    leftIcon={<CheckCircle className="w-4 h-4" />}
+                    onClick={() => {
+                      setBatchMode(!batchMode);
+                      if (batchMode) {
+                        setSelectedConflictIds([]);
+                      }
+                    }}
+                  >
+                    {batchMode ? '退出批量' : '批量处理'}
+                  </Button>
                 </div>
               </div>
+
+              {/* 状态筛选 */}
+              <div className="overflow-x-auto -mx-1 px-1 sm:overflow-visible sm:mx-0 sm:px-0">
+                <Tabs
+                  tabs={statusTabs}
+                  activeKey={statusFilter}
+                  onChange={setStatusFilter}
+                  variant="pills"
+                  size="sm"
+                  className="min-w-max"
+                />
+              </div>
+
+              {/* 批量操作工具栏 - 仅在批量模式下显示 */}
+              {batchMode && filteredConflicts.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+                  <div className="flex items-center gap-3">
+                    <label className="flex items-center gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={selectedConflictIds.length === filteredConflicts.length && filteredConflicts.length > 0}
+                        onChange={toggleSelectAll}
+                        className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                      />
+                      <span className="text-sm text-slate-600">
+                        已选 <span className="font-medium text-blue-600">{selectedConflictIds.length}</span> / {filteredConflicts.length}
+                      </span>
+                    </label>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={handleBatchIgnoreLowRisk}
+                      disabled={batchActionLoading || severityCounts.low === 0}
+                    >
+                      忽略全部低风险
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={handleBatchResolve}
+                      disabled={batchActionLoading || selectedConflictIds.length === 0}
+                    >
+                      批量解决
+                    </Button>
+                  </div>
+                </div>
+              )}
+
               <div className="overflow-x-auto -mx-1 px-1 sm:overflow-visible sm:mx-0 sm:px-0">
                 <Tabs
                   tabs={typeTabs}
@@ -537,6 +692,9 @@ function ConflictView() {
                           onClick={() => handleOpenDetail(conflict)}
                           onChapterClick={handleChapterJump}
                           isHighlighted={highlightedType === typeKey}
+                          showCheckbox={batchMode}
+                          selected={selectedConflictIds.includes(conflict.conflict_id || conflict.id)}
+                          onSelectChange={(selected) => toggleConflictSelection(conflict.conflict_id || conflict.id)}
                         />
                       ))}
                     </div>
@@ -552,12 +710,16 @@ function ConflictView() {
                     conflict={conflict}
                     onClick={() => handleOpenDetail(conflict)}
                     onChapterClick={handleChapterJump}
+                    showCheckbox={batchMode}
+                    selected={selectedConflictIds.includes(conflict.conflict_id || conflict.id)}
+                    onSelectChange={(selected) => toggleConflictSelection(conflict.conflict_id || conflict.id)}
                   />
                 ))}
               </div>
             )}
           </>
         )}
+        </div>
       </div>
 
       {/* 详情弹窗 */}
@@ -649,7 +811,7 @@ function ConflictView() {
                     </span>
                   )}
                 </div>
-                <div className="p-4 space-y-4">
+                <div className="p-4 space-y-4 sm:space-y-5">
                   {/* 来源报表 */}
                   {selectedConflict.source_statements && selectedConflict.source_statements.length > 0 && (
                     <div>
@@ -704,18 +866,18 @@ function ConflictView() {
                   {/* 检测方法 */}
                   {selectedConflict.check_method && (
                     <div>
-                      <p className="text-xs font-medium text-slate-500 mb-1">检测方法</p>
-                      <p className="text-sm text-slate-700">{selectedConflict.check_method}</p>
+                      <p className="text-xs font-medium text-slate-500 mb-1.5">检测方法</p>
+                      <p className="text-sm text-slate-700 leading-relaxed">{selectedConflict.check_method}</p>
                     </div>
                   )}
 
                   {/* 采集与验证信息 */}
-                  <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+                  <div className="grid grid-cols-2 gap-3 sm:gap-4 pt-3 border-t border-slate-100">
                     {selectedConflict.collected_at && (
                       <div className="flex items-start gap-2">
                         <Clock className="w-4 h-4 text-slate-400 mt-0.5 flex-shrink-0" />
                         <div>
-                          <p className="text-xs text-slate-500">检测时间</p>
+                          <p className="text-xs text-slate-500 mb-0.5">检测时间</p>
                           <p className="text-sm text-slate-700">{selectedConflict.collected_at}</p>
                         </div>
                       </div>
@@ -724,7 +886,7 @@ function ConflictView() {
                       <div className="flex items-start gap-2">
                         <User className="w-4 h-4 text-slate-400 mt-0.5 flex-shrink-0" />
                         <div>
-                          <p className="text-xs text-slate-500">责任人</p>
+                          <p className="text-xs text-slate-500 mb-0.5">责任人</p>
                           <p className="text-sm text-slate-700">{selectedConflict.responsible_person}</p>
                         </div>
                       </div>
@@ -737,8 +899,8 @@ function ConflictView() {
                           <AlertCircle className="w-4 h-4 text-amber-500 mt-0.5 flex-shrink-0" />
                         )}
                         <div>
-                          <p className="text-xs text-slate-500">验证状态</p>
-                          <p className="text-sm text-slate-700">
+                          <p className="text-xs text-slate-500 mb-0.5">验证状态</p>
+                          <p className="text-sm text-slate-700 leading-relaxed">
                             {selectedConflict.verification_status === 'auto_verified' ? '自动验证通过' :
                              selectedConflict.verification_status === 'verified' ? '已验证' :
                              selectedConflict.verification_status === 'needs_review' ? '待人工复核' :
@@ -752,7 +914,7 @@ function ConflictView() {
                       <div className="flex items-start gap-2">
                         <CheckCircle className="w-4 h-4 text-slate-400 mt-0.5 flex-shrink-0" />
                         <div>
-                          <p className="text-xs text-slate-500">验证时间</p>
+                          <p className="text-xs text-slate-500 mb-0.5">验证时间</p>
                           <p className="text-sm text-slate-700">{selectedConflict.verified_at}</p>
                         </div>
                       </div>

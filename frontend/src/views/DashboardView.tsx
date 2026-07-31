@@ -199,7 +199,7 @@ function DashboardView() {
   };
 
   return (
-    <div className="min-h-full">
+    <div className="h-full flex flex-col">
       <Header
         title="指标看板"
         actions={
@@ -293,7 +293,8 @@ function DashboardView() {
         }
       />
 
-      <div className="page-container space-y-4 sm:space-y-6 px-3 sm:px-4 md:px-6 py-4 sm:py-6" ref={pageContainerRef}>
+      <div className="flex-1 overflow-y-auto overflow-x-hidden">
+        <div className="page-container space-y-4 sm:space-y-6 px-3 sm:px-4 md:px-6 py-4 sm:py-6" ref={pageContainerRef}>
         {/* 项目信息概览 */}
         {(companyName || reportPeriod || reportTitle) && (
           <Card className="p-4 sm:p-5 bg-gradient-to-r from-primary-50/50 to-slate-50 border-primary-100">
@@ -539,6 +540,7 @@ function DashboardView() {
             </div>
           )
         )}
+        </div>
       </div>
 
       {/* 指标详情弹窗 */}

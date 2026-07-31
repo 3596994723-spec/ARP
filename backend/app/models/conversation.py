@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import String, Integer, Text, DateTime, ForeignKey
+from sqlalchemy import String, Integer, Text, DateTime, ForeignKey, Boolean
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database import Base
 from app.models.mixins import TimestampMixin
@@ -11,6 +11,7 @@ class Conversation(TimestampMixin, Base):
     task_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("upload_tasks.id"), nullable=True)
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     last_message_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    is_pinned: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     
     messages = relationship("ChatMessage", back_populates="conversation")
 

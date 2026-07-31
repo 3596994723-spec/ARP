@@ -317,3 +317,166 @@ async def get_financial_items(
         "items": items_data,
         "message": None if items_data else "暂无科目数据，请先上传文件并完成解析"
     })
+
+
+from pydantic import BaseModel
+from typing import Optional
+
+
+class UpdateMappingRequest(BaseModel):
+    subject_name_std: Optional[str] = None
+    normalized_value: Optional[float] = None
+    subject_category: Optional[str] = None
+    remark: Optional[str] = None
+
+
+class BatchUpdateMappingRequest(BaseModel):
+    updates: list[dict]
+
+
+@router.put("/tasks/{task_id}/items/{item_id}/mapping")
+async def update_item_mapping(
+    task_id: int,
+    item_id: int,
+    request: UpdateMappingRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """手动修正单个科目映射"""
+    from app.models import FinancialItem
+    
+    task = db.query(UploadTask).filter(
+        UploadTask.id == task_id,
+        UploadTask.user_id == current_user.id
+    ).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    
+    item = db.query(FinancialItem).filter(
+        FinancialItem.id == item_id,
+        FinancialItem.task_id == task_id,
+        FinancialItem.is_deleted == False
+    ).first()
+    
+    if not item:
+        raise HTTPException(status_code=404, detail="科目不存在")
+    
+    if request.subject_name_std is not None:
+        item.subject_name_std = request.subject_name_std
+    if request.normalized_value is not None:
+        item.normalized_value = request.normalized_value
+    if request.subject_category is not None:
+        item.subject_category = request.subject_category
+    if request.remark is not None:
+        item.remark = request.remark
+    
+    item.mapping_source = 'manual'
+    item.mapping_confidence = 1.0
+    
+    db.commit()
+    
+    return success_response({
+        "item_id": item.id,
+        "subject_name_raw": item.subject_name_raw,
+        "subject_name_std": item.subject_name_std,
+        "normalized_value": item.normalized_value,
+        "subject_category": item.subject_category,
+        "mapping_source": item.mapping_source,
+        "remark": item.remark
+    })
+
+
+@router.put("/tasks/{task_id}/items/batch-mapping")
+async def batch_update_item_mapping(
+    task_id: int,
+    request: BatchUpdateMappingRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """批量修正科目映射"""
+    from app.models import FinancialItem
+    
+    task = db.query(UploadTask).filter(
+        UploadTask.id == task_id,
+        UploadTask.user_id == current_user.id
+    ).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    
+    updated_count = 0
+    updated_items = []
+    
+    for update_data in request.updates:
+        item_id = update_data.get('item_id')
+        if not item_id:
+            continue
+        
+        item = db.query(FinancialItem).filter(
+            FinancialItem.id == item_id,
+            FinancialItem.task_id == task_id,
+            FinancialItem.is_deleted == False
+        ).first()
+        
+        if not item:
+            continue
+        
+        if 'subject_name_std' in update_data:
+            item.subject_name_std = update_data['subject_name_std']
+        if 'normalized_value' in update_data:
+            item.normalized_value = update_data['normalized_value']
+        if 'subject_category' in update_data:
+            item.subject_category = update_data['subject_category']
+        if 'remark' in update_data:
+            item.remark = update_data['remark']
+        
+        item.mapping_source = 'manual'
+        item.mapping_confidence = 1.0
+        
+        updated_count += 1
+        updated_items.append({
+            "item_id": item.id,
+            "subject_name_raw": item.subject_name_raw,
+            "subject_name_std": item.subject_name_std,
+        })
+    
+    db.commit()
+    
+    return success_response({
+        "task_id": task_id,
+        "updated_count": updated_count,
+        "updated_items": updated_items
+    })
+
+
+@router.post("/tasks/{task_id}/reparse")
+async def reparse_task(
+    task_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """重新解析任务（手动修正后触发）"""
+    task = db.query(UploadTask).filter(
+        UploadTask.id == task_id,
+        UploadTask.user_id == current_user.id
+    ).first()
+    
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    
+    task.task_status = 'pending'
+    task.progress_percent = 0
+    task.current_stage = None
+    task.error_message = None
+    
+    db.commit()
+    
+    from app.services.analysis_service import get_analysis_service
+    analysis_service = get_analysis_service()
+    import asyncio
+    asyncio.create_task(analysis_service.run_analysis_pipeline(task_id))
+    
+    return success_response({
+        "task_id": task_id,
+        "task_status": 'pending',
+        "message": "已开始重新解析"
+    })

@@ -1,18 +1,11 @@
-import { Sparkles, Bot, Layers, Cpu, HelpCircle, Upload, BarChart3, FileText, CheckCircle2 } from 'lucide-react';
+import { Sparkles, Bot, Layers, Cpu, HelpCircle, Upload, BarChart3, FileText, CheckCircle2, Loader2 } from 'lucide-react';
+import type { QuickQuestion } from '@/api/chat';
 
 interface WelcomeScreenProps {
   onQuestionClick: (question: string) => void;
+  quickQuestions?: QuickQuestion[];
+  isLoading?: boolean;
 }
-
-// 快捷问题列表
-const quickQuestions = [
-  { id: 'q1', text: '支持哪些格式的报表？' },
-  { id: 'q2', text: '怎么使用审报通？' },
-  { id: 'q3', text: '什么是勾稽校验？' },
-  { id: 'q4', text: '可以分析哪些财务指标？' },
-  { id: 'q5', text: '如何查看数据来源？' },
-  { id: 'q6', text: '报告可以导出吗？' },
-];
 
 // 技术亮点
 const techHighlights = [
@@ -36,7 +29,7 @@ const techHighlights = [
   },
 ];
 
-function WelcomeScreen({ onQuestionClick }: WelcomeScreenProps) {
+function WelcomeScreen({ onQuestionClick, quickQuestions, isLoading }: WelcomeScreenProps) {
   return (
     <div className="flex items-center justify-center h-full overflow-y-auto">
       <div className="text-center max-w-xl mx-auto px-6 py-10">
@@ -63,16 +56,26 @@ function WelcomeScreen({ onQuestionClick }: WelcomeScreenProps) {
 
         {/* 快捷问题 - 简洁按钮列表 */}
         <div className="flex flex-col gap-2 mb-8 text-left">
-          {quickQuestions.map((q) => (
-            <button
-              key={q.id}
-              onClick={() => onQuestionClick(q.text)}
-              className="w-full flex items-center gap-3 px-4 py-3 rounded-btn bg-white border border-slate-200 text-sm text-slate-700 hover:border-primary-300 hover:bg-primary-50/50 hover:text-primary-700 transition-all duration-150 active:scale-[0.98]"
-            >
-              <HelpCircle className="w-4 h-4 text-slate-400 flex-shrink-0" />
-              <span>{q.text}</span>
-            </button>
-          ))}
+          {isLoading ? (
+            <div className="flex items-center justify-center py-6">
+              <Loader2 className="w-5 h-5 text-primary-500 animate-spin" />
+              <span className="ml-2 text-sm text-slate-500">加载推荐问题...</span>
+            </div>
+          ) : quickQuestions && quickQuestions.length > 0 ? (
+            quickQuestions.map((q) => (
+              <button
+                key={q.id}
+                onClick={() => onQuestionClick(q.text)}
+                className="w-full flex items-center gap-3 px-4 py-3 rounded-btn bg-white border border-slate-200 text-sm text-slate-700 hover:border-primary-300 hover:bg-primary-50/50 hover:text-primary-700 transition-all duration-150 active:scale-[0.98]"
+              >
+                <HelpCircle className="w-4 h-4 text-slate-400 flex-shrink-0" />
+                <span className="flex-1 text-left">{q.text}</span>
+                {q.category && (
+                  <span className="text-xs text-slate-400 flex-shrink-0">{q.category}</span>
+                )}
+              </button>
+            ))
+          ) : null}
         </div>
 
         {/* 使用流程 - 新手引导 */}

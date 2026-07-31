@@ -96,7 +96,7 @@ class LoginRequest(BaseModel):
 
 class RegisterRequest(BaseModel):
     username: str
-    email: str | None = None
+    email: EmailStr | None = None
     password: str
     nickname: str | None = None
     company: str | None = None

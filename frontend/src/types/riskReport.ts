@@ -105,6 +105,7 @@ export interface RiskReportDetail {
 // 风险分析报告列表项
 export interface RiskReportItem {
   report_id: number;
+  task_id?: number;
   report_title: string;
   report_type: 'risk';
   report_type_name: string;
