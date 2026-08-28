@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { HelpCircle, Search } from 'lucide-react';
+import { HelpCircle, Search, Sparkles } from 'lucide-react';
 import { useChatStore } from '@/stores/useChatStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { useReportStore } from '@/stores/useReportStore';
@@ -143,17 +143,17 @@ function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
                       onActionClick={handleActionClick}
                       onRetry={isError && message.error_retryable ? retryLastMessage : undefined}
                     />
-                    {/* 只有一条AI欢迎消息时，显示快捷问题 */}
-                    {messages.length === 1 && message.role === 'assistant' && !isLoading && (
-                      <div className="mt-4 ml-12 flex flex-col gap-2">
-                        {quickQuestions.map((q) => (
+                    {/* 只有一条AI欢迎消息时，显示快捷问题（最多3个，突出重点） */}
+                    {messages.length === 1 && message.role === 'assistant' && !isLoading && quickQuestions.length > 0 && (
+                      <div className="mt-4 ml-12 flex flex-wrap gap-2">
+                        {quickQuestions.slice(0, 3).map((q) => (
                           <button
                             key={q.id}
                             onClick={() => handleQuestionClick(q.text)}
-                            className="w-fit flex items-center gap-2 px-4 py-2.5 rounded-lg bg-white border border-slate-200 text-sm text-slate-700 hover:border-primary-300 hover:bg-primary-50/50 hover:text-primary-700 transition-all duration-150 active:scale-[0.98]"
+                            className="group flex items-center gap-2 px-4 py-2 rounded-full bg-slate-50 border border-slate-200 text-sm text-slate-600 hover:border-primary-300 hover:bg-primary-50 hover:text-primary-600 transition-all duration-150 active:scale-[0.97]"
                           >
-                            <HelpCircle className="w-4 h-4 text-slate-400 flex-shrink-0" />
-                            <span>{q.text}</span>
+                            <Sparkles className="w-3.5 h-3.5 text-slate-400 group-hover:text-primary-500 flex-shrink-0 transition-colors" />
+                            <span className="font-medium">{q.text}</span>
                           </button>
                         ))}
                       </div>

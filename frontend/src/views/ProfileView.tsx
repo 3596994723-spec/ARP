@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Building2, Mail, User as UserIcon, Lock, CheckCircle, AlertCircle, Database, Trash2, UserX, FileText, MessageSquare, BarChart3, Upload } from 'lucide-react';
+import { Building2, Mail, User as UserIcon, Lock, CheckCircle, AlertCircle, Database, Trash2, UserX, FileText, MessageSquare, BarChart3, Upload, LogOut, Info } from 'lucide-react';
 import Header from '@/components/layout/Header';
 import Card from '@/components/common/Card';
 import Button from '@/components/common/Button';
@@ -7,7 +7,7 @@ import Tabs from '@/components/common/Tabs';
 import Modal from '@/components/common/Modal';
 import { useAuthStore } from '@/stores/useAuthStore';
 import { useUploadStore } from '@/stores/useUploadStore';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 
 function ProfileView() {
   const { user, updateProfile, changePassword, loading, error, clearError, getUserDataStats, clearUserData, deleteAccount, logout } = useAuthStore();
@@ -63,6 +63,11 @@ function ProfileView() {
       setDataStats(stats);
     }
     setStatsLoading(false);
+  };
+
+  const handleLogout = () => {
+    logout();
+    navigate('/login');
   };
 
   // 处理基本信息提交
@@ -209,6 +214,13 @@ function ProfileView() {
                   )}
                 </div>
               </div>
+              <Link
+                to="/about"
+                className="flex items-center gap-1.5 px-3 py-2 text-sm text-slate-500 hover:text-primary-600 hover:bg-primary-50 rounded-lg transition-colors flex-shrink-0"
+              >
+                <Info className="w-4 h-4" />
+                <span className="hidden sm:inline">关于</span>
+              </Link>
             </div>
           </Card.Body>
         </Card>
@@ -422,6 +434,32 @@ function ProfileView() {
                   >
                     <Trash2 className="w-4 h-4" />
                     清空数据
+                  </Button>
+                </div>
+
+                {/* 分割线 */}
+                <div className="border-t border-slate-100" />
+
+                {/* 退出登录 */}
+                <div className="space-y-3">
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-slate-50 text-slate-600 flex items-center justify-center flex-shrink-0">
+                      <LogOut className="w-5 h-5" />
+                    </div>
+                    <div className="flex-1">
+                      <h4 className="text-sm font-semibold text-slate-800">退出登录</h4>
+                      <p className="text-xs text-slate-500 mt-1">
+                        退出当前账号，返回登录页面。您的数据将保留在服务器上。
+                      </p>
+                    </div>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={handleLogout}
+                  >
+                    <LogOut className="w-4 h-4" />
+                    退出登录
                   </Button>
                 </div>
 

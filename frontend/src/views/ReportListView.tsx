@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
-import { FileText, Plus, Grid3X3, List, AlertTriangle, BarChart3, Trash2 } from 'lucide-react';
+import { FileText, Plus, Grid3X3, List, AlertTriangle, BarChart3, Trash2, GitCompare } from 'lucide-react';
 import Header from '@/components/layout/Header';
 import ReportCard from '@/components/report/ReportCard';
 import Card from '@/components/common/Card';
@@ -14,6 +14,7 @@ import EmptyState from '@/components/common/EmptyState';
 import Skeleton from '@/components/common/Skeleton';
 import type { RiskLevel } from '@/types';
 import clsx from 'clsx';
+import ReportComparePanel from '@/components/report/ReportComparePanel';
 
 type ReportType = 'financial' | 'risk';
 
@@ -77,6 +78,21 @@ function ReportListView() {
   const { showToast } = useUIStore();
 
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
+
+  // 多期对比模式
+  const compareMode = searchParams.get('compare') === '1' && reportType === 'financial';
+
+  const handleEnterCompare = () => {
+    const newParams = new URLSearchParams(searchParams);
+    newParams.set('compare', '1');
+    setSearchParams(newParams, { replace: true });
+  };
+
+  const handleExitCompare = () => {
+    const newParams = new URLSearchParams(searchParams);
+    newParams.delete('compare');
+    setSearchParams(newParams, { replace: true });
+  };
 
   // 删除确认弹窗状态
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
@@ -333,14 +349,25 @@ function ReportListView() {
         {/* 筛选栏 */}
         <Card className="p-3 md:p-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 md:gap-4">
-            <div className="overflow-x-auto -mx-1 px-1 sm:overflow-visible sm:mx-0 sm:px-0">
-              <Tabs
-                tabs={statusTabs}
-                activeKey={statusFilter}
-                onChange={handleStatusChange}
-                variant="pills"
-                size="sm"
-              />
+            <div className="flex items-center gap-3 flex-wrap">
+              {!isRisk && (
+                <button
+                  onClick={handleEnterCompare}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-primary-600 bg-primary-50 rounded-lg hover:bg-primary-100 transition-colors flex-shrink-0"
+                >
+                  <GitCompare className="w-4 h-4" />
+                  多期对比
+                </button>
+              )}
+              <div className="overflow-x-auto -mx-1 px-1 sm:overflow-visible sm:mx-0 sm:px-0 flex-1 min-w-0">
+                <Tabs
+                  tabs={statusTabs}
+                  activeKey={statusFilter}
+                  onChange={handleStatusChange}
+                  variant="pills"
+                  size="sm"
+                />
+              </div>
             </div>
             <div className="flex items-center gap-2 md:gap-3">
               <SearchInput
@@ -377,6 +404,14 @@ function ReportListView() {
           </div>
         </Card>
 
+        {/* 多期对比面板 */}
+        {compareMode && (
+          <ReportComparePanel onBack={handleExitCompare} />
+        )}
+
+        {/* 统计信息 + 报告列表（非对比模式时显示） */}
+        {!compareMode && (
+          <>
         {/* 统计信息 */}
         <div className="flex items-center justify-between text-xs md:text-sm">
           <span className="text-slate-500">
@@ -535,6 +570,8 @@ function ReportListView() {
               ))}
             </div>
           )
+        )}
+          </>
         )}
         </div>
       </div>

@@ -188,14 +188,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           },
         ],
         activeConversationId: 1,
-        messages: [
-          {
-            id: ++messageIdCounter,
-            role: 'assistant',
-            content: '您好！我是审报通财务分析助手。请问有什么可以帮您的？',
-            timestamp: new Date().toISOString(),
-          },
-        ],
+        messages: [],
       });
     }
   },
@@ -208,14 +201,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         conversations: [newConv, ...state.conversations],
         activeConversationId: newConv.id,
         activeTaskId: taskId || null,
-        messages: [
-          {
-            id: ++messageIdCounter,
-            role: 'assistant',
-            content: '您好！我是审报通财务分析助手。请问有什么可以帮您的？',
-            timestamp: new Date().toISOString(),
-          },
-        ],
+        messages: [],
         isLoading: false,
       }));
       return newConv.id;
@@ -232,14 +218,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       set((state) => ({
         conversations: [newConv, ...state.conversations],
         activeConversationId: newId,
-        messages: [
-          {
-            id: ++messageIdCounter,
-            role: 'assistant',
-            content: '您好！我是审报通财务分析助手。请问有什么可以帮您的？',
-            timestamp: new Date().toISOString(),
-          },
-        ],
+        messages: [],
         isLoading: false,
         error: error.message,
       }));
@@ -257,28 +236,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
         messages:
           messages.length > 0
             ? messages
-            : [
-                {
-                  id: ++messageIdCounter,
-                  role: 'assistant',
-                  content: '您好！我是审报通财务分析助手。请问有什么可以帮您的？',
-                  timestamp: new Date().toISOString(),
-                },
-              ],
+            : [],
         isLoading: false,
         activeTaskId: conv?.task_id || null,
       });
     } catch (error: any) {
       console.error('加载对话消息失败:', error);
       set({
-        messages: [
-          {
-            id: ++messageIdCounter,
-            role: 'assistant',
-            content: '您好！我是审报通财务分析助手。请问有什么可以帮您的？',
-            timestamp: new Date().toISOString(),
-          },
-        ],
+        messages: [],
         isLoading: false,
         error: error.message,
       });

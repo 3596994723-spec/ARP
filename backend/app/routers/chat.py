@@ -609,7 +609,11 @@ async def send_message(
                                 try:
                                     kb = await get_knowledge_base_async()
                                     if kb.is_ready:
-                                        results = await kb.search(request.content, top_k=settings.RAG_TOP_K)
+                                        results = await kb.search_with_rerank(
+                                            request.content, 
+                                            top_k=settings.RAG_TOP_K,
+                                            use_hybrid=True
+                                        )
                                         return kb, results
                                     return kb, []
                                 except Exception:
@@ -619,7 +623,7 @@ async def send_message(
                             kb, rag_results = result
                             if kb and rag_results:
                                 rag_context = kb.format_context(rag_results)
-                                logger.info(f"[Chat SSE] RAG检索完成，命中 {len(rag_results)} 条知识")
+                                logger.info(f"[Chat SSE] RAG混合检索完成，命中 {len(rag_results)} 条知识")
                                 # 发送 rag_result 事件给前端
                                 yield {
                                     "event": "rag_result",
@@ -629,7 +633,7 @@ async def send_message(
                                                 "title": r["title"],
                                                 "content": r["content"],
                                                 "source": r["source"],
-                                                "similarity": r["similarity"],
+                                                "similarity": r.get("rerank_score", r["similarity"]),
                                                 "category": r["category"],
                                             }
                                             for r in rag_results
@@ -1148,3 +1152,291 @@ async def get_quick_questions(
         "has_task_context": False,
         "task_id": None
     })
+
+
+@router.post("/conversations/{conversation_id}/analyze-clarification")
+async def analyze_clarification_needed(
+    conversation_id: int,
+    content: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """
+    分析用户输入是否需要澄清/追问
+    
+    在用户输入消息前预先分析，如果信息不足则主动追问。
+    """
+    conv = db.query(Conversation).filter(
+        Conversation.id == conversation_id,
+        Conversation.user_id == current_user.id,
+        Conversation.is_deleted == False
+    ).first()
+    
+    if not conv:
+        raise HTTPException(status_code=404, detail="对话不存在")
+    
+    try:
+        agent_engine = get_agent_engine()
+        result = await agent_engine.analyze_dialogue_repair(
+            user_input=content,
+            conversation_id=str(conversation_id),
+            user_id=current_user.id,
+            db=db
+        )
+        
+        return success_response(result)
+    except Exception as e:
+        logger.error(f"[Chat] 分析澄清需求失败: {e}", exc_info=True)
+        return success_response({
+            "needs_repair": False,
+            "repair_type": "none",
+            "clarification_question": "",
+            "intent_result": {"intent": "unknown", "confidence": 0.0}
+        })
+
+
+@router.get("/profile")
+async def get_user_profile(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """获取用户画像信息"""
+    from app.services.memory_service import get_memory_service
+    from app.models import UserProfile
+    
+    memory_service = get_memory_service()
+    profile = memory_service.get_or_create_profile(db, current_user.id)
+    
+    profile_dict = {
+        "user_id": profile.user_id,
+        "industry": profile.industry,
+        "role": profile.role,
+        "company_size": profile.company_size,
+        "communication_style": profile.communication_style,
+        "detail_level": profile.detail_level,
+        "analysis_preferences": json.loads(profile.analysis_preferences) if profile.analysis_preferences else {},
+        "frequently_used_metrics": json.loads(profile.frequently_used_metrics) if profile.frequently_used_metrics else [],
+        "stats": {
+            "total_conversations": profile.total_conversations,
+            "total_reports_generated": profile.total_reports_generated,
+            "total_tools_called": profile.total_tools_called,
+        },
+        "last_active_at": profile.last_active_at,
+        "preferences_updated_at": profile.preferences_updated_at,
+        "created_at": profile.created_at.isoformat() if profile.created_at else "",
+        "updated_at": profile.updated_at.isoformat() if profile.updated_at else ""
+    }
+    
+    return success_response(profile_dict)
+
+
+@router.put("/profile")
+async def update_user_profile(
+    industry: str | None = None,
+    role: str | None = None,
+    company_size: str | None = None,
+    communication_style: str | None = None,
+    detail_level: str | None = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """更新用户画像偏好"""
+    from app.services.memory_service import get_memory_service
+    
+    memory_service = get_memory_service()
+    
+    update_data = {}
+    if industry is not None:
+        update_data["industry"] = industry
+    if role is not None:
+        update_data["role"] = role
+    if company_size is not None:
+        update_data["company_size"] = company_size
+    if communication_style is not None:
+        update_data["communication_style"] = communication_style
+    if detail_level is not None:
+        update_data["detail_level"] = detail_level
+    
+    if not update_data:
+        raise HTTPException(status_code=400, detail="没有提供需要更新的字段")
+    
+    profile = memory_service.update_profile_preferences(db, current_user.id, **update_data)
+    
+    return success_response({
+        "message": "用户画像已更新",
+        "user_id": profile.user_id
+    })
+
+
+@router.get("/memories")
+async def list_user_memories(
+    memory_type: str | None = None,
+    page: int = 1,
+    page_size: int = 20,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """获取用户记忆列表"""
+    from app.services.memory_service import get_memory_service
+    
+    memory_service = get_memory_service()
+    memories, total = memory_service.get_all_memories(
+        db, current_user.id,
+        memory_type=memory_type,
+        page=page,
+        page_size=page_size
+    )
+    
+    return success_response({
+        "items": memories,
+        "total": total,
+        "page": page,
+        "page_size": page_size
+    })
+
+
+@router.post("/memories")
+async def add_user_memory(
+    memory_type: str,
+    title: str,
+    content: str,
+    importance: float = 0.5,
+    tags: str | None = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """手动添加用户记忆"""
+    from app.services.memory_service import get_memory_service
+    
+    valid_types = ["preference", "fact", "insight", "interaction"]
+    if memory_type not in valid_types:
+        raise HTTPException(status_code=400, detail=f"记忆类型必须是: {', '.join(valid_types)}")
+    
+    if not title.strip():
+        raise HTTPException(status_code=400, detail="标题不能为空")
+    if not content.strip():
+        raise HTTPException(status_code=400, detail="内容不能为空")
+    
+    tag_list = tags.split(",") if tags else None
+    
+    memory_service = get_memory_service()
+    memory = memory_service.add_memory(
+        db, current_user.id,
+        memory_type=memory_type,
+        title=title.strip(),
+        content=content.strip(),
+        importance=min(max(importance, 0.0), 1.0),
+        tags=tag_list
+    )
+    
+    return success_response({
+        "id": memory.id,
+        "message": "记忆添加成功"
+    })
+
+
+@router.delete("/memories/{memory_id}")
+async def delete_user_memory(
+    memory_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """删除用户记忆"""
+    from app.services.memory_service import get_memory_service
+    
+    memory_service = get_memory_service()
+    success = memory_service.delete_memory(db, memory_id, current_user.id)
+    
+    if not success:
+        raise HTTPException(status_code=404, detail="记忆不存在")
+    
+    return success_response({"message": "记忆已删除"})
+
+
+@router.get("/memories/search")
+async def search_user_memories(
+    q: str,
+    top_k: int = 5,
+    memory_type: str | None = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """搜索用户记忆"""
+    from app.services.memory_service import get_memory_service
+    
+    if not q.strip():
+        return success_response([])
+    
+    memory_service = get_memory_service()
+    
+    memory_types = [memory_type] if memory_type else None
+    memories = memory_service.search_memories(
+        db, current_user.id, q,
+        top_k=top_k,
+        memory_types=memory_types
+    )
+    
+    return success_response(memories)
+
+
+@router.get("/conversations/{conversation_id}/summary")
+async def get_conversation_summary(
+    conversation_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """获取会话摘要"""
+    conv = db.query(Conversation).filter(
+        Conversation.id == conversation_id,
+        Conversation.user_id == current_user.id,
+        Conversation.is_deleted == False
+    ).first()
+    
+    if not conv:
+        raise HTTPException(status_code=404, detail="对话不存在")
+    
+    from app.models import UserConversationSummary
+    
+    summary = db.query(UserConversationSummary).filter(
+        UserConversationSummary.conversation_id == conversation_id,
+        UserConversationSummary.user_id == current_user.id,
+        UserConversationSummary.is_deleted == False
+    ).first()
+    
+    if summary:
+        return success_response({
+            "id": summary.id,
+            "conversation_id": summary.conversation_id,
+            "summary": summary.summary,
+            "key_topics": json.loads(summary.key_topics) if summary.key_topics else [],
+            "key_findings": json.loads(summary.key_findings) if summary.key_findings else [],
+            "user_intent": summary.user_intent,
+            "message_count": summary.message_count,
+            "duration_seconds": summary.duration_seconds,
+            "created_at": summary.created_at.isoformat() if summary.created_at else "",
+            "updated_at": summary.updated_at.isoformat() if summary.updated_at else ""
+        })
+    else:
+        from app.services.memory_service import get_memory_service
+        memory_service = get_memory_service()
+        result = await memory_service.generate_conversation_summary(
+            db, conversation_id, current_user.id
+        )
+        return success_response(result or {})
+
+
+@router.get("/conversation-summaries")
+async def list_conversation_summaries(
+    limit: int = 10,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """获取用户的会话摘要列表"""
+    from app.services.memory_service import get_memory_service
+    
+    memory_service = get_memory_service()
+    summaries = memory_service.get_conversation_summaries(
+        db, current_user.id, limit=limit
+    )
+    
+    return success_response(summaries)

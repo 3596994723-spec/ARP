@@ -479,12 +479,15 @@ function RegisterView() {
             </form>
 
             {/* 登录链接 */}
-            <p className="text-center text-sm text-slate-500">
-              已有账号？
-              <Link to="/login" className="text-primary-600 hover:text-primary-700 font-medium ml-1">
+            <div className="flex items-center justify-center gap-3 pt-2">
+              <span className="text-sm text-slate-500">已有账号？</span>
+              <Link
+                to="/login"
+                className="px-4 py-1.5 text-sm font-medium text-primary-600 bg-primary-50 hover:bg-primary-100 rounded-lg transition-colors"
+              >
                 立即登录
               </Link>
-            </p>
+            </div>
           </div>
         </div>
       </div>

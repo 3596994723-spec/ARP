@@ -1715,3 +1715,160 @@ async def download_report(
     # 否则调用导出接口生成
     export_request = ExportReportRequest(format=format)
     return await export_report(report_id, export_request, current_user, db)
+
+
+@router.get("/compare/available-reports")
+async def get_available_compare_reports(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """获取可用于多期对比的报告列表"""
+    reports = db.query(Report).join(
+        UploadTask, Report.task_id == UploadTask.id
+    ).filter(
+        Report.is_deleted == False,
+        Report.generation_status == "completed",
+        UploadTask.user_id == current_user.id
+    ).order_by(Report.created_at.desc()).all()
+    
+    items = []
+    type_names = {"standard": "标准报告", "detailed": "详细报告", "brief": "简版报告"}
+    
+    for r in reports:
+        task = r.task
+        metric_count = db.query(MetricsResult).filter(MetricsResult.task_id == r.task_id).count()
+        
+        if metric_count == 0:
+            continue
+        
+        items.append({
+            "id": str(r.id),
+            "name": r.report_title,
+            "period": type_names.get(r.report_type, r.report_type),
+            "year": task.report_period[:4] if task and task.report_period and len(task.report_period) >= 4 else 0,
+            "company": task.company_name if task else "",
+            "createTime": r.created_at.strftime("%Y-%m-%d") if r.created_at else "",
+            "task_id": r.task_id,
+            "report_period": task.report_period if task else "",
+        })
+    
+    return success_response({
+        "items": items,
+        "total": len(items)
+    })
+
+
+@router.post("/compare")
+async def compare_reports(
+    body: dict,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """多期报告对比分析"""
+    report_ids = body.get("report_ids", [])
+    
+    if not report_ids or len(report_ids) < 2:
+        raise HTTPException(status_code=400, detail="请至少选择2份报告进行对比")
+    
+    if len(report_ids) > 4:
+        raise HTTPException(status_code=400, detail="最多只能选择4份报告进行对比")
+    
+    reports = db.query(Report).join(
+        UploadTask, Report.task_id == UploadTask.id
+    ).filter(
+        Report.id.in_(report_ids),
+        Report.is_deleted == False,
+        Report.generation_status == "completed",
+        UploadTask.user_id == current_user.id
+    ).all()
+    
+    if len(reports) < 2:
+        raise HTTPException(status_code=400, detail="有效的报告数量不足2份")
+    
+    task_ids = [r.task_id for r in reports]
+    
+    all_metrics = db.query(MetricsResult).filter(
+        MetricsResult.task_id.in_(task_ids),
+        MetricsResult.calculation_status == "success"
+    ).all()
+    
+    metric_map = {}
+    for m in all_metrics:
+        if m.metric_code not in metric_map:
+            metric_map[m.metric_code] = {
+                "name": m.metric_name,
+                "category": m.metric_category,
+                "unit": m.metric_unit,
+                "values": {},
+                "changes": {}
+            }
+        report = next((r for r in reports if r.task_id == m.task_id), None)
+        if report:
+            period_key = str(report.id)
+            metric_map[m.metric_code]["values"][period_key] = m.metric_value or 0
+    
+    report_info_list = []
+    for r in reports:
+        task = r.task
+        report_info_list.append({
+            "id": str(r.id),
+            "name": r.report_title,
+            "period": task.report_period if task else "",
+            "year": task.report_period[:4] if task and task.report_period and len(task.report_period) >= 4 else 0,
+            "company": task.company_name if task else "",
+            "createTime": r.created_at.strftime("%Y-%m-%d") if r.created_at else "",
+        })
+    
+    report_info_list.sort(key=lambda x: x["year"], reverse=True)
+    
+    sorted_report_ids = [r["id"] for r in report_info_list]
+    
+    metrics_result = []
+    for code, data in metric_map.items():
+        changes = {}
+        for i in range(len(sorted_report_ids) - 1):
+            current_id = sorted_report_ids[i]
+            prev_id = sorted_report_ids[i + 1]
+            current_val = data["values"].get(current_id, 0)
+            prev_val = data["values"].get(prev_id, 0)
+            
+            if prev_val != 0:
+                change_value = current_val - prev_val
+                change_percentage = (change_value / abs(prev_val)) * 100
+                if change_value > 0:
+                    trend = "up"
+                elif change_value < 0:
+                    trend = "down"
+                else:
+                    trend = "flat"
+            else:
+                change_value = current_val
+                change_percentage = 100 if current_val > 0 else 0
+                trend = "up" if current_val > 0 else "flat"
+            
+            changes[current_id] = {
+                "value": round(change_value, 2),
+                "percentage": round(change_percentage, 2),
+                "trend": trend
+            }
+        
+        metrics_result.append({
+            "code": code,
+            "name": data["name"],
+            "category": data["category"],
+            "unit": data["unit"],
+            "values": data["values"],
+            "changes": changes,
+        })
+    
+    metrics_result.sort(key=lambda x: (x["category"], x["name"]))
+    
+    categories = list(set([m["category"] for m in metrics_result]))
+    categories.sort()
+    
+    return success_response({
+        "reports": report_info_list,
+        "metrics": metrics_result,
+        "categories": categories,
+        "total_metrics": len(metrics_result)
+    })

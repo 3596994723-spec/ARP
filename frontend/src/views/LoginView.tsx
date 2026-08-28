@@ -271,12 +271,15 @@ function LoginView() {
             </div>
 
             {/* 注册链接 */}
-            <p className="text-center text-sm text-slate-500">
-              还没有账号？
-              <Link to="/register" className="text-primary-600 hover:text-primary-700 font-medium ml-1">
+            <div className="flex items-center justify-center gap-3 pt-2">
+              <span className="text-sm text-slate-500">还没有账号？</span>
+              <Link
+                to="/register"
+                className="px-4 py-1.5 text-sm font-medium text-primary-600 bg-primary-50 hover:bg-primary-100 rounded-lg transition-colors"
+              >
                 立即注册
               </Link>
-            </p>
+            </div>
 
             {/* Powered by TRAE - 移动端可见 */}
             <div className="pt-4 flex items-center justify-center gap-1.5 lg:hidden">

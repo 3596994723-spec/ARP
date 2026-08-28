@@ -1,4 +1,4 @@
-import { createBrowserRouter } from 'react-router-dom';
+import { createBrowserRouter, Navigate } from 'react-router-dom';
 import AppLayout from '@/components/layout/AppLayout';
 import AuthLayout from '@/components/layout/AuthLayout';
 import ProtectedRoute from '@/components/auth/ProtectedRoute';
@@ -15,6 +15,9 @@ import RegisterView from '@/views/RegisterView';
 import ForgotPasswordView from '@/views/ForgotPasswordView';
 import RiskAnalysisDetailView from '@/views/RiskAnalysisDetailView';
 import ProfileView from '@/views/ProfileView';
+import KnowledgeView from '@/views/KnowledgeView';
+import AboutView from '@/views/AboutView';
+import NotFoundView from '@/views/NotFoundView';
 import RootRedirect from '@/components/auth/RootRedirect';
 
 export const router = createBrowserRouter([
@@ -65,13 +68,17 @@ export const router = createBrowserRouter([
           { path: 'reports/:reportId/risk', element: <RiskAnalysisDetailView /> },
           { path: 'conflict', element: <ConflictView /> },
           { path: 'conflict/:taskId', element: <ConflictView /> },
+          { path: 'risk', element: <Navigate to="/dashboard?tab=risk" replace /> },
           { path: 'chat', element: <ChatView /> },
           { path: 'chat/:conversationId', element: <ChatView /> },
+          { path: 'knowledge', element: <KnowledgeView /> },
+          { path: 'report-compare', element: <Navigate to="/reports?type=financial&compare=1" replace /> },
           { path: 'profile', element: <ProfileView /> },
+          { path: 'about', element: <AboutView /> },
         ],
       },
     ],
   },
 
-  { path: '*', element: <RootRedirect /> },
+  { path: '*', element: <NotFoundView /> },
 ]);

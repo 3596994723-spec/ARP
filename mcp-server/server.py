@@ -35,6 +35,37 @@ from typing import Optional, List, Dict, Any
 from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP
 
+# ========== 兼容扣子平台的 Content-Type 修复 ==========
+# 扣子 MCP 客户端发送的 Content-Type 是 application/x-www-form-urlencoded，
+# 而 FastMCP 的 TransportSecurityMiddleware 和 StreamableHTTPServerTransport
+# 都强制要求 application/json。此 monkey-patch 修改两处校验逻辑，同时接受 form-urlencoded 格式。
+from mcp.server.transport_security import TransportSecurityMiddleware
+
+_original_validate_content_type = TransportSecurityMiddleware._validate_content_type
+
+def _patched_validate_content_type(self, content_type: str | None) -> bool:
+    """Patched: also accept application/x-www-form-urlencoded for Coze compatibility."""
+    if content_type and content_type.lower().startswith("application/x-www-form-urlencoded"):
+        return True
+    return _original_validate_content_type(self, content_type)
+
+TransportSecurityMiddleware._validate_content_type = _patched_validate_content_type
+
+# 同时 patch StreamableHTTPServerTransport 的 _check_content_type
+from mcp.server.streamable_http import StreamableHTTPServerTransport
+
+_original_check_content_type = StreamableHTTPServerTransport._check_content_type
+
+def _patched_check_content_type(self, request) -> bool:
+    """Patched: also accept application/x-www-form-urlencoded for Coze compatibility."""
+    content_type = request.headers.get("content-type", "")
+    if content_type.lower().startswith("application/x-www-form-urlencoded"):
+        return True
+    return _original_check_content_type(self, request)
+
+StreamableHTTPServerTransport._check_content_type = _patched_check_content_type
+# ==========================================================
+
 logger = logging.getLogger(__name__)
 # 配置日志：同时输出到控制台和文件（文件日志按天滚动，保留7天）
 _log_format = "%(asctime)s [%(levelname)s] %(message)s"

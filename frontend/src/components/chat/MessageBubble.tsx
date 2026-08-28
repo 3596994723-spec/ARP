@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Bot, User, FileText, BarChart3, AlertTriangle, ArrowRight, RefreshCw, Sparkles, Shield, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { Bot, User, FileText, BarChart3, AlertTriangle, ArrowRight, RefreshCw, Sparkles, Shield, ShieldAlert, ShieldCheck, Volume2, VolumeX, Pause, Play } from 'lucide-react';
+import { useSpeechSynthesis } from '@/hooks/useSpeechSynthesis';
 import { formatDateTime, unescapeText } from '@/utils/format';
 import type { MessageCitation as MessageCitationType, SuggestedAction, ChatEngine, ConfidenceInfo } from '@/types/chat';
 import type { RagResultItem } from '@/api/chat';
@@ -44,6 +45,28 @@ function MessageBubble({ role, content, timestamp, citations, confidence, sugges
   const isUser = role === 'user';
   const displayContent = unescapeText(content);
   const [showCitationDetail, setShowCitationDetail] = useState(false);
+
+  const { isSpeaking, isPaused, isSupported: ttsSupported, speak, pause, resume, stop } = useSpeechSynthesis({
+    lang: 'zh-CN',
+    rate: 1,
+  });
+
+  const handleSpeak = () => {
+    if (isSpeaking) {
+      if (isPaused) {
+        resume();
+      } else {
+        pause();
+      }
+    } else {
+      const plainText = content.replace(/[#*`>\[\]()\-_]/g, '').replace(/\n+/g, '，');
+      speak(plainText);
+    }
+  };
+
+  const handleStop = () => {
+    stop();
+  };
 
   const getActionIcon = (iconName?: string) => {
     switch (iconName) {
@@ -156,7 +179,7 @@ function MessageBubble({ role, content, timestamp, citations, confidence, sugges
         ) : (
           /* AI message - Markdown rendered or error bubble */
           <div>
-            {/* 标签行：可信度 */}
+            {/* 标签行：可信度 + 语音播放 */}
             <div className="flex items-center gap-2 mb-2 flex-wrap">
               {confidence && citations && citations.length > 0 && !isError && (
                 <button
@@ -171,6 +194,38 @@ function MessageBubble({ role, content, timestamp, citations, confidence, sugges
                   <span className="opacity-70">·</span>
                   <span className="opacity-80">{citations.length}条引用</span>
                 </button>
+              )}
+              {ttsSupported && !isUser && !isError && content && (
+                <div className="flex items-center gap-1">
+                  <button
+                    onClick={handleSpeak}
+                    className={clsx(
+                      'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium border transition-colors',
+                      isSpeaking
+                        ? 'bg-primary-50 text-primary-600 border-primary-200 hover:bg-primary-100'
+                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                    )}
+                  >
+                    {isSpeaking ? (
+                      isPaused ? (
+                        <><Play className="w-3 h-3" /><span>继续</span></>
+                      ) : (
+                        <><Pause className="w-3 h-3" /><span>暂停</span></>
+                      )
+                    ) : (
+                      <><Volume2 className="w-3 h-3" /><span>朗读</span></>
+                    )}
+                  </button>
+                  {isSpeaking && (
+                    <button
+                      onClick={handleStop}
+                      className="inline-flex items-center justify-center w-5 h-5 rounded-full text-[10px] font-medium text-slate-500 hover:text-red-500 hover:bg-red-50 transition-colors"
+                      title="停止"
+                    >
+                      <VolumeX className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
               )}
             </div>
 

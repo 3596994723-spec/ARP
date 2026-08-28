@@ -13,6 +13,7 @@ from app.routers.citation import router as citation_router
 from app.routers.statement import router as statement_router
 from app.routers.search import router as search_router
 from app.routers.dashboard import router as dashboard_router
+from app.routers.knowledge import router as knowledge_router
 
 __all__ = [
     "system_router",
@@ -30,4 +31,5 @@ __all__ = [
     "statement_router",
     "search_router",
     "dashboard_router",
+    "knowledge_router",
 ]

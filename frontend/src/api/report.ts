@@ -150,3 +150,39 @@ export const exportReport = async (reportId: number, params: ExportReportRequest
 export const downloadReportFile = (reportId: number, format: 'docx' | 'pdf') => {
   return `/api/v1/report/${reportId}/download?format=${format}`;
 };
+
+// 多期对比相关接口
+export interface CompareReportItem {
+  id: string;
+  name: string;
+  period: string;
+  year: number;
+  company: string;
+  createTime: string;
+  task_id?: number;
+  report_period?: string;
+}
+
+export interface MetricComparison {
+  code: string;
+  name: string;
+  category: string;
+  unit: string;
+  values: Record<string, number>;
+  changes: Record<string, { value: number; percentage: number; trend: 'up' | 'down' | 'flat' }>;
+}
+
+export interface CompareResult {
+  reports: CompareReportItem[];
+  metrics: MetricComparison[];
+  categories: string[];
+  total_metrics: number;
+}
+
+export const getAvailableCompareReports = () => {
+  return get<{ items: CompareReportItem[]; total: number }>('/report/compare/available-reports');
+};
+
+export const compareReports = (reportIds: number[]) => {
+  return post<CompareResult>('/report/compare', { report_ids: reportIds });
+};

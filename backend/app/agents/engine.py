@@ -479,6 +479,24 @@ class AgentEngine:
         # 获取当前消息列表（从缓存）
         messages = (await self._get_messages_from_cache(conversation_id)).copy()
 
+        # ========== 长期记忆 + 用户画像注入 ==========
+        memory_context = ""
+        if user_id and db is not None:
+            try:
+                from app.services.memory_service import get_memory_service
+                memory_service = get_memory_service()
+                
+                profile = memory_service.get_or_create_profile(db, user_id)
+                memories = memory_service.search_memories(
+                    db, user_id, user_input, top_k=5, min_importance=0.3
+                )
+                
+                memory_context = memory_service.build_memory_context(memories, profile)
+                if memory_context:
+                    logger.info(f"[{request_id}] 已注入用户记忆上下文，记忆数: {len(memories)}")
+            except Exception as e:
+                logger.warning(f"[{request_id}] 注入记忆上下文失败: {e}")
+
         # 如果有RAG上下文，注入到system prompt中
         if rag_context:
             # 找到system消息，在其后追加RAG上下文
@@ -488,6 +506,17 @@ class AgentEngine:
                     messages[i] = {
                         "role": "system",
                         "content": original_system + "\n\n" + rag_context
+                    }
+                    break
+
+        # 如果有记忆上下文，注入到system prompt中
+        if memory_context:
+            for i, msg in enumerate(messages):
+                if msg.get("role") == "system":
+                    original_system = msg["content"]
+                    messages[i] = {
+                        "role": "system",
+                        "content": original_system + "\n\n" + memory_context
                     }
                     break
 
@@ -915,6 +944,16 @@ class AgentEngine:
                     "data": done_data
                 }
                 logger.info(f"[{request_id}] 对话处理完成，回复长度={len(current_content)}, 工具调用次数={tool_calls_count}, 引用数={len(citations_list)}, 可信度={confidence_info.get('level')}")
+                
+                # 异步触发记忆学习（不阻塞响应）
+                if user_id and db is not None:
+                    try:
+                        conv_id_int = int(conversation_id) if conversation_id.isdigit() else None
+                        if conv_id_int:
+                            asyncio.create_task(self._learn_from_conversation_async(conv_id_int, user_id))
+                    except Exception as e:
+                        logger.warning(f"[{request_id}] 触发记忆学习失败: {e}")
+                
                 return
 
             except Exception as e:
@@ -980,6 +1019,68 @@ class AgentEngine:
     def get_cached_conversation_ids(self) -> List[str]:
         """获取当前缓存中的所有会话ID"""
         return list(self._conversations.keys())
+    
+    async def _learn_from_conversation_async(self, conversation_id: int, user_id: int):
+        """
+        异步从对话中学习，提取记忆和用户画像
+        """
+        try:
+            from app.database import SessionLocal
+            from app.services.memory_service import get_memory_service
+            
+            db = SessionLocal()
+            try:
+                memory_service = get_memory_service()
+                await memory_service.learn_from_conversation(db, conversation_id, user_id)
+            finally:
+                db.close()
+        except Exception as e:
+            logger.error(f"[AgentEngine] 异步记忆学习失败: {e}", exc_info=True)
+    
+    async def analyze_dialogue_repair(self, user_input: str, conversation_id: str,
+                                       user_id: Optional[int] = None,
+                                       db: Optional["Session"] = None) -> Dict[str, Any]:
+        """
+        分析对话是否需要修复/澄清
+        
+        Args:
+            user_input: 用户输入
+            conversation_id: 会话ID
+            user_id: 用户ID
+            db: 数据库会话
+            
+        Returns:
+            对话修复分析结果
+        """
+        try:
+            from app.services.intent_service import get_dialogue_repair_service
+            
+            repair_service = get_dialogue_repair_service()
+            
+            context = None
+            if db is not None:
+                context = await self._load_conversation_from_db(conversation_id, db)
+            
+            has_task = False
+            if db is not None and conversation_id.isdigit():
+                from app.models import Conversation as ConversationModel
+                conv = db.query(ConversationModel).filter(
+                    ConversationModel.id == int(conversation_id)
+                ).first()
+                if conv and conv.task_id:
+                    has_task = True
+            
+            result = repair_service.analyze_and_repair(user_input, context, has_task)
+            return result
+            
+        except Exception as e:
+            logger.error(f"[AgentEngine] 对话修复分析失败: {e}", exc_info=True)
+            return {
+                "needs_repair": False,
+                "repair_type": "none",
+                "clarification_question": "",
+                "intent_result": {"intent": "unknown", "confidence": 0.0}
+            }
     
     def get_cache_stats(self) -> Dict[str, Any]:
         """获取缓存统计信息"""

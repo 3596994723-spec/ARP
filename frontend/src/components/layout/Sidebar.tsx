@@ -11,6 +11,7 @@ import {
   LogOut,
   Building2,
   LayoutDashboard,
+  BookOpen,
   type LucideIcon,
 } from 'lucide-react';
 import { useUIStore } from '@/stores/useUIStore';
@@ -31,6 +32,7 @@ const navItems: NavItem[] = [
   { path: '/dashboard', label: '指标看板', icon: BarChart3, onboardingId: 'nav-dashboard' },
   { path: '/conflict', label: '冲突检测', icon: AlertTriangle },
   { path: '/chat', label: '智能对话', icon: MessageSquare, onboardingId: 'nav-chat' },
+  { path: '/knowledge', label: '知识库', icon: BookOpen },
 ];
 
 function Sidebar() {
@@ -165,6 +167,15 @@ function Sidebar() {
               >
                 <LogOut className="w-4 h-4" />
                 <span>退出登录</span>
+              </button>
+            )}
+            {sidebarCollapsed && (
+              <button
+                onClick={handleLogout}
+                className="w-full mt-2.5 flex items-center justify-center py-2.5 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-xl transition-colors"
+                title="退出登录"
+              >
+                <LogOut className="w-4 h-4" />
               </button>
             )}
           </div>

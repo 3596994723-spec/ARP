@@ -1,11 +1,13 @@
 import { useRef, useState, useEffect, useCallback } from 'react';
-import { Send, Paperclip, FileText, Shield, Loader2, X, CheckCircle2, AlertCircle, Play, FileSearch, XCircle } from 'lucide-react';
+import { Send, Paperclip, FileText, Shield, Loader2, X, CheckCircle2, AlertCircle, Play, FileSearch, XCircle, Mic, MicOff, Image as ImageIcon, Eye } from 'lucide-react';
 import clsx from 'clsx';
 import { useUploadStore } from '@/stores/useUploadStore';
 import { useReportStore } from '@/stores/useReportStore';
 import { formatFileSize } from '@/utils/format';
 import Modal from '@/components/common/Modal';
 import Button from '@/components/common/Button';
+import { useSpeechRecognition } from '@/hooks/useSpeechRecognition';
+import { useOcr } from '@/hooks/useOcr';
 import type { ReportItem } from '@/types';
 
 const ACCEPTED_TYPES = '.pdf,.docx,.doc,.xlsx,.xls,.csv,.jpg,.jpeg,.png';
@@ -30,6 +32,41 @@ function ChatInput({ value, onChange, onSubmit, isLoading, placeholder, onUpload
 
   const { files, addFile, removeFile, startProcessing, currentTaskId, loading: uploadLoading, taskStatus } = useUploadStore();
   const { reportList, fetchReportList, listLoading } = useReportStore();
+
+  const { isRecognizing: ocrRecognizing, progress: ocrProgress, recognizedText, recognizeImage, error: ocrError } = useOcr({
+    lang: 'chi_sim+eng',
+  });
+
+  const [ocrImages, setOcrImages] = useState<Array<{ id: string; name: string; preview: string; text: string; status: 'pending' | 'recognizing' | 'done' | 'error'; progress: number }>>([]);
+  const [showOcrResult, setShowOcrResult] = useState(false);
+  const [currentOcrImage, setCurrentOcrImage] = useState<string | null>(null);
+
+  const {
+    isListening,
+    transcript,
+    interimTranscript,
+    isSupported: speechSupported,
+    startListening,
+    stopListening,
+    error: speechError,
+  } = useSpeechRecognition({
+    lang: 'zh-CN',
+    continuous: true,
+    interimResults: true,
+    onResult: (text, isFinal) => {
+      if (isFinal && text) {
+        onChange(value ? value + text : text);
+      }
+    },
+  });
+
+  const handleToggleVoice = () => {
+    if (isListening) {
+      stopListening();
+    } else {
+      startListening();
+    }
+  };
 
   // Auto-resize textarea
   useEffect(() => {
@@ -76,12 +113,66 @@ function ChatInput({ value, onChange, onSubmit, isLoading, placeholder, onUpload
     async (e: React.ChangeEvent<HTMLInputElement>) => {
       const selectedFiles = Array.from(e.target.files || []);
       for (const file of selectedFiles) {
-        await addFile(file);
+        if (file.type.startsWith('image/')) {
+          const imageId = `img_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+          const preview = URL.createObjectURL(file);
+          
+          setOcrImages(prev => [...prev, {
+            id: imageId,
+            name: file.name,
+            preview,
+            text: '',
+            status: 'pending',
+            progress: 0,
+          }]);
+
+          setOcrImages(prev => prev.map(img =>
+            img.id === imageId ? { ...img, status: 'recognizing' as const } : img
+          ));
+
+          try {
+            const text = await recognizeImage(file);
+            setOcrImages(prev => prev.map(img =>
+              img.id === imageId ? { ...img, text, status: 'done' as const, progress: 100 } : img
+            ));
+          } catch (err) {
+            setOcrImages(prev => prev.map(img =>
+              img.id === imageId ? { ...img, status: 'error' as const } : img
+            ));
+          }
+        } else {
+          await addFile(file);
+        }
       }
       e.target.value = '';
     },
-    [addFile]
+    [addFile, recognizeImage]
   );
+
+  const handleInsertOcrText = (text: string) => {
+    const insertText = text ? `\n${text}\n` : '';
+    onChange(value ? value + insertText : text);
+  };
+
+  const handleInsertAllOcrText = () => {
+    const allText = ocrImages
+      .filter(img => img.status === 'done' && img.text)
+      .map(img => `【${img.name}】\n${img.text}`)
+      .join('\n\n');
+    if (allText) {
+      onChange(value ? value + '\n' + allText : allText);
+    }
+  };
+
+  const handleRemoveOcrImage = (id: string) => {
+    setOcrImages(prev => {
+      const img = prev.find(i => i.id === id);
+      if (img?.preview) {
+        URL.revokeObjectURL(img.preview);
+      }
+      return prev.filter(i => i.id !== id);
+    });
+  };
 
   const handleOpenFilePicker = () => {
     fileInputRef.current?.click();
@@ -182,11 +273,120 @@ function ChatInput({ value, onChange, onSubmit, isLoading, placeholder, onUpload
             >
               <FileText className="w-4 h-4" />
             </button>
+            {speechSupported && (
+              <button
+                type="button"
+                onClick={handleToggleVoice}
+                disabled={isLoading}
+                className={clsx(
+                  'p-2.5 rounded-md transition-colors min-w-10 min-h-10 flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed',
+                  isListening
+                    ? 'text-red-500 bg-red-50 hover:bg-red-100'
+                    : 'text-slate-400 hover:text-slate-600 hover:bg-slate-50'
+                )}
+                title={isListening ? '停止语音输入' : '语音输入（普通话）'}
+              >
+                {isListening ? (
+                  <div className="relative">
+                    <Mic className="w-4 h-4 animate-pulse" />
+                    <span className="absolute -top-0.5 -right-0.5 w-2 h-2 bg-red-500 rounded-full animate-ping" />
+                  </div>
+                ) : (
+                  <Mic className="w-4 h-4" />
+                )}
+              </button>
+            )}
           </div>
 
           {/* Uploaded files list */}
-          {(hasFiles || referencedReports.length > 0) && (
+          {(hasFiles || referencedReports.length > 0 || ocrImages.length > 0) && (
             <div className="px-3 py-2 border-b border-slate-100 bg-slate-50/50">
+              {/* OCR 图片识别结果 */}
+              {ocrImages.length > 0 && (
+                <div className={hasFiles || referencedReports.length > 0 ? 'mb-2 pb-2 border-b border-slate-200/60' : ''}>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-[11px] font-medium text-slate-500 flex items-center gap-1">
+                      <ImageIcon className="w-3 h-3" />
+                      图片识别
+                    </span>
+                    {ocrImages.some(img => img.status === 'done' && img.text) && (
+                      <button
+                        type="button"
+                        onClick={handleInsertAllOcrText}
+                        className="text-[11px] text-primary-600 hover:text-primary-700 font-medium"
+                      >
+                        全部插入
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {ocrImages.map((img) => (
+                      <div
+                        key={img.id}
+                        className="relative group bg-white rounded-lg border border-slate-200 overflow-hidden"
+                      >
+                        <div className="aspect-video bg-slate-100 relative overflow-hidden">
+                          <img
+                            src={img.preview}
+                            alt={img.name}
+                            className="w-full h-full object-cover"
+                          />
+                          {img.status === 'recognizing' && (
+                            <div className="absolute inset-0 bg-black/40 flex flex-col items-center justify-center">
+                              <Loader2 className="w-5 h-5 text-white animate-spin mb-1" />
+                              <span className="text-[10px] text-white">{img.progress}%</span>
+                            </div>
+                          )}
+                          {img.status === 'error' && (
+                            <div className="absolute inset-0 bg-red-500/20 flex items-center justify-center">
+                              <AlertCircle className="w-5 h-5 text-red-500" />
+                            </div>
+                          )}
+                        </div>
+                        <div className="p-1.5">
+                          <p className="text-[10px] text-slate-600 truncate">{img.name}</p>
+                          <div className="flex items-center gap-1 mt-1">
+                            {img.status === 'done' && img.text && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleInsertOcrText(img.text)}
+                                  className="flex-1 text-[10px] px-1.5 py-0.5 bg-primary-50 text-primary-600 rounded hover:bg-primary-100 transition-colors"
+                                >
+                                  插入文字
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => { setCurrentOcrImage(img.text); setShowOcrResult(true); }}
+                                  className="p-0.5 text-slate-400 hover:text-slate-600 rounded"
+                                  title="查看识别结果"
+                                >
+                                  <Eye className="w-3 h-3" />
+                                </button>
+                              </>
+                            )}
+                            {img.status === 'error' && (
+                              <span className="text-[10px] text-red-500">识别失败</span>
+                            )}
+                            {img.status === 'recognizing' && (
+                              <span className="text-[10px] text-primary-500">识别中...</span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveOcrImage(img.id)}
+                              className="p-0.5 text-slate-300 hover:text-red-500 rounded ml-auto"
+                              title="移除"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* 上传的本地文件 */}
               {hasFiles && (
                 <div className="space-y-1.5">
@@ -285,6 +485,34 @@ function ChatInput({ value, onChange, onSubmit, isLoading, placeholder, onUpload
 
           {/* Input area */}
           <form onSubmit={handleSubmit} className="relative">
+            {/* 语音识别状态 */}
+            {(isListening || speechError) && (
+              <div className={clsx(
+                'px-3 md:px-4 pt-3 pb-1 flex items-center gap-2 text-xs',
+                speechError ? 'text-red-600 bg-red-50/50' : 'text-red-500 bg-red-50/30'
+              )}>
+                {speechError ? (
+                  <>
+                    <AlertCircle className="w-3.5 h-3.5 flex-shrink-0" />
+                    <span>{speechError}</span>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex items-center gap-1">
+                      <span className="w-1.5 h-1.5 bg-red-500 rounded-full animate-pulse" />
+                      <span className="w-1.5 h-1.5 bg-red-500 rounded-full animate-pulse" style={{ animationDelay: '0.2s' }} />
+                      <span className="w-1.5 h-1.5 bg-red-500 rounded-full animate-pulse" style={{ animationDelay: '0.4s' }} />
+                    </div>
+                    <span>正在聆听中</span>
+                    {interimTranscript && (
+                      <span className="text-slate-500 truncate flex-1">
+                        {interimTranscript}
+                      </span>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
             <textarea
               ref={textareaRef}
               value={value}
@@ -412,6 +640,39 @@ function ChatInput({ value, onChange, onSubmit, isLoading, placeholder, onUpload
                 })}
               </div>
             )}
+          </div>
+        </div>
+      </Modal>
+
+      {/* OCR 识别结果弹窗 */}
+      <Modal
+        open={showOcrResult}
+        onClose={() => setShowOcrResult(false)}
+        title="图片识别结果"
+        size="lg"
+      >
+        <div className="space-y-3">
+          <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 max-h-96 overflow-y-auto">
+            <pre className="text-sm text-slate-700 whitespace-pre-wrap font-sans leading-relaxed">
+              {currentOcrImage || '暂无识别结果'}
+            </pre>
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" size="sm" onClick={() => setShowOcrResult(false)}>
+              关闭
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                if (currentOcrImage) {
+                  handleInsertOcrText(currentOcrImage);
+                }
+                setShowOcrResult(false);
+              }}
+            >
+              插入到输入框
+            </Button>
           </div>
         </div>
       </Modal>

@@ -1,11 +1,13 @@
 import { useEffect } from 'react';
-import { Outlet } from 'react-router-dom';
+import { Outlet, useNavigate } from 'react-router-dom';
 import Sidebar from './Sidebar';
+import MobileBottomNav from './MobileBottomNav';
 import clsx from 'clsx';
 import { X, CheckCircle2, AlertCircle, Info, AlertTriangle } from 'lucide-react';
 import { useUIStore } from '@/stores/useUIStore';
 import type { ToastType } from '@/stores/useUIStore';
 import { useSystemStore } from '@/stores/useSystemStore';
+import { useChatStore } from '@/stores/useChatStore';
 import { OnboardingProvider } from '@/components/onboarding';
 
 const toastIconMap: Record<ToastType, React.ElementType> = {
@@ -25,6 +27,8 @@ const toastColorMap: Record<ToastType, string> = {
 function AppLayout() {
   const { mobileSidebarOpen, closeMobileSidebar, sidebarCollapsed, setSidebarCollapsed, toast, showToast, clearToast } = useUIStore();
   const { fetchConfig, loaded } = useSystemStore();
+  const { createConversation } = useChatStore();
+  const navigate = useNavigate();
 
   useEffect(() => {
     if (!loaded) {
@@ -53,6 +57,15 @@ function AppLayout() {
     window.addEventListener('toast', handler);
     return () => window.removeEventListener('toast', handler);
   }, [showToast]);
+
+  const handleNewChat = async () => {
+    const newId = await createConversation();
+    if (newId) {
+      navigate(`/chat/${newId}`);
+    } else {
+      navigate('/chat');
+    }
+  };
 
   const ToastIcon = toast ? toastIconMap[toast.type] : null;
 
@@ -92,13 +105,16 @@ function AppLayout() {
         </>
 
         {/* 主内容区 */}
-        <main className="flex-1 overflow-hidden min-w-0 w-full flex flex-col">
+        <main className="flex-1 overflow-hidden min-w-0 w-full flex flex-col pb-16 md:pb-0">
           <Outlet />
         </main>
 
+        {/* 移动端底部导航 */}
+        <MobileBottomNav onNewChat={handleNewChat} />
+
         {/* Toast 通知 */}
         {toast && ToastIcon && (
-          <div className="fixed bottom-6 right-6 z-50 animate-slide-up">
+          <div className="fixed bottom-20 right-4 left-4 md:left-auto md:bottom-6 md:right-6 z-50 animate-slide-up">
             <div
               className={clsx(
                 'px-4 py-3 rounded-lg shadow-lg text-sm font-medium flex items-center gap-2 cursor-pointer',

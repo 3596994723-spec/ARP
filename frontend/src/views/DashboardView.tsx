@@ -14,9 +14,10 @@ import Modal from '@/components/common/Modal';
 import TrendChart from '@/components/charts/TrendChart';
 import VBarChart from '@/components/charts/BarChart';
 import PieChart from '@/components/charts/PieChart';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { exportMetricsAsCsv } from '@/utils/export';
 import { useUIStore } from '@/stores/useUIStore';
+import RiskReportListPanel from '@/components/risk/RiskReportListPanel';
 
 const categoryTabs = [
   { key: 'all', label: '全部' },
@@ -31,6 +32,7 @@ const categoryTabs = [
 function DashboardView() {
   const { taskId } = useParams();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { currentTaskId, initDemoTask } = useUploadStore();
   const { data, loading, fetchMetrics, openMetricDetail, detailModalOpen, closeMetricDetail, metricDetail } = useMetricsStore();
   const { reportList, fetchReportList } = useReportStore();
@@ -40,6 +42,24 @@ function DashboardView() {
   const [reportSelectorOpen, setReportSelectorOpen] = useState(false);
   const selectorRef = useRef<HTMLDivElement>(null);
   const pageContainerRef = useRef<HTMLDivElement>(null);
+
+  // 页面级 Tab：指标概览 / 风险分析
+  const [dashboardTab, setDashboardTab] = useState<'overview' | 'risk'>(() => {
+    const tab = searchParams.get('tab');
+    return tab === 'risk' ? 'risk' : 'overview';
+  });
+
+  // 同步 URL 参数和 Tab 状态
+  const handleTabChange = (tab: 'overview' | 'risk') => {
+    setDashboardTab(tab);
+    const newParams = new URLSearchParams(searchParams);
+    if (tab === 'risk') {
+      newParams.set('tab', 'risk');
+    } else {
+      newParams.delete('tab');
+    }
+    setSearchParams(newParams, { replace: true });
+  };
 
   // 点击外部关闭报告选择器
   useEffect(() => {
@@ -295,6 +315,23 @@ function DashboardView() {
 
       <div className="flex-1 overflow-y-auto overflow-x-hidden">
         <div className="page-container space-y-4 sm:space-y-6 px-3 sm:px-4 md:px-6 py-4 sm:py-6" ref={pageContainerRef}>
+          {/* 页面级 Tab 切换 */}
+          <Card className="p-2 sm:p-3">
+            <Tabs
+              tabs={[
+                { key: 'overview', label: '指标概览' },
+                { key: 'risk', label: '风险分析' },
+              ]}
+              activeKey={dashboardTab}
+              onChange={(key) => handleTabChange(key as 'overview' | 'risk')}
+              variant="pills"
+              size="sm"
+              className="min-w-max px-1"
+            />
+          </Card>
+
+          {dashboardTab === 'overview' ? (
+            <>
         {/* 项目信息概览 */}
         {(companyName || reportPeriod || reportTitle) && (
           <Card className="p-4 sm:p-5 bg-gradient-to-r from-primary-50/50 to-slate-50 border-primary-100">
@@ -459,8 +496,11 @@ function DashboardView() {
                 <BarChart3 className="w-7 h-7 sm:w-8 sm:h-8 text-slate-400" />
               </div>
               <h3 className="text-base sm:text-lg font-medium text-slate-700 mb-2">暂无指标数据</h3>
-              <p className="text-sm text-slate-500 mb-4">
+              <p className="text-sm text-slate-500 mb-2">
                 上传财务报表后系统将自动计算各项财务指标
+              </p>
+              <p className="text-xs text-slate-400 mb-4">
+                支持偿债能力、盈利能力、营运效率、成长能力、现金流、债务结构 6 大维度分析
               </p>
               <Button
                 variant="primary"
@@ -475,21 +515,19 @@ function DashboardView() {
         )}
 
         {/* 类别筛选 */}
-        {metrics.length > 0 && (
-          <Card className="p-2 sm:p-4 overflow-x-auto" data-metrics-tabs>
-            <Tabs
-              tabs={categoryTabs}
-              activeKey={activeCategory}
-              onChange={setActiveCategory}
-              variant="pills"
-              size="sm"
-              className="min-w-max px-1"
-            />
-          </Card>
-        )}
+        <Card className="p-2 sm:p-4 overflow-x-auto" data-metrics-tabs>
+          <Tabs
+            tabs={categoryTabs}
+            activeKey={activeCategory}
+            onChange={setActiveCategory}
+            variant="pills"
+            size="sm"
+            className={clsx("min-w-max px-1", metrics.length === 0 && "opacity-60 pointer-events-none")}
+          />
+        </Card>
 
         {/* 指标卡片网格 */}
-        {metrics.length > 0 && (
+        {metrics.length > 0 ? (
           activeCategory === 'all' ? (
             // 按类别分组展示
             <div className="space-y-6 sm:space-y-8">
@@ -539,6 +577,41 @@ function DashboardView() {
               ))}
             </div>
           )
+        ) : !loading ? (
+          // 无数据时展示分类框架占位
+          <div className="space-y-6 sm:space-y-8">
+            {categoryTabs.filter((t) => t.key !== 'all').map((cat) => (
+              <section key={cat.key}>
+                <div className="flex items-center gap-2 mb-3 sm:mb-4">
+                  <h2 className="text-base sm:text-lg font-semibold text-slate-400">{cat.label}</h2>
+                  <Badge variant="default" size="sm" className="bg-slate-100 text-slate-400 border-slate-200">待分析</Badge>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4">
+                  {[1, 2, 3].map((i) => (
+                    <div
+                      key={i}
+                      className="bg-white rounded-card border border-slate-200 border-dashed p-4 sm:p-5"
+                    >
+                      <div className="flex items-center justify-between mb-3">
+                        <div className="h-4 bg-slate-100 rounded w-1/2"></div>
+                        <div className="h-5 w-5 bg-slate-100 rounded-full"></div>
+                      </div>
+                      <div className="h-7 bg-slate-100 rounded w-2/3 mb-2"></div>
+                      <div className="h-3 bg-slate-100 rounded w-1/3 mb-4"></div>
+                      <div className="flex items-center gap-2">
+                        <div className="h-3 bg-slate-100 rounded w-12"></div>
+                        <div className="h-4 w-4 bg-slate-100 rounded-full"></div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            ))}
+          </div>
+        ) : null}
+          </>
+        ) : (
+          <RiskReportListPanel />
         )}
         </div>
       </div>

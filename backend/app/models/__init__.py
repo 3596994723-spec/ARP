@@ -11,6 +11,7 @@ from app.models.report import Report
 from app.models.risk_report import RiskReport, RiskCategory, RiskItem
 from app.models.conversation import Conversation, ChatMessage
 from app.models.citation import Citation
+from app.models.user_profile import UserProfile, UserMemory, UserConversationSummary
 
 __all__ = [
     "TimestampMixin",
@@ -29,4 +30,7 @@ __all__ = [
     "Conversation",
     "ChatMessage",
     "Citation",
+    "UserProfile",
+    "UserMemory",
+    "UserConversationSummary",
 ]
