@@ -17,6 +17,72 @@ _FUNCTION_CHARS = set("的了么吧呢啊哦呀吗嘛哟啦呗吧些之其与或
 _CJK_REPEAT_RE = re.compile(r"([\u4e00-\u9fff])(\1+)")
 _ROLE_LABEL_LINE_RE = re.compile(r"(?im)^[ \t]*(?:assistant|user|system)[ \t]*$")
 
+# P2-6 增强 · 内部思维/工具规划泄漏兜底清洗（不改智能体引擎核心，在路由边界剥离）
+# 1) <thinking>...</thinking> 整块
+# 2) 游离的 <lying> </lying> 等非标准标记标签本体
+# 3) 独立的“思考：”/“第一轮：”等规划前缀行 与 裸 **...** 类占位
+_LEAK_STANDARD_BLOCK_RE = re.compile(r"<thinking>.*?</thinking>", re.S)
+_LEAK_TAG_RUN_RE = re.compile(r"</?\s*(?:thinking|lying|assistant|user|system|reasoning)\s*/?>", re.I)
+_LEAK_PLAN_LINE_RE = re.compile(r"(?im)^[ \t]*(?:思考|第一轮|第二轮|接下来|然后|先调用|调用[^。\n]{0,20}工具)[：:][^\n]*\n?")
+_LEAK_PHONE_STAR_RE = re.compile(r"^\s*\*{2,}\s*(?:\n|$)", re.M)
+
+# P1-5 增强 · 剥离【裸 thinking/思维】泄漏：模型未用 <thinking> 标签，
+# 而把内部规划直接以 "1thinking"、"thinking："、"思维：" 等裸标记形态写进正文，
+# 后面往往跟到 "-正式回答："/"-最终回答：" 分界。策略：命中裸标记后，
+# 从分界（或文本末尾）整体丢弃规划段，只保留"正式回答"之后的真实内容。
+_BARE_THINK_RE = re.compile(
+    r"(?i)(?:^|[^A-Za-z<0-9])\d{0,2}\s*(?P<mark>thinking|内部思考|内部规划|思维过程|思考过程|reasoning)\s*[:：]?\s*\d{0,2}"
+)
+_LEAK_ANSWER_DIVIDER_RE = re.compile(
+    r"[\-—>\s]*(?:正式回答|正式回复|最终回答|最终答案|以下为(?:我方|本次|.).{0,10}回答|下面.{0,4}回答|我的回答|回答)[：:]"
+)
+# P1-5 增强 · 硬性"正式回答"分界 + 分界前的工具规划痕迹判定
+# 模型常把规划文本直接写进正文并以 "-正式回答："/"最终回答：" 收尾，但前方没有 thinking 标记。
+# 此时只要存在硬性分界，且分界前的文本带有明显的规划痕迹（需要调用/工具名/计算指标等），
+# 就把分界前的规划整体剥掉，只保留分界之后的真实回答。
+_HARD_DIVIDER_RE = re.compile(
+    r"(?:正式回答|正式回复|最终回答|最终答案|以下是正式回答|以下是我的回答)[：:]"
+)
+_PLAN_SIGNAL_RE = re.compile(
+    r"(?:需要调用|调用{0,8}工具|calculate_metrics|check_articulation|generate_report|"
+    r"get_financial_metrics|get_conflict_list|get_report_preview|parse_statement|get_task_progress|"
+    r"calls-|(?:计算|分析)[\u4e00-\u9fff]{0,10}(?:指标|数据|情况)|(?:用户|客户)[\u4e00-\u9fff]{0,6}(?:想|问|要)(?:了解|分析|查看))"
+)
+# P1-5 形态三 · 工具回放泄漏：模型真调了工具，却把工具调用轨迹、原始 result 回放、
+# "思考过程：" 等直接写进正文，且常无"正式回答"分界（以分析数据直接收尾）。
+# 检测到回放特征后，只保留最后一个"分析正文头"（根据计算结果/综上/…）之后的内容。
+_TOOL_TRACE_RE = re.compile(
+    r"\d{0,3}[\s_]\s*calls\s*(?:=|：)?\s*[A-Za-z_]{3,40}\s*\([^)]{0,120}\)|"
+    r"`{1,8}\s*\w*?(?:calculate_metrics|check_articulation|generate_report|get_financial_metrics|"
+    r"get_conflict_list|get_report_preview|parse_statement|get_task_progress)\s*\([^)]{0,120}\)`{1,8}|"
+    r"(?<=[\s(（，,：:；])(?:calculate_metrics|check_articulation|generate_report|get_financial_metrics|"
+    r"get_conflict_list|get_report_preview|parse_statement|get_task_progress)\s*\([^)]{0,120}\)",
+    re.I,
+)
+_REPLAY_EVIDENCE_RE = re.compile(r"(?:calls\s*[A-Za-z_]*\(|[A-Za-z_]{2,40}_result[\s：:]|思考过程|内部思考|计算过程|观察[:：])", re.I)
+_ANALYZE_HEADER_RE = re.compile(r"(?m)^[ \t]*(?:根据计算|通过以上|综合以上|综上|基于以上|由以上|以上(?:分析|可知)?|分析结论|结论|最终(?:分析|结论|结果)?|因此|所以|可以看到|可以看出|总体)[^:：\n]{0,8}[:：]?")
+
+
+def _scrub_tool_replay(text: str) -> str:
+    """剥离工具调用轨迹与原始结果/思考回放，只保留最后一个"分析正文头"之后的真实分析。"""
+    text = _TOOL_TRACE_RE.sub("", text)
+    if not _REPLAY_EVIDENCE_RE.search(text):
+        return text
+    headings = list(_ANALYZE_HEADER_RE.finditer(text))
+    if headings:
+        return text[headings[-1].start():].strip()
+    # 无正文头：仅保留含指标数值的行
+    lines = [ln for ln in text.splitlines()
+             if re.search(r"[\u4e00-\u9fff]{2,}[:：][\-\d.]+%?", ln)]
+    return "\n".join(lines).strip() if lines else ""
+
+
+def _normalize_lead_trim(s: str) -> str:
+    """清理被剥离规划段后残留的引导句碎片（去除尾部序号/标点/引导词）。"""
+    s = re.sub(r"[\d\s\-—.:：，,]+$", "", s).rstrip()
+    s = re.sub(r"(?:我将)?采取以下(?:步骤|方法)[：:]$", "", s).rstrip()
+    return s
+
 
 def _condense_repeat(m: re.Match) -> str:
     """合并异常叠字：虚词任意次数重复、或任意汉字 3 连及以上 → 单字；合法 AA 叠词（谢谢/慢慢/爸爸）保留。"""
@@ -27,12 +93,44 @@ def _condense_repeat(m: re.Match) -> str:
 
 
 def _clean_assistant_text(text: str) -> str:
-    """合并异常叠字、压缩游离星号、去除角色标签泄漏。不修改智能体引擎核心。"""
+    """合并异常叠字、剥离内部思维/工具规划泄漏标记、压缩游离星号、去除角色标签泄漏。不改引擎核心。"""
     if not text:
         return text
+    # 1) 剥离 <thinking>...</thinking> 思维块与游离非标准标记（<lying> 等）
+    text = _LEAK_STANDARD_BLOCK_RE.sub("", text)
+    text = _LEAK_TAG_RUN_RE.sub("", text)
+    # 2) 剥离独立的思考/规划前缀行
+    text = _LEAK_PLAN_LINE_RE.sub("", text)
+    # 2.5) 剥离【裸 thinking/思维】规划泄漏段（保留"正式回答"之后的真实内容）
+    tm = _BARE_THINK_RE.search(text)
+    if tm and tm.group("mark") in ("thinking", "reasoning"):
+        # thinking 标记最大出现次数兜底，避免误伤正文正常出现的英文词
+        low = text.lower()
+        if low.count("thinking") + low.count("reasoning") <= 2:
+            seg_start = tm.start()
+            div = _LEAK_ANSWER_DIVIDER_RE.search(text, seg_start)
+            if div:
+                text = text[div.end():]
+            else:
+                # 没有"正式回答"分界：丢弃 thinking 之前的引导句及其后全部规划正文
+                text = _normalize_lead_trim(text[:seg_start])
+    # 2.6) 兜底：无 thinking 标记但存在"正式回答"硬分界 + 前方规划痕迹 → 只保留分界后内容
+    elif _PLAN_SIGNAL_RE.search(text[:240]):
+        hd = _HARD_DIVIDER_RE.search(text, text.find("正式") if "正式" in text else 0)
+        if hd:
+            text = text[hd.end():]
+    # 2.7) 工具回放泄漏：模型真调了工具却把调用轨迹/result回放/思考过程写进正文 → 只留最后分析正文头之后
+    text = _scrub_tool_replay(text)
+    # 3) 去除出现在行首的“游离星号行首”与统一 markdown 星号（保留 **加粗**）
+    text = _LEAK_PHONE_STAR_RE.sub("", text)
+    # 4) 叠字合并（保留合法 AA 叠词）
     text = _CJK_REPEAT_RE.sub(_condense_repeat, text)
-    text = re.sub(r"\*{3,}", "**", text)          # ****** 等游离 markdown 残留
-    text = _ROLE_LABEL_LINE_RE.sub("", text)      # 独立成行的 assistant/user 泄漏
+    # 5) 游离的 3+ 星号压缩为 **
+    text = re.sub(r"\*{3,}", "**", text)
+    # 6) 独立成行的 assistant/user 泄漏
+    text = _ROLE_LABEL_LINE_RE.sub("", text)
+    # 7) 清理剥离产生的多余空行
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
     return text
 
 
@@ -571,6 +669,8 @@ async def send_message(
                 elif event_type == "done":
                     if "tool_calls" in data and data["tool_calls"]:
                         tool_calls_info = data["tool_calls"]
+                    # 对完整回复再做一次整体清洗（覆盖跨 chunk 被切碎的思维块/标记）
+                    full_response = _clean_assistant_text(full_response)
                     # 计算引用和可信度
                     citation_mgr = CitationManager()
                     for tc in tool_calls_info:

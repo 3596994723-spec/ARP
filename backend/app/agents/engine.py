@@ -12,6 +12,7 @@
 import json
 import asyncio
 import logging
+import re
 from typing import AsyncGenerator, Dict, Any, List, Optional, TYPE_CHECKING
 from collections import OrderedDict
 from datetime import datetime
@@ -38,6 +39,65 @@ MAX_HISTORY_MESSAGES = 20
 
 # LRU 缓存最大会话数
 MAX_CACHED_CONVERSATIONS = 100
+
+# P1-5：最终回复中的内部思维/工具规划标记剥离（兜底，不依赖路由层）
+# 模型可能未正确闭合 <thinking>、或输出 <lying>/<reasoning> 等非标准标记、或裸 ** 占位
+_LEAK_BLOCK_RE = re.compile(r"<thinking>.*?</thinking>", re.S)
+_LEAK_TAG_RE = re.compile(r"</?\s*(?:thinking|lying|assistant|user|system|reasoning)\s*/?>", re.I)
+# P1-5：裸 thinking/思维 泄漏（无 <thinking> 标签的直接内文规划）剥离到"正式回答"分界
+_BARE_THINK_E_RE = re.compile(
+    r"(?i)(?:^|[^A-Za-z<0-9])\d{0,2}\s*(?:thinking|内部思考|内部规划|思维过程|思考过程|reasoning)\s*[:：]?\s*\d{0,2}"
+)
+_ANSWER_DIVIDER_E_RE = re.compile(
+    r"[\-—>\s]*(?:正式回答|正式回复|最终回答|最终答案|我的回答|回答)[：:]"
+)
+_HARD_DIVIDER_E_RE = re.compile(r"(?:正式回答|正式回复|最终回答|最终答案|以下是正式回答|以下是我的回答)[：:]")
+_PLAN_SIGNAL_E_RE = re.compile(
+    r"(?:需要调用|调用{0,8}工具|calculate_metrics|check_articulation|generate_report|"
+    r"get_financial_metrics|get_conflict_list|get_report_preview|parse_statement|get_task_progress|"
+    r"calls-|(?:计算|分析)[\u4e00-\u9fff]{0,10}(?:指标|数据|情况))"
+)
+# P1-5 形态三 · 工具回放泄漏（模型真调工具却把轨迹/result回放/思考过程写进正文）
+_TOOL_TRACE_E_RE = re.compile(
+    r"\d{0,3}[\s_]\s*calls\s*(?:=|：)?\s*[A-Za-z_]{3,40}\s*\([^)]{0,120}\)|"
+    r"`{1,8}\s*\w*?(?:calculate_metrics|check_articulation|generate_report|get_financial_metrics|"
+    r"get_conflict_list|get_report_preview|parse_statement|get_task_progress)\s*\([^)]{0,120}\)`{1,8}|"
+    r"(?<=[\s(（，,：:；])(?:calculate_metrics|check_articulation|generate_report|get_financial_metrics|"
+    r"get_conflict_list|get_report_preview|parse_statement|get_task_progress)\s*\([^)]{0,120}\)",
+    re.I,
+)
+_REPLAY_EVIDENCE_E_RE = re.compile(r"(?:calls\s*[A-Za-z_]*\(|[A-Za-z_]{2,40}_result[\s：:]|思考过程|内部思考|计算过程|观察[:：])", re.I)
+_ANALYZE_HEADER_E_RE = re.compile(r"(?m)^[ \t]*(?:根据计算|通过以上|综合以上|综上|基于以上|由以上|以上(?:分析|可知)?|分析结论|结论|最终(?:分析|结论|结果)?|因此|所以|可以看到|可以看出|总体)[^:：\n]{0,8}[:：]?")
+
+
+def _sanitize_engine_content(text: str) -> str:
+    """剥离最终回复中残留的内部思维/工具规划标记。仅在保存与回传前执行，不改变流式分片。"""
+    if not text:
+        return text
+    text = _LEAK_BLOCK_RE.sub("", text)
+    text = _LEAK_TAG_RE.sub("", text)
+    tm = _BARE_THINK_E_RE.search(text)
+    if tm and text.lower().count("thinking") + text.lower().count("reasoning") <= 2:
+        div = _ANSWER_DIVIDER_E_RE.search(text, tm.start())
+        if div:
+            text = text[div.end():]
+        else:
+            text = text[:tm.start()].rstrip("：:，, \n-")
+    elif _PLAN_SIGNAL_E_RE.search(text[:240]):
+        hd = _HARD_DIVIDER_E_RE.search(text, text.find("正式") if "正式" in text else 0)
+        if hd:
+            text = text[hd.end():]
+    # 工具回放：只保留最后一个"分析正文头"之后的内容
+    text = _TOOL_TRACE_E_RE.sub("", text)
+    if _REPLAY_EVIDENCE_E_RE.search(text):
+        headings = list(_ANALYZE_HEADER_E_RE.finditer(text))
+        if headings:
+            text = text[headings[-1].start():]
+        else:
+            lines = [ln for ln in text.splitlines()
+                     if re.search(r"[\u4e00-\u9fff]{2,}[:：][\-\d.]+%?", ln)]
+            text = "\n".join(lines) if lines else ""
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
 class AgentEngine:
@@ -908,7 +968,7 @@ class AgentEngine:
                     # 添加到缓存（带元数据）
                     await self._add_message_to_cache(
                         conversation_id, "assistant",
-                        current_content if current_content else "",
+                        _sanitize_engine_content(current_content) if current_content else "",
                         tool_calls=tool_calls_for_msg
                     )
                     await self._add_message_to_cache(
@@ -922,7 +982,7 @@ class AgentEngine:
 
                 # 没有工具调用，添加最终助手消息到缓存
                 if current_content:
-                    await self._add_message_to_cache(conversation_id, "assistant", current_content)
+                    await self._add_message_to_cache(conversation_id, "assistant", _sanitize_engine_content(current_content))
 
                 # 计算可信度和引用信息
                 confidence_info = citation_manager.calculate_confidence()
