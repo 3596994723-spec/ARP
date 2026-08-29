@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 logger = logging.getLogger(__name__)
 
 from app.database import get_db
-from app.models import Conversation, ChatMessage, User, UploadFile
+from app.models import Conversation, ChatMessage, User, UploadFile, UploadTask
 from app.utils.response import success_response
 from app.routers.auth import get_current_user
 from app.agents.engine import get_agent_engine
@@ -609,10 +609,16 @@ async def send_message(
                                 try:
                                     kb = await get_knowledge_base_async()
                                     if kb.is_ready:
+                                        # 用户隔离：仅检索当前用户可见的知识与任务文档
+                                        owned = {row[0] for row in db.query(UploadTask.id).filter(
+                                            UploadTask.user_id == current_user.id
+                                        ).all()}
                                         results = await kb.search_with_rerank(
                                             request.content, 
                                             top_k=settings.RAG_TOP_K,
-                                            use_hybrid=True
+                                            use_hybrid=True,
+                                            user_id=current_user.id,
+                                            allowed_task_ids=owned,
                                         )
                                         return kb, results
                                     return kb, []
@@ -656,6 +662,16 @@ async def send_message(
 
                             async def _do_doc_search():
                                 try:
+                                    # 用户隔离：任务归属校验，防止跨用户检索他人文档
+                                    task_owner = db.query(UploadTask).filter(
+                                        UploadTask.id == task_id
+                                    ).first()
+                                    if not task_owner or task_owner.user_id != current_user.id:
+                                        logger.warning(
+                                            f"[Chat SSE] 文档RAG拒绝：task_id={task_id} "
+                                            f"不属于 user_id={current_user.id}"
+                                        )
+                                        return None, []
                                     kb = await get_knowledge_base_async()
                                     if kb.is_ready:
                                         results = await kb.search_by_task(

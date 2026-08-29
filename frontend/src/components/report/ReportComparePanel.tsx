@@ -17,7 +17,7 @@ import {
 import clsx from 'clsx';
 import InteractiveChart from '@/components/charts/InteractiveChart';
 import type { ChartDataPoint } from '@/components/charts/InteractiveChart';
-import { getAvailableCompareReports, compareReports } from '@/api/report';
+import { getAvailableCompareReports, compareReports, exportCompareReports } from '@/api/report';
 import type { CompareReportItem, MetricComparison } from '@/api/report';
 
 interface ReportComparePanelProps {
@@ -36,6 +36,7 @@ function ReportComparePanel({ onBack }: ReportComparePanelProps) {
   const [selectedMetricName, setSelectedMetricName] = useState('');
   const [loading, setLoading] = useState(false);
   const [loadingReports, setLoadingReports] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -120,6 +121,20 @@ function ReportComparePanel({ onBack }: ReportComparePanelProps) {
     await loadCompareData(newSelected.map(r => parseInt(r.id)));
   };
 
+  const handleExport = async () => {
+    const ids = selectedReports.map(r => parseInt(r.id)).filter(id => !Number.isNaN(id));
+    if (ids.length < 2) return;
+    setExporting(true);
+    setError('');
+    try {
+      await exportCompareReports(ids, 'xlsx');
+    } catch (e: any) {
+      setError(e?.message || '导出失败');
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const filteredReports = availableReports.filter(r =>
     !selectedReports.find(s => s.id === r.id) &&
     (r.name.includes(searchQuery) || r.company.includes(searchQuery))
@@ -162,10 +177,11 @@ function ReportComparePanel({ onBack }: ReportComparePanelProps) {
           </div>
         </div>
         <button
-          disabled={metrics.length === 0}
+          onClick={handleExport}
+          disabled={metrics.length === 0 || exporting}
           className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
         >
-          <Download className="w-4 h-4" />
+          {exporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
           <span className="hidden sm:inline">导出对比报告</span>
           <span className="sm:hidden">导出</span>
         </button>

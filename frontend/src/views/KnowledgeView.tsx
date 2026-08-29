@@ -17,6 +17,7 @@ import {
   BarChart3,
   Eye,
   Clock,
+  Lightbulb,
 } from 'lucide-react';
 import Header from '@/components/layout/Header';
 import Card from '@/components/common/Card';
@@ -263,6 +264,8 @@ function KnowledgeView() {
   const totalPages = Math.ceil(total / pageSize);
 
   const getCategoryLabel = (cat: string) => {
+    if (!cat) return '未分类';
+    if (cat === 'uploaded_file') return '上传文档';
     const found = categories.find((c) => c.value === cat);
     return found ? found.label : cat;
   };
@@ -270,8 +273,19 @@ function KnowledgeView() {
   const getCategoryCountLabel = (cat: any) => {
     // 兼容两种返回格式：{name, count} 和 {category, count}
     const name = cat.name || cat.category || '未知';
-    const found = categories.find((c) => c.value === name);
-    return found ? found.label : name;
+    return getCategoryLabel(name);
+  };
+
+  // 隐藏服务器绝对路径，仅展示文件名/通用来源标签
+  const displaySource = (source?: string) => {
+    if (!source) return '-';
+    if (source === 'uploaded_file') return '上传文档';
+    const hasPath = source.includes('\\') || source.includes('/');
+    if (hasPath) {
+      const parts = source.split(/[\\/]/).filter(Boolean);
+      return parts[parts.length - 1] || '用户上传';
+    }
+    return source;
   };
 
   const getScore = (item: any, type: string) => {
@@ -285,6 +299,38 @@ function KnowledgeView() {
   return (
     <div className="flex flex-col h-full">
       <Header title="知识库管理" subtitle="管理审计知识库内容，优化检索质量" />
+
+      {/* 知识库用途说明 */}
+      <div className="mx-6 mt-4">
+        <div className="bg-gradient-to-r from-primary-50 to-violet-50 border border-primary-100 rounded-xl p-4 sm:p-5">
+          <div className="flex items-start gap-3 sm:gap-4">
+            <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-gradient-to-br from-primary-500 to-violet-500 flex items-center justify-center flex-shrink-0 shadow-md">
+              <Lightbulb className="w-5 h-5 sm:w-6 sm:h-6 text-white" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <h3 className="text-base sm:text-lg font-semibold text-slate-800 mb-2">知识库有什么用？</h3>
+              <p className="text-sm text-slate-600 leading-relaxed mb-3">
+                知识库是系统的智能检索组件，存储财务专业知识、法规政策、审计方法等内容，
+                为智能对话和报告生成提供专业知识支撑，让分析结果更准确、更专业。
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-3">
+                <div className="flex items-center gap-2 text-xs sm:text-sm text-slate-600">
+                  <div className="w-1.5 h-1.5 rounded-full bg-primary-500 flex-shrink-0" />
+                  <span>支撑智能对话回答</span>
+                </div>
+                <div className="flex items-center gap-2 text-xs sm:text-sm text-slate-600">
+                  <div className="w-1.5 h-1.5 rounded-full bg-violet-500 flex-shrink-0" />
+                  <span>辅助报告生成质量</span>
+                </div>
+                <div className="flex items-center gap-2 text-xs sm:text-sm text-slate-600">
+                  <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 flex-shrink-0" />
+                  <span>统一专业术语标准</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
 
       {/* 全局操作反馈 */}
       {successMessage && (
@@ -447,9 +493,14 @@ function KnowledgeView() {
                     className="px-3 py-2.5 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-400 text-sm bg-white shadow-sm transition-all cursor-pointer"
                   >
                     <option value="">全部分类</option>
-                    {categories.map((cat) => (
+                    {(Array.isArray(stats?.categories) && (stats.categories as any[]).length
+                      ? (stats.categories as any[])
+                          .map((c) => ({ value: c.category ?? '', count: c.count ?? 0 }))
+                          .filter((c) => c.value)
+                      : categories.filter((c) => c.value)
+                    ).map((cat) => (
                       <option key={cat.value} value={cat.value}>
-                        {cat.label}
+                        {getCategoryLabel(cat.value)}{(cat.count || cat.count === 0) && Array.isArray(stats?.categories) ? `（${cat.count}）` : ''}
                       </option>
                     ))}
                   </select>
@@ -536,7 +587,7 @@ function KnowledgeView() {
                             </span>
                           </td>
                           <td className="px-6 py-5">
-                            <p className="text-xs text-slate-500">{item.source || '-'}</p>
+                            <p className="text-xs text-slate-500">{displaySource(item.source)}</p>
                           </td>
                           <td className="px-6 py-5 text-right" onClick={(e) => e.stopPropagation()}>
                             <div className="inline-flex items-center justify-end gap-0.5 bg-slate-100/50 rounded-lg p-0.5 opacity-60 group-hover:opacity-100 transition-opacity">
@@ -1019,7 +1070,7 @@ function KnowledgeView() {
                 {currentItem.source && (
                   <span className="text-xs text-slate-500 flex items-center gap-1">
                     <FileText className="w-3.5 h-3.5" />
-                    {currentItem.source}
+                    {displaySource(currentItem.source)}
                   </span>
                 )}
                 {currentItem.created_at && (

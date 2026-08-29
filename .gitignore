@@ -36,8 +36,9 @@ yarn-error.log*
 *.sln
 *.suo
 
-# npm cache (root + frontend)
+# npm cache (root + frontend + tmp)
 .npm-cache/
+.tmp-npm-cache/
 
 # TRAE internal
 .trae/
@@ -74,10 +75,34 @@ dogfood-output/
 # Test data files
 星辰科技_*.xlsx
 星辰科技_*.pdf
+高风险测试数据_*.xlsx
 
 # Standalone HTML pages (not part of core app)
 audit-report-test/
 coze-agent-creation-guide/
+audit-agent-judgment-report/
+
+# Personal documents and resumes (root level only)
+/Agent开发实习生-*.docx
+/审报通*.docx
+/*.docx
+
+# Root-level temp scripts
+gen_*.js
+
+# Root-level package files (not the actual project root)
+/package.json
+/package-lock.json
+
+# Backend test scripts
+backend/test_*.py
+
+# Backend data files (knowledge base, etc.)
+backend/data/*.json
+
+# Docs - non-essential documents
+docs/审报通*.docx
+docs/10-项目差距分析与改进建议.md
 
 # Empty uploads placeholder
 .uploads/

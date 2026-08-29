@@ -16,8 +16,9 @@ import {
 import clsx from 'clsx';
 import InteractiveChart from '@/components/charts/InteractiveChart';
 import type { ChartDataPoint } from '@/components/charts/InteractiveChart';
-import { getAvailableCompareReports, compareReports } from '@/api/report';
+import { getAvailableCompareReports, compareReports, exportCompareReports } from '@/api/report';
 import type { CompareReportItem, MetricComparison } from '@/api/report';
+import { useUIStore } from '@/stores/useUIStore';
 
 function ReportCompareView() {
   const [availableReports, setAvailableReports] = useState<CompareReportItem[]>([]);
@@ -31,7 +32,9 @@ function ReportCompareView() {
   const [selectedMetricName, setSelectedMetricName] = useState('');
   const [loading, setLoading] = useState(false);
   const [loadingReports, setLoadingReports] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [error, setError] = useState('');
+  const { showToast } = useUIStore();
 
   useEffect(() => {
     loadAvailableReports();
@@ -75,6 +78,23 @@ function ReportCompareView() {
       setError(e?.message || '加载对比数据失败');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleExport = async () => {
+    if (selectedReports.length < 2) {
+      showToast('请至少选择2份报告', 'warning');
+      return;
+    }
+    setExporting(true);
+    try {
+      const reportIds = selectedReports.map(r => parseInt(r.id));
+      await exportCompareReports(reportIds, 'xlsx');
+      showToast('导出成功', 'success');
+    } catch (e: any) {
+      showToast(e?.message || '导出失败', 'error');
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -149,11 +169,16 @@ function ReportCompareView() {
             </div>
           </div>
           <button
-            disabled={metrics.length === 0}
+            onClick={handleExport}
+            disabled={metrics.length === 0 || exporting}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <Download className="w-4 h-4" />
-            导出对比报告
+            {exporting ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Download className="w-4 h-4" />
+            )}
+            {exporting ? '导出中...' : '导出对比报告'}
           </button>
         </div>
 

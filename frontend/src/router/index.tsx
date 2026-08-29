@@ -8,7 +8,6 @@ import WorkbenchView from '@/views/WorkbenchView';
 import DashboardView from '@/views/DashboardView';
 import ReportListView from '@/views/ReportListView';
 import ReportDetailView from '@/views/ReportDetailView';
-import ConflictView from '@/views/ConflictView';
 import ChatView from '@/views/ChatView';
 import LoginView from '@/views/LoginView';
 import RegisterView from '@/views/RegisterView';
@@ -66,8 +65,8 @@ export const router = createBrowserRouter([
           { path: 'reports', element: <ReportListView /> },
           { path: 'reports/:reportId', element: <ReportDetailView /> },
           { path: 'reports/:reportId/risk', element: <RiskAnalysisDetailView /> },
-          { path: 'conflict', element: <ConflictView /> },
-          { path: 'conflict/:taskId', element: <ConflictView /> },
+          { path: 'conflict', element: <Navigate to="/dashboard?tab=conflict" replace /> },
+          { path: 'conflict/:taskId', element: <Navigate to="/dashboard?tab=conflict" replace /> },
           { path: 'risk', element: <Navigate to="/dashboard?tab=risk" replace /> },
           { path: 'chat', element: <ChatView /> },
           { path: 'chat/:conversationId', element: <ChatView /> },

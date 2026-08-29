@@ -1176,7 +1176,237 @@ class ExportReportRequest(BaseModel):
     include_citations: bool = True
     include_conflicts: bool = True
 
-
+@router.post("/compare/export")
+async def export_compare_reports(
+    body: dict,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """导出多期对比报告为 Excel"""
+    import io
+    import csv
+    from fastapi.responses import StreamingResponse
+    
+    report_ids = body.get("report_ids", [])
+    export_format = body.get("format", "xlsx")
+    
+    if not report_ids or len(report_ids) < 2:
+        raise HTTPException(status_code=400, detail="请至少选择2份报告进行对比")
+    
+    if len(report_ids) > 4:
+        raise HTTPException(status_code=400, detail="最多只能选择4份报告进行对比")
+    
+    reports = db.query(Report).join(
+        UploadTask, Report.task_id == UploadTask.id
+    ).filter(
+        Report.id.in_(report_ids),
+        Report.is_deleted == False,
+        Report.generation_status == "completed",
+        UploadTask.user_id == current_user.id
+    ).all()
+    
+    if len(reports) < 2:
+        raise HTTPException(status_code=400, detail="有效的报告数量不足2份")
+    
+    task_ids = [r.task_id for r in reports]
+    
+    all_metrics = db.query(MetricsResult).filter(
+        MetricsResult.task_id.in_(task_ids),
+        MetricsResult.calculation_status == "success"
+    ).all()
+    
+    # 构建指标数据
+    metric_map = {}
+    for m in all_metrics:
+        if m.metric_code not in metric_map:
+            metric_map[m.metric_code] = {
+                "name": m.metric_name,
+                "category": m.metric_category,
+                "unit": m.metric_unit,
+                "values": {},
+            }
+        report = next((r for r in reports if r.task_id == m.task_id), None)
+        if report:
+            period_key = str(report.id)
+            metric_map[m.metric_code]["values"][period_key] = m.metric_value or 0
+    
+    # 构建报告信息列表
+    report_info_list = []
+    for r in reports:
+        task = r.task
+        report_info_list.append({
+            "id": str(r.id),
+            "name": r.report_title,
+            "period": task.report_period if task else "",
+            "year": task.report_period[:4] if task and task.report_period and len(task.report_period) >= 4 else 0,
+            "company": task.company_name if task else "",
+        })
+    
+    report_info_list.sort(key=lambda x: x["year"], reverse=True)
+    sorted_report_ids = [r["id"] for r in report_info_list]
+    
+    # 构建导出数据
+    metrics_result = []
+    for code, data in metric_map.items():
+        changes = {}
+        for i in range(len(sorted_report_ids) - 1):
+            current_id = sorted_report_ids[i]
+            prev_id = sorted_report_ids[i + 1]
+            current_val = data["values"].get(current_id, 0)
+            prev_val = data["values"].get(prev_id, 0)
+            
+            if prev_val != 0:
+                change_value = current_val - prev_val
+                change_percentage = (change_value / abs(prev_val)) * 100
+                if change_value > 0:
+                    trend = "上升"
+                elif change_value < 0:
+                    trend = "下降"
+                else:
+                    trend = "持平"
+            else:
+                change_value = current_val
+                change_percentage = 100 if current_val > 0 else 0
+                trend = "上升" if current_val > 0 else "持平"
+            
+            changes[current_id] = {
+                "value": round(change_value, 2),
+                "percentage": round(change_percentage, 2),
+                "trend": trend
+            }
+        
+        metrics_result.append({
+            "code": code,
+            "name": data["name"],
+            "category": data["category"],
+            "unit": data["unit"],
+            "values": data["values"],
+            "changes": changes,
+        })
+    
+    metrics_result.sort(key=lambda x: (x["category"], x["name"]))
+    
+    # 生成文件名
+    first_report = report_info_list[0] if report_info_list else None
+    last_report = report_info_list[-1] if report_info_list else None
+    if first_report and last_report:
+        filename = f"多期对比报告_{first_report.get('period', '')}_{last_report.get('period', '')}"
+    else:
+        filename = "多期对比报告"
+    
+    # 生成 Excel 文件
+    try:
+        import openpyxl
+        from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
+        
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "指标对比"
+        
+        # 标题样式
+        header_font = Font(bold=True, color="FFFFFF")
+        header_fill = PatternFill(start_color="4F46E5", end_color="4F46E5", fill_type="solid")
+        header_alignment = Alignment(horizontal="center", vertical="center")
+        thin_border = Border(
+            left=Side(style='thin'),
+            right=Side(style='thin'),
+            top=Side(style='thin'),
+            bottom=Side(style='thin')
+        )
+        
+        # 写入表头
+        headers = ["指标名称", "指标类别", "单位"]
+        for r in report_info_list:
+            headers.append(r.get("period", r.get("name", "")))
+        if len(report_info_list) >= 2:
+            headers.append(f"同比变动({report_info_list[0].get('period', '本期')})")
+        
+        for col, header in enumerate(headers, 1):
+            cell = ws.cell(row=1, column=col, value=header)
+            cell.font = header_font
+            cell.fill = header_fill
+            cell.alignment = header_alignment
+            cell.border = thin_border
+        
+        # 写入数据
+        for row_idx, metric in enumerate(metrics_result, 2):
+            ws.cell(row=row_idx, column=1, value=metric["name"]).border = thin_border
+            ws.cell(row=row_idx, column=2, value=metric["category"]).border = thin_border
+            ws.cell(row=row_idx, column=3, value=metric["unit"]).border = thin_border
+            
+            for col_idx, r in enumerate(report_info_list, 4):
+                val = metric["values"].get(r["id"], 0)
+                cell = ws.cell(row=row_idx, column=col_idx, value=round(val, 2) if val else 0)
+                cell.border = thin_border
+                cell.alignment = Alignment(horizontal="right")
+            
+            if len(report_info_list) >= 2:
+                latest_id = sorted_report_ids[0]
+                change = metric["changes"].get(latest_id, {})
+                change_text = f"{change.get('trend', '')} {change.get('percentage', 0):.2f}%"
+                cell = ws.cell(row=row_idx, column=len(headers), value=change_text)
+                cell.border = thin_border
+                cell.alignment = Alignment(horizontal="center")
+        
+        # 调整列宽
+        ws.column_dimensions['A'].width = 25
+        ws.column_dimensions['B'].width = 15
+        ws.column_dimensions['C'].width = 10
+        for i in range(4, len(headers) + 1):
+            ws.column_dimensions[chr(64 + i)].width = 18
+        
+        # 保存到内存
+        output = io.BytesIO()
+        wb.save(output)
+        output.seek(0)
+        
+        encoded_filename = urllib.parse.quote(f"{filename}.xlsx", safe='')
+        headers_dict = {
+            "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"
+        }
+        
+        return StreamingResponse(
+            output,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers=headers_dict
+        )
+        
+    except ImportError:
+        # 如果没有 openpyxl，使用 CSV 格式
+        output = io.StringIO()
+        writer = csv.writer(output)
+        
+        # 写入表头
+        headers = ["指标名称", "指标类别", "单位"]
+        for r in report_info_list:
+            headers.append(r.get("period", r.get("name", "")))
+        if len(report_info_list) >= 2:
+            headers.append(f"同比变动({report_info_list[0].get('period', '本期')})")
+        writer.writerow(headers)
+        
+        # 写入数据
+        for metric in metrics_result:
+            row = [metric["name"], metric["category"], metric["unit"]]
+            for r in report_info_list:
+                val = metric["values"].get(r["id"], 0)
+                row.append(round(val, 2) if val else 0)
+            if len(report_info_list) >= 2:
+                latest_id = sorted_report_ids[0]
+                change = metric["changes"].get(latest_id, {})
+                row.append(f"{change.get('trend', '')} {change.get('percentage', 0):.2f}%")
+            writer.writerow(row)
+        
+        output.seek(0)
+        encoded_filename = urllib.parse.quote(f"{filename}.csv", safe='')
+        headers_dict = {
+            "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"
+        }
+        
+        return StreamingResponse(
+            iter([output.getvalue()]),
+            media_type="text/csv; charset=utf-8",
+            headers=headers_dict
+        )
 @router.post("/{report_id}/export")
 async def export_report(
     report_id: int,
@@ -1872,3 +2102,5 @@ async def compare_reports(
         "categories": categories,
         "total_metrics": len(metrics_result)
     })
+
+

@@ -1185,12 +1185,9 @@ class FinanceCalculator:
     ):
         if metric_def.category_key == "growth":
             return None
-        statement_types = [BS, IS, CF]
-        for stmt_type in statement_types:
-            for item_name in source_items:
-                prev = data_provider.get_previous_value(stmt_type, item_name)
-                if prev is not None:
-                    return prev
+        # 非成长类指标不取源科目上期值作为指标上期值：源科目多为绝对金额
+        # （如营业成本~5.8亿），与比值类指标（如毛利率0.39）直接计算 yoy 会产生
+        # 荒谬的 -100%（(0.39-5.8e8)/5.8e8），故非成长类指标不提供上期/同比。
         return None
 
     def calculate(
@@ -1259,9 +1256,11 @@ class FinanceCalculator:
                         metric.health_score = round(score, 1)
                         metric.health_status = status
 
-                        # 对于百分比指标，存储小数形式还是百分比形式？
-                        # 统一存储百分比形式（数值更大），便于展示
-                        if metric_def.unit == "%" and abs(value) < 1 and value != 0:
+                        # 百分比指标统一存储为百分比形式（比值×100），便于展示。
+                        # 注意：所有 % 指标 calc_fn 均返回比值形式（如 0.3946 表示 39.46%，
+                        # 现金销售比率 ~1.108 表示 110.8%），故不能加 abs(value)<1 限制，
+                        # 否则比值>1的比率（如现金销售比率）不会被换算为百分比。
+                        if metric_def.unit == "%" and value is not None and value != 0:
                             metric.metric_value = round(value * 100, 4)
 
                     calculated_metrics.append(metric)

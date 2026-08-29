@@ -17,7 +17,7 @@ import PieChart from '@/components/charts/PieChart';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { exportMetricsAsCsv } from '@/utils/export';
 import { useUIStore } from '@/stores/useUIStore';
-import RiskReportListPanel from '@/components/risk/RiskReportListPanel';
+import ConflictDetectionPanel from '@/components/conflict/ConflictDetectionPanel';
 
 const categoryTabs = [
   { key: 'all', label: '全部' },
@@ -43,20 +43,21 @@ function DashboardView() {
   const selectorRef = useRef<HTMLDivElement>(null);
   const pageContainerRef = useRef<HTMLDivElement>(null);
 
-  // 页面级 Tab：指标概览 / 风险分析
-  const [dashboardTab, setDashboardTab] = useState<'overview' | 'risk'>(() => {
+  // 页面级 Tab：指标概览 / 冲突检测
+  const [dashboardTab, setDashboardTab] = useState<'overview' | 'conflict'>(() => {
     const tab = searchParams.get('tab');
-    return tab === 'risk' ? 'risk' : 'overview';
+    if (tab === 'conflict') return 'conflict';
+    return 'overview';
   });
 
   // 同步 URL 参数和 Tab 状态
-  const handleTabChange = (tab: 'overview' | 'risk') => {
+  const handleTabChange = (tab: 'overview' | 'conflict') => {
     setDashboardTab(tab);
     const newParams = new URLSearchParams(searchParams);
-    if (tab === 'risk') {
-      newParams.set('tab', 'risk');
-    } else {
+    if (tab === 'overview') {
       newParams.delete('tab');
+    } else {
+      newParams.set('tab', tab);
     }
     setSearchParams(newParams, { replace: true });
   };
@@ -320,10 +321,10 @@ function DashboardView() {
             <Tabs
               tabs={[
                 { key: 'overview', label: '指标概览' },
-                { key: 'risk', label: '风险分析' },
+                { key: 'conflict', label: '冲突检测' },
               ]}
               activeKey={dashboardTab}
-              onChange={(key) => handleTabChange(key as 'overview' | 'risk')}
+              onChange={(key) => handleTabChange(key as 'overview' | 'conflict')}
               variant="pills"
               size="sm"
               className="min-w-max px-1"
@@ -611,7 +612,7 @@ function DashboardView() {
         ) : null}
           </>
         ) : (
-          <RiskReportListPanel />
+          <ConflictDetectionPanel taskId={targetTaskId} />
         )}
         </div>
       </div>

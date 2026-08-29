@@ -186,3 +186,56 @@ export const getAvailableCompareReports = () => {
 export const compareReports = (reportIds: number[]) => {
   return post<CompareResult>('/report/compare', { report_ids: reportIds });
 };
+
+// 导出多期对比报告
+export const exportCompareReports = async (reportIds: number[], format: 'xlsx' | 'csv' = 'xlsx'): Promise<void> => {
+  const token = getAuthToken();
+  const response = await fetch(`/api/v1/report/compare/export`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify({ report_ids: reportIds, format }),
+  });
+  
+  if (!response.ok) {
+    throw new Error('导出失败');
+  }
+  
+  const blob = await response.blob();
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  
+  const contentDisposition = response.headers.get('content-disposition');
+  let filename = `对比报告.${format}`;
+  if (contentDisposition) {
+    const starMatches = contentDisposition.match(/filename\*=UTF-8''([^;]+)/i);
+    if (starMatches && starMatches[1]) {
+      try {
+        filename = decodeURIComponent(starMatches[1].trim());
+      } catch {
+        filename = starMatches[1].trim();
+      }
+    } else {
+      const matches = contentDisposition.match(/filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/);
+      if (matches != null && matches[1]) {
+        filename = matches[1].replace(/['"]/g, '');
+        if (/%[0-9A-Fa-f]{2}/.test(filename)) {
+          try {
+            filename = decodeURIComponent(filename);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+  }
+  
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.URL.revokeObjectURL(url);
+};

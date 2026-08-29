@@ -244,14 +244,23 @@ class CozeClient:
                         return
 
                     # 逐行解析 SSE 事件流
+                    emitted = False
                     async for raw_event in self._parse_sse_stream(response.aiter_lines()):
                         event_type = raw_event.get("event", "")
                         event_data = raw_event.get("data", "")
 
                         async for internal_event in self._convert_coze_event(event_type, event_data):
                             if internal_event:
+                                emitted = True
                                 yield internal_event
 
+                    if not emitted:
+                        # 上游未产出任何事件（空流/未知错误体），视为失败以便上层降级
+                        logger.error("[Coze] 事件流为空，无可用事件，判定为失败以便降级")
+                        yield {
+                            "type": "error",
+                            "data": {"message": "扣子服务返回了无法识别的响应，已切换本地智能", "code": 5102},
+                        }
                     return  # 成功后退出重试循环
 
             except (httpx.TimeoutException, httpx.ConnectError) as e:
@@ -320,7 +329,24 @@ class CozeClient:
                     current_data += "\n" + data_part
                 else:
                     current_data = data_part
-            # 忽略其他行（如注释等）
+            elif line.startswith("#"):
+                # 注释行，忽略
+                pass
+            else:
+                # 非 SSE 格式行：可能是扣子 API 直接返回的 JSON 错误体
+                # （例如 token 无效时返回 {"code":4101,"msg":"..."}，HTTP 200 但并非 SSE）
+                stripped = line.strip()
+                if stripped.startswith("{"):
+                    try:
+                        error_body = json.loads(stripped)
+                        if isinstance(error_body, dict) and "code" in error_body:
+                            logger.error(f"[Coze] API 返回错误体: {stripped}")
+                            yield {"event": "api_error", "data": stripped}
+                            return
+                    except json.JSONDecodeError:
+                        logger.debug(f"[Coze] 忽略非 SSE 非 JSON 行: {line[:120]}")
+                else:
+                    logger.debug(f"[Coze] 忽略非 SSE 行: {line[:120]}")
 
         # 处理最后一个事件（如果有的话）
         if current_event or current_data:
@@ -350,6 +376,17 @@ class CozeClient:
             data = json.loads(event_data) if event_data else {}
         except json.JSONDecodeError:
             data = {"content": event_data}
+
+        # ========== 扣子API层错误（如 token 无效 4101）==========
+        if event_type == "api_error":
+            code = data.get("code", "unknown")
+            msg = data.get("msg") or data.get("message") or "扣子API返回错误"
+            logger.error(f"[Coze] API错误: code={code}, msg={msg}")
+            yield {
+                "type": "error",
+                "data": {"message": msg, "code": code, "_api_error": True},
+            }
+            return
 
         # ========== 消息增量 ==========
         if event_type == "conversation.message.delta":

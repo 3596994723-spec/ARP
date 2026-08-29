@@ -685,6 +685,23 @@ class FinanceParser:
             prev_value_col, data_start_row, data_end_row, sheet_name
         )
 
+        # 资产负债表右栏（负债和所有者权益）解析：左右分栏的报表需解析右栏
+        if statement_type == "balance_sheet":
+            secondary = self._detect_secondary_block(
+                ws, name_col, value_col, prev_value_col, data_start_row, data_end_row
+            )
+            if secondary:
+                r_name, r_val, r_prev, rsr, rer = secondary
+                right_items = self._extract_items(
+                    ws, statement_type, r_name, r_val, r_prev, rsr, rer, sheet_name
+                )
+                if right_items:
+                    items = items + right_items
+                    logger.info(
+                        f"[Parser] Sheet '{sheet_name}' 资产负债表右栏解析到 "
+                        f"{len(right_items)} 个科目"
+                    )
+
         if not items:
             # 记录采样数据用于调试
             sample_items = []
@@ -992,25 +1009,34 @@ class FinanceParser:
                 if numeric_count >= 3:
                     numeric_cols.append((col, numeric_count))
 
-        # 排序：数值多的列优先
-        numeric_cols.sort(key=lambda x: x[1], reverse=True)
+        # 排序：先按列号（科目列右边的紧邻列优先，通常是同一栏的 本期/上期 或 期末/年初）
+        numeric_cols.sort(key=lambda x: x[0])
 
-        if len(numeric_cols) >= 2:
-            # 右边的列通常是本期/期末数
-            # 检查表头来确定
-            value_col = numeric_cols[0][0]
-            prev_value_col = numeric_cols[1][0]
-            # 如果第1个数值列在第2个右边，交换
-            if numeric_cols[0][0] > numeric_cols[1][0]:
-                value_col = numeric_cols[1][0]
-                prev_value_col = numeric_cols[0][0]
-            # 再检查：通常期末/本期在右边，所以value_col取右边的
-            value_col = max(numeric_cols[0][0], numeric_cols[1][0])
-            prev_value_col = min(numeric_cols[0][0], numeric_cols[1][0])
-        elif len(numeric_cols) == 1:
+        # 通过表头语义确定"本期/期末"与"上期/年初"，避免列方向被位置启发式判反
+        label_header = self._find_header_row(ws)
+        labeled = [(col, cnt) for col, cnt in numeric_cols
+                   if self._col_dir(ws, label_header, col)]
+
+        if len(labeled) >= 2:
+            # 优先使用两侧都有明确方向标记的列（能正确区分本期/上期）
+            sel = sorted(labeled)[:2]
+            pair = self._label_pair(ws, label_header, sel[0][0], sel[1][0])
+            if pair:
+                value_col, prev_value_col = pair[0], pair[1]
+        if value_col == 0 and len(numeric_cols) >= 2:
+            # 表头无标记时，退回"走右列=本期/期末、左列=上期/年初"的位置启发式
+            pair = self._label_pair(
+                ws, label_header, numeric_cols[0][0], numeric_cols[1][0]
+            )
+            if pair:
+                value_col, prev_value_col = pair[0], pair[1]
+            else:
+                value_col = max(numeric_cols[0][0], numeric_cols[1][0])
+                prev_value_col = min(numeric_cols[0][0], numeric_cols[1][0])
+        elif value_col == 0 and len(numeric_cols) == 1:
             value_col = numeric_cols[0][0]
             prev_value_col = 0
-        else:
+        elif value_col == 0:
             # 实在找不到，用科目列右边第一列
             value_col = name_col + 1
             prev_value_col = 0
@@ -1041,6 +1067,114 @@ class FinanceParser:
             data_end_row = max_row
 
         return name_col, value_col, prev_value_col, data_start_row, data_end_row
+
+    # ---------------- 表头方向语义检测 ----------------
+    # 财务报表常用列方向：本期金额/期末余额=本期(当期值)，上期金额/年初余额=上期
+    CURRENT_HEADER_KWS = [
+        "本期金额", "本年金额", "本月金额", "本期数", "本年数", "本期", "本年", "本月",
+        "期末余额", "期末数", "期末",
+    ]
+    PREVIOUS_HEADER_KWS = [
+        "上期金额", "上年金额", "上月金额", "上期数", "上年数", "上期", "上年", "上月",
+        "期初余额", "期初数", "期初", "年初余额", "年初数", "年初",
+    ]
+
+    def _find_header_row(self, ws: Worksheet) -> int:
+        """定位表头行（含"本期金额/上期金额/期末余额/年初余额/项目/科目"等字样）"""
+        all_kws = self.CURRENT_HEADER_KWS + self.PREVIOUS_HEADER_KWS + ["项目", "科目"]
+        for row in range(1, min(8, ws.max_row or 0) + 1):
+            for col in range(1, min(ws.max_column or 0, 12) + 1):
+                val = ws.cell(row=row, column=col).value
+                if val and isinstance(val, str):
+                    txt = str(val).strip()
+                    if any(kw in txt for kw in all_kws):
+                        # 命中后还需该行下方存在数据，仅用表头行/标题行
+                        return row
+        return 0
+
+    def _col_dir(self, ws: Worksheet, header_row: int, col: int) -> Optional[str]:
+        """返回该数值列的方向标记："current"(本期/期末) / "previous"(上期/年初) / None"""
+        if header_row <= 0:
+            return None
+        for r in range(max(1, header_row - 1), header_row + 1):
+            val = ws.cell(row=r, column=col).value
+            if val is None:
+                continue
+            txt = str(val).strip()
+            if any(kw in txt for kw in self.PREVIOUS_HEADER_KWS):
+                return "previous"
+            if any(kw in txt for kw in self.CURRENT_HEADER_KWS):
+                return "current"
+        return None
+
+    def _label_pair(self, ws: Worksheet, header_row: int, col_a: int, col_b: int):
+        """根据表头把两列标为 (本期/期末列, 上期/年初列)；无法判定时返回 None"""
+        if col_a <= 0 or col_b <= 0:
+            return None
+        a_dir = self._col_dir(ws, header_row, col_a)
+        b_dir = self._col_dir(ws, header_row, col_b)
+        if a_dir == "current" and b_dir == "previous":
+            return col_a, col_b
+        if a_dir == "previous" and b_dir == "current":
+            return col_b, col_a
+        if (a_dir is not None and b_dir is None) or (a_dir is None and b_dir is not None):
+            # 仅一列有标记时，有标记者视为本期/期末
+            return (col_a if a_dir == "current" else col_b,
+                    col_b if a_dir == "current" else col_a)
+        return None
+
+    def _detect_secondary_block(
+        self, ws: Worksheet, name_col: int, value_col: int,
+        prev_value_col: int, data_start_row: int, data_end_row: int
+    ):
+        """
+        识别资产负债表右栏（负债和所有者权益栏）：
+        在主栏数值列右侧寻找另一个 科目列 + 2 个数值列（期末/年初）。
+        返回 (右科目列, 右期末列, 右年初列, 数据起始行, 数据结束行)；找不到返回 None。
+        """
+        if not (name_col and value_col and prev_value_col):
+            return None
+        max_col = ws.max_column or 0
+        left_num_max = max(value_col, prev_value_col)
+        label_header = self._find_header_row(ws)
+
+        # 右栏数值列：主栏数值列右侧、数据行内数量>=3 的列
+        right_numeric = []
+        for col in range(left_num_max + 1, min(max_col, left_num_max + 16) + 1):
+            cnt = 0
+            for row in range(data_start_row, min(data_start_row + 20, data_end_row + 1) + 1):
+                if self._to_float(ws.cell(row=row, column=col).value) is not None:
+                    cnt += 1
+            if cnt >= 3:
+                right_numeric.append((col, cnt))
+        if len(right_numeric) < 2:
+            return None
+        right_numeric.sort(key=lambda x: x[0])
+        r_val, r_prev = 0, 0
+        pair = self._label_pair(ws, label_header, right_numeric[0][0], right_numeric[1][0])
+        if pair:
+            r_val, r_prev = pair
+        else:
+            r_val = max(right_numeric[0][0], right_numeric[1][0])
+            r_prev = min(right_numeric[0][0], right_numeric[1][0])
+
+        # 右科目列：位于主栏数值列与右期末列之间、数据行内有文本内容的列
+        r_name = 0
+        for col in range(left_num_max + 1, r_val):
+            str_cnt = 0
+            for row in range(data_start_row, data_end_row + 1):
+                v = ws.cell(row=row, column=col).value
+                if v is not None and isinstance(v, str) and v.strip():
+                    str_cnt += 1
+            if str_cnt >= 3:
+                r_name = col
+                break
+        if r_name == 0:
+            r_name = r_val - 1 if r_val > 2 else 0
+        if r_name <= 0:
+            return None
+
+        return r_name, r_val, r_prev, data_start_row, data_end_row
 
     def _extract_items(
         self,

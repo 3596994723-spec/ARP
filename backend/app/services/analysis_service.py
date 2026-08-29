@@ -254,6 +254,14 @@ class AnalysisService:
             self._save_parse_result(db, task_id, parse_result)
             self._report_progress(progress_callback, "parsing", 25, "解析数据已保存")
 
+            # P2-7 从解析报表识别报告期并回填，避免沿用创建任务时的默认值(如"2025年度")
+            task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
+            detected_period = self._detect_report_period(parse_result.statements)
+            if task and detected_period:
+                task.report_period = detected_period
+                db.commit()
+                logger.info(f"[Analysis] 已识别报告期并回填 task={task_id}: {detected_period}")
+
             # ========== 阶段2：计算指标 ==========
             self._report_progress(progress_callback, "calculating", 30, "开始计算财务指标...")
             self._update_task_status(db, task_id, "analyzing", 30, "正在计算财务指标...")
@@ -425,6 +433,22 @@ class AnalysisService:
                 callback(stage, percent, message)
             except Exception as e:
                 logger.warning(f"[Analysis] 进度回调失败: {e}")
+
+    def _detect_report_period(self, statements) -> str:
+        """从解析出的报表期间(period_text)识别报告期年度，回填任务报告期"""
+        from collections import Counter
+        years = []
+        for st in statements or []:
+            pt = getattr(st, "period_text", "")
+            if not pt and isinstance(st, dict):
+                pt = st.get("period_text", "")
+            m = re.search(r"(20\d{2})\s*年度?", str(pt))
+            if m:
+                years.append(m.group(1))
+        if not years:
+            return ""
+        # 出现频次最高的年份作为报告期（本期）
+        return "{}年度".format(Counter(years).most_common(1)[0][0])
 
     def _update_task_status(
         self,
@@ -1119,12 +1143,28 @@ class AnalysisService:
         level_text = "高风险" if overall_level == "high" else ("中等" if overall_level == "medium" else "低风险")
         summary = f"经综合分析，{company_name or '企业'}{report_period or ''}财务风险等级为{level_text}。{'；'.join(summary_parts)}。建议重点关注高风险项并及时整改。"
 
+        # 获取财务分析报告标题，保持命名规则一致
+        from app.models import Report
+        fin_report = db.query(Report).filter(
+            Report.task_id == task_id,
+            Report.is_deleted == False
+        ).first()
+        
+        if fin_report and fin_report.report_title:
+            # 使用财务分析报告的标题，将"财务分析报告"替换为"风险分析报告"
+            report_title = fin_report.report_title.replace("财务分析报告", "风险分析报告")
+            # 如果替换后没有变化（标题格式不同），则使用原规则
+            if report_title == fin_report.report_title:
+                report_title = f"{company_name or '企业'}{report_period or ''}财务风险分析报告"
+        else:
+            report_title = f"{company_name or '企业'}{report_period or ''}财务风险分析报告"
+
         # 创建风险报告
         risk_report = RiskReport(
             task_id=task_id,
             user_id=user_id,
             report_no=f"RISK{dt.now().strftime('%Y%m%d%H%M%S')}",
-            report_title=f"{company_name or '企业'}{report_period or ''}财务风险分析报告",
+            report_title=report_title,
             company_name=company_name or "",
             report_period=report_period or "",
             industry_type=industry_type or "",

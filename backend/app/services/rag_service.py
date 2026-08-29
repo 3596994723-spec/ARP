@@ -187,13 +187,48 @@ class KnowledgeBase:
             self._index_built = False
             return False
 
-    async def search(self, query: str, top_k: int = 3) -> List[Dict[str, Any]]:
+    def _is_visible_to(
+        self,
+        item: Dict[str, Any],
+        user_id: Optional[int] = None,
+        allowed_task_ids: Optional[set] = None,
+    ) -> bool:
+        """
+        判断知识条目对指定用户是否可见（用户隔离）。
+
+        规则：
+        - 上传文档块（source=uploaded_file）：仅当 task_id 属于该用户的任务集合时可见。
+        - 手动/系统条目：created_by 为空或 "system"（内置共享）全局可见；
+          否则仅对其创建者（created_by == user_id）可见。
+        """
+        src = item.get("source")
+        if src == "uploaded_file":
+            tid = item.get("task_id")
+            if tid is None or not allowed_task_ids:
+                return False
+            return tid in allowed_task_ids
+        cb = item.get("created_by")
+        if cb is None or cb == "system":
+            return True
+        if user_id is not None and (cb == user_id or str(cb) == str(user_id)):
+            return True
+        return False
+
+    async def search(
+        self,
+        query: str,
+        top_k: int = 3,
+        user_id: Optional[int] = None,
+        allowed_task_ids: Optional[set] = None,
+    ) -> List[Dict[str, Any]]:
         """
         语义搜索，返回最相关的知识条目
 
         Args:
             query: 查询文本
             top_k: 返回结果数量
+            user_id: 当前用户ID（用于用户隔离过滤）
+            allowed_task_ids: 当前用户可访问的任务ID集合（用于过滤上传文档块）
 
         Returns:
             相关知识条目列表，按相似度从高到低排序，
@@ -241,6 +276,8 @@ class KnowledgeBase:
                     continue
                 similarity = float(scores[0][i])  # 内积值，归一化后等价于余弦相似度
                 item = self._knowledge_items[idx]
+                if not self._is_visible_to(item, user_id, allowed_task_ids):
+                    continue
                 results.append({
                     "id": item.get("id", ""),
                     "title": item.get("title", ""),
@@ -523,13 +560,21 @@ class KnowledgeBase:
 
         return score
 
-    def keyword_search(self, query: str, top_k: int = 10) -> List[Dict[str, Any]]:
+    def keyword_search(
+        self,
+        query: str,
+        top_k: int = 10,
+        user_id: Optional[int] = None,
+        allowed_task_ids: Optional[set] = None,
+    ) -> List[Dict[str, Any]]:
         """
         关键词搜索（BM25 简化版）
 
         Args:
             query: 查询文本
             top_k: 返回数量
+            user_id: 当前用户ID（用于用户隔离过滤）
+            allowed_task_ids: 当前用户可访问的任务ID集合
 
         Returns:
             按关键词匹配度排序的结果列表
@@ -539,6 +584,8 @@ class KnowledgeBase:
 
         scored_items = []
         for item in self._knowledge_items:
+            if not self._is_visible_to(item, user_id, allowed_task_ids):
+                continue
             score = self._bm25_score(query, item)
             if score > 0:
                 scored_items.append((score, item))
@@ -565,6 +612,8 @@ class KnowledgeBase:
         top_k: int = 3,
         vector_weight: float = 0.6,
         keyword_weight: float = 0.4,
+        user_id: Optional[int] = None,
+        allowed_task_ids: Optional[set] = None,
     ) -> List[Dict[str, Any]]:
         """
         混合检索：向量相似度 + 关键词匹配，加权融合
@@ -574,6 +623,8 @@ class KnowledgeBase:
             top_k: 返回结果数量
             vector_weight: 向量相似度权重
             keyword_weight: 关键词匹配权重
+            user_id: 当前用户ID（用于用户隔离过滤）
+            allowed_task_ids: 当前用户可访问的任务ID集合
 
         Returns:
             融合排序后的结果列表
@@ -581,8 +632,12 @@ class KnowledgeBase:
         if not query or not query.strip():
             return []
 
-        vector_results = await self.search(query, top_k=top_k * 3)
-        keyword_results = self.keyword_search(query, top_k=top_k * 3)
+        vector_results = await self.search(
+            query, top_k=top_k * 3, user_id=user_id, allowed_task_ids=allowed_task_ids
+        )
+        keyword_results = self.keyword_search(
+            query, top_k=top_k * 3, user_id=user_id, allowed_task_ids=allowed_task_ids
+        )
 
         merged = {}
 
@@ -684,6 +739,8 @@ class KnowledgeBase:
         query: str,
         top_k: int = 3,
         use_hybrid: bool = True,
+        user_id: Optional[int] = None,
+        allowed_task_ids: Optional[set] = None,
     ) -> List[Dict[str, Any]]:
         """
         带重排序的搜索（推荐使用）
@@ -694,14 +751,26 @@ class KnowledgeBase:
             query: 查询文本
             top_k: 返回数量
             use_hybrid: 是否使用混合检索
+            user_id: 当前用户ID（用于用户隔离过滤）
+            allowed_task_ids: 当前用户可访问的任务ID集合
 
         Returns:
             重排序后的结果列表
         """
         if use_hybrid:
-            results = await self.hybrid_search(query, top_k=top_k * 3)
+            results = await self.hybrid_search(
+                query,
+                top_k=top_k * 3,
+                user_id=user_id,
+                allowed_task_ids=allowed_task_ids,
+            )
         else:
-            results = await self.search(query, top_k=top_k * 3)
+            results = await self.search(
+                query,
+                top_k=top_k * 3,
+                user_id=user_id,
+                allowed_task_ids=allowed_task_ids,
+            )
 
         reranked = await self.rerank(query, results, top_k=top_k)
         return reranked
@@ -922,10 +991,12 @@ class KnowledgeBase:
         
         return keywords[:10]  # 最多返回10个关键词
 
-    def get_categories(self) -> List[Dict[str, Any]]:
-        """获取知识分类统计"""
+    def get_categories(self, user_id=None, allowed_task_ids=None) -> List[Dict[str, Any]]:
+        """获取知识分类统计（按当前用户可见项统计，与列表口径一致）"""
         category_count = {}
         for item in self._knowledge_items:
+            if not self._is_visible_to(item, user_id, allowed_task_ids):
+                continue
             cat = item.get("category", "未分类")
             category_count[cat] = category_count.get(cat, 0) + 1
 
@@ -940,6 +1011,8 @@ class KnowledgeBase:
         page_size: int = 20,
         category: Optional[str] = None,
         keyword: Optional[str] = None,
+        user_id: Optional[int] = None,
+        allowed_task_ids: Optional[set] = None,
     ) -> Dict[str, Any]:
         """
         分页列出知识库条目
@@ -949,11 +1022,16 @@ class KnowledgeBase:
             page_size: 每页数量
             category: 分类过滤
             keyword: 关键词过滤
+            user_id: 当前用户ID（用于用户隔离过滤）
+            allowed_task_ids: 当前用户可访问的任务ID集合
 
         Returns:
             分页结果，包含 total, items, page, page_size
         """
-        items = self._knowledge_items
+        items = [
+            i for i in self._knowledge_items
+            if self._is_visible_to(i, user_id, allowed_task_ids)
+        ]
 
         if category:
             items = [i for i in items if i.get("category") == category]
@@ -1031,17 +1109,24 @@ class KnowledgeBase:
             logger.error(f"[RAG] 保存知识库失败: {e}")
             return False
 
-    def get_stats(self) -> Dict[str, Any]:
-        """获取知识库统计信息"""
+    def get_stats(self, user_id=None, allowed_task_ids=None) -> Dict[str, Any]:
+        """获取知识库统计信息（按当前用户可见项统计，与列表口径一致）"""
+        if user_id is not None:
+            visible = [
+                i for i in self._knowledge_items
+                if self._is_visible_to(i, user_id, allowed_task_ids)
+            ]
+        else:
+            visible = self._knowledge_items
         # 统计文档块数量
         doc_count = sum(
-            1 for item in self._knowledge_items
+            1 for item in visible
             if item.get("source") == "uploaded_file"
         )
         return {
-            "total_items": len(self._knowledge_items),
+            "total_items": len(visible),
             "document_chunks": doc_count,
-            "knowledge_items": len(self._knowledge_items) - doc_count,
+            "knowledge_items": len(visible) - doc_count,
             "index_built": self._index_built,
             "dimension": self._dimension,
             "index_path": str(settings.faiss_index_path_abs),

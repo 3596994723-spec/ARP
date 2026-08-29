@@ -185,15 +185,6 @@ function HomeView() {
                         查看风险分析报告
                       </Button>
                     )}
-                    <Button
-                      variant="ghost"
-                      size="md"
-                      className="md:px-6 md:py-3 md:text-base"
-                      onClick={() => navigate('/reports')}
-                      leftIcon={<FileText className="w-4 h-4" />}
-                    >
-                      全部报告
-                    </Button>
                   </>
                 ) : (
                   <>
