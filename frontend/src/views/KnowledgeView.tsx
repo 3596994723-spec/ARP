@@ -460,11 +460,13 @@ function KnowledgeView() {
                   {/* 进度条 + 说明 */}
                   <div className="mt-2 sm:mt-3">
                     <div className="flex items-center justify-between mb-1.5">
-                      <span className="text-xs text-slate-400">模型维度</span>
-                      <span className="text-xs font-semibold text-violet-600">高维向量</span>
+                      <span className="text-xs text-slate-400">索引状态</span>
+                      <span className="text-xs font-semibold text-violet-600">
+                        {stats?.index_built ? '已就绪' : '待构建'}
+                      </span>
                     </div>
                     <div className="h-1.5 sm:h-2 rounded-full overflow-hidden bg-violet-100">
-                      <div className="h-full bg-violet-500 rounded-full" style={{ width: '85%' }} />
+                      <div className="h-full bg-violet-500 rounded-full" style={{ width: stats?.index_built ? '100%' : '0%' }} />
                     </div>
                   </div>
                 </div>

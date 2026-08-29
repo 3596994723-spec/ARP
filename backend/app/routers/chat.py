@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import re
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
@@ -9,6 +10,31 @@ from sse_starlette.sse import EventSourceResponse
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
+
+# P2-6: 对话输出轻量清洗（在路由边界执行，不修改智能体引擎核心）
+# 虚词集合：这些字几乎从不作为 AA 式叠词出现，若被引擎重复拼贴（如“的的”）视为异常
+_FUNCTION_CHARS = set("的了么吧呢啊哦呀吗嘛哟啦呗吧些之其与或而则但却并且只是就连更最很都也不在于是为以而")
+_CJK_REPEAT_RE = re.compile(r"([\u4e00-\u9fff])(\1+)")
+_ROLE_LABEL_LINE_RE = re.compile(r"(?im)^[ \t]*(?:assistant|user|system)[ \t]*$")
+
+
+def _condense_repeat(m: re.Match) -> str:
+    """合并异常叠字：虚词任意次数重复、或任意汉字 3 连及以上 → 单字；合法 AA 叠词（谢谢/慢慢/爸爸）保留。"""
+    ch = m.group(1)
+    if ch in _FUNCTION_CHARS or len(m.group(0)) >= 3:
+        return ch
+    return ch + ch
+
+
+def _clean_assistant_text(text: str) -> str:
+    """合并异常叠字、压缩游离星号、去除角色标签泄漏。不修改智能体引擎核心。"""
+    if not text:
+        return text
+    text = _CJK_REPEAT_RE.sub(_condense_repeat, text)
+    text = re.sub(r"\*{3,}", "**", text)          # ****** 等游离 markdown 残留
+    text = _ROLE_LABEL_LINE_RE.sub("", text)      # 独立成行的 assistant/user 泄漏
+    return text
+
 
 from app.database import get_db
 from app.models import Conversation, ChatMessage, User, UploadFile, UploadTask
@@ -453,7 +479,7 @@ async def send_message(
                 data = event.get("data", {})
 
                 if event_type == "message":
-                    content = data.get("content", "")
+                    content = _clean_assistant_text(data.get("content", ""))
                     full_response += content
                     if use_delta_mode and content:
                         # Delta模式：逐字输出
@@ -826,7 +852,7 @@ async def send_message(
 
                         if event_type == "message":
                             # 文本内容
-                            content = data.get("content", "")
+                            content = _clean_assistant_text(data.get("content", ""))
                             full_response += content
                             if use_delta_mode and content:
                                 # Delta模式：逐字输出
