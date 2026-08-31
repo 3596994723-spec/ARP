@@ -59,6 +59,13 @@ _TOOL_TRACE_RE = re.compile(
     r"get_conflict_list|get_report_preview|parse_statement|get_task_progress)\s*\([^)]{0,120}\)",
     re.I,
 )
+# 正文裸露的"工具名"（与提示词"正文禁止出现工具名/参数"规则对齐）：剥掉工具名 token，
+# 顺带清理残留反引号/调用痕迹，避免"将调用calculate_metrics工具"这类 stub 泄漏工具内部名。
+_TOOL_NAME_RE = re.compile(
+    r"`?(?:calculate_metrics|check_articulation|generate_report|get_financial_metrics|"
+    r"get_conflict_list|get_report_preview|parse_statement|get_task_progress)`?(?=[^a-zA-Z0-9_年%：:：]|$)",
+    re.I,
+)
 _REPLAY_EVIDENCE_RE = re.compile(r"(?:calls\s*[A-Za-z_]*\(|[A-Za-z_]{2,40}_result[\s：:]|思考过程|内部思考|计算过程|观察[:：])", re.I)
 _ANALYZE_HEADER_RE = re.compile(r"(?m)^[ \t]*(?:根据计算|通过以上|综合以上|综上|基于以上|由以上|以上(?:分析|可知)?|分析结论|结论|最终(?:分析|结论|结果)?|因此|所以|可以看到|可以看出|总体)[^:：\n]{0,8}[:：]?")
 
@@ -121,7 +128,11 @@ def _clean_assistant_text(text: str) -> str:
             text = text[hd.end():]
     # 2.7) 工具回放泄漏：模型真调了工具却把调用轨迹/result回放/思考过程写进正文 → 只留最后分析正文头之后
     text = _scrub_tool_replay(text)
-    # 3) 去除出现在行首的“游离星号行首”与统一 markdown 星号（保留 **加粗**）
+    # 2.8) 正文工具名剥离：去除裸露的工具名及反引号包装，与提示词"正文禁止出现工具名/参数"规则对齐
+    text = _TOOL_NAME_RE.sub("", text)
+    # 清理工具名剥离后可能残留的"调用 工具"这类碎片
+    text = re.sub(r"(?:调用|使用|执行|运行)[\s，,。.、]+(?:工具|函数|接口)?", "", text)
+    # 3) 去除出现在行首的"游离星号行首"与统一 markdown 星号（保留 **加粗**）
     text = _LEAK_PHONE_STAR_RE.sub("", text)
     # 4) 叠字合并（保留合法 AA 叠词）
     text = _CJK_REPEAT_RE.sub(_condense_repeat, text)
