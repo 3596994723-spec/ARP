@@ -622,3 +622,11 @@ async def get_task(task_id: int, current_user: User = Depends(get_current_user),
             "uploaded_at": f.uploaded_at.isoformat() if f.uploaded_at else ""
         } for f in files]
     })
+
+
+@router.get("/tasks/{task_id}/status")
+async def get_task_status(task_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """获取任务状态（别名接口，兼容 /tasks/{id}/status 调用方式）
+    返回与 GET /tasks/{id} 相同的数据结构，方便测试脚本和文档统一表述。
+    """
+    return await get_task(task_id, current_user, db)

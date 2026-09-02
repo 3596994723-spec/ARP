@@ -1247,17 +1247,28 @@ class KnowledgeBase:
             ]
         else:
             visible = self._knowledge_items
-        # 统计文档块数量
-        doc_count = sum(
+
+        # 统计文档块数量：当前架构下每个知识条目对应一个向量化块
+        # 若索引已构建，则所有条目均已完成向量化；否则文档块数为 0
+        total = len(visible)
+        doc_chunks = total if self._index_built else 0
+
+        # 按来源分类统计
+        uploaded_count = sum(
             1 for item in visible
             if item.get("source") == "uploaded_file"
         )
+        manual_count = total - uploaded_count
+
         return {
-            "total_items": len(visible),
-            "document_chunks": doc_count,
-            "knowledge_items": len(visible) - doc_count,
+            "total_items": total,
+            "document_chunks": doc_chunks,
+            "total_chunks": doc_chunks,
+            "knowledge_items": manual_count,
+            "uploaded_items": uploaded_count,
             "index_built": self._index_built,
             "dimension": self._dimension,
+            "vector_dimension": self._dimension,
             "index_path": str(settings.faiss_index_path_abs),
             "kb_path": str(settings.knowledge_base_path_abs),
             "last_modified": self._last_modified_time,
