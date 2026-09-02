@@ -14,12 +14,8 @@ interface ThinkingPanelProps {
 function ThinkingPanel({ content, isThinking, defaultOpen = true }: ThinkingPanelProps) {
   const [isOpen, setIsOpen] = useState(defaultOpen);
 
-  // 思考完成后自动收起，减少正文区域的视觉噪音（思考中保持展开展示进度）
-  useEffect(() => {
-    if (!isThinking) {
-      setIsOpen(false);
-    }
-  }, [isThinking]);
+  // 思考完成后保持展开状态，方便学生回顾分析过程（教学场景）
+  // 思考中保持展开展示进度；思考完成后不自动收起
 
   if (!content || content.trim().length === 0) {
     return null;

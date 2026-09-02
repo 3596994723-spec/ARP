@@ -27,6 +27,7 @@ interface ToolCallCardProps {
   params?: Record<string, any>;
   result?: string;
   error?: string;
+  defaultExpanded?: boolean;
 }
 
 export const ToolCallCard: React.FC<ToolCallCardProps> = ({
@@ -35,8 +36,9 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = ({
   params,
   result,
   error,
+  defaultExpanded = false,
 }) => {
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const displayName = toolDisplayName[toolName] || toolName;
 
   const statusConfig = {
@@ -150,6 +152,11 @@ interface ToolCallListProps {
 export const ToolCallList: React.FC<ToolCallListProps> = ({ tools }) => {
   if (!tools || tools.length === 0) return null;
 
+  // 找到第一个已完成（成功或失败）的工具调用，默认展开它
+  const firstCompletedIndex = tools.findIndex(
+    (t) => t.status === 'success' || t.status === 'failed'
+  );
+
   return (
     <div className="space-y-1">
       {tools.map((tool, index) => (
@@ -160,6 +167,7 @@ export const ToolCallList: React.FC<ToolCallListProps> = ({ tools }) => {
           params={tool.params}
           result={tool.result}
           error={tool.error}
+          defaultExpanded={index === firstCompletedIndex}
         />
       ))}
     </div>
