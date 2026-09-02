@@ -1,4 +1,4 @@
-import { Sparkles, Shield, Zap, Brain, FileText, BarChart3, MessageSquare, BookOpen } from 'lucide-react';
+import { Sparkles, Shield, Zap, Brain, FileText, BarChart3, MessageSquare, BookOpen, History, CheckCircle2 } from 'lucide-react';
 import Header from '@/components/layout/Header';
 import Card from '@/components/common/Card';
 
@@ -87,6 +87,64 @@ function AboutView() {
                     </div>
                   );
                 })}
+              </div>
+            </Card.Body>
+          </Card>
+
+          {/* 版本历史 */}
+          <Card>
+            <Card.Header>
+              <div className="flex items-center gap-2">
+                <History className="w-4 h-4 text-primary-500" />
+                <h3 className="text-base font-semibold text-slate-800">版本历史</h3>
+              </div>
+            </Card.Header>
+            <Card.Body>
+              <div className="space-y-5">
+                {/* v1.0.0 */}
+                <div className="relative pl-6">
+                  <div className="absolute left-0 top-1 w-3 h-3 rounded-full bg-gradient-to-br from-primary-500 to-accent-500 ring-4 ring-primary-100" />
+                  <div className="flex items-center gap-2 mb-1.5">
+                    <span className="text-sm font-bold text-slate-800">v1.0.0</span>
+                    <span className="text-xs px-2 py-0.5 bg-primary-50 text-primary-600 rounded-full font-medium">最新版本</span>
+                    <span className="text-xs text-slate-400">2025年9月</span>
+                  </div>
+                  <p className="text-xs text-slate-500 mb-2">审报通首个正式版本发布，核心功能完整可用。</p>
+                  <ul className="space-y-1.5">
+                    <li className="flex items-start gap-2 text-xs text-slate-600">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 flex-shrink-0 mt-0.5" />
+                      <span>智能报告生成：支持 Excel/CSV/PDF 上传，自动解析并生成 10 章节专业财务分析报告</span>
+                    </li>
+                    <li className="flex items-start gap-2 text-xs text-slate-600">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 flex-shrink-0 mt-0.5" />
+                      <span>多维指标分析：6 大类 32 项财务指标，图表可视化展示</span>
+                    </li>
+                    <li className="flex items-start gap-2 text-xs text-slate-600">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 flex-shrink-0 mt-0.5" />
+                      <span>勾稽冲突检测：跨表勾稽关系自动校验，差异定位与说明</span>
+                    </li>
+                    <li className="flex items-start gap-2 text-xs text-slate-600">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 flex-shrink-0 mt-0.5" />
+                      <span>风险智能预警：50+ 风险点自动识别，分级分类展示</span>
+                    </li>
+                    <li className="flex items-start gap-2 text-xs text-slate-600">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 flex-shrink-0 mt-0.5" />
+                      <span>AI 智能对话：基于 RAG 的智能问答，支持知识库检索与工具调用</span>
+                    </li>
+                    <li className="flex items-start gap-2 text-xs text-slate-600">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 flex-shrink-0 mt-0.5" />
+                      <span>知识库管理：企业级知识库，支持向量检索与条目管理</span>
+                    </li>
+                    <li className="flex items-start gap-2 text-xs text-slate-600">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 flex-shrink-0 mt-0.5" />
+                      <span>报告导出：支持 Word / PDF / HTML 三种格式导出</span>
+                    </li>
+                    <li className="flex items-start gap-2 text-xs text-slate-600">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 flex-shrink-0 mt-0.5" />
+                      <span>全局搜索：Ctrl+K 快速搜索指标、报告、任务、冲突</span>
+                    </li>
+                  </ul>
+                </div>
               </div>
             </Card.Body>
           </Card>

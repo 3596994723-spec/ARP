@@ -1,5 +1,5 @@
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Home, ArrowLeft, Search, Sparkles } from 'lucide-react';
+import { Home, ArrowLeft, Search, Sparkles, LayoutDashboard, FileText, MessageSquare, BookOpen } from 'lucide-react';
 import Button from '@/components/common/Button';
 
 function NotFoundView() {
@@ -62,6 +62,35 @@ function NotFoundView() {
           >
             返回首页
           </Button>
+        </div>
+
+        {/* 热门页面推荐 */}
+        <div className="mt-10">
+          <p className="text-xs text-slate-400 mb-3">您可能想找：</p>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {[
+              { icon: Home, label: '首页', path: '/home' },
+              { icon: LayoutDashboard, label: '指标看板', path: '/dashboard' },
+              { icon: FileText, label: '报告列表', path: '/reports' },
+              { icon: MessageSquare, label: '智能对话', path: '/chat' },
+            ].map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.path}
+                  onClick={() => navigate(item.path)}
+                  className="flex flex-col items-center gap-1.5 p-3 rounded-xl hover:bg-white hover:shadow-sm border border-transparent hover:border-slate-100 transition-all group"
+                >
+                  <div className="w-9 h-9 rounded-lg bg-slate-100 group-hover:bg-primary-50 flex items-center justify-center transition-colors">
+                    <Icon className="w-4 h-4 text-slate-500 group-hover:text-primary-600 transition-colors" />
+                  </div>
+                  <span className="text-xs text-slate-600 group-hover:text-slate-800 font-medium">
+                    {item.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/* 底部品牌 */}

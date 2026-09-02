@@ -27,6 +27,8 @@ const TYPE_ICON_COLORS: Record<string, string> = {
   conflict: 'text-amber-500 bg-amber-50',
 };
 
+const SEARCH_GUIDE_KEY = 'sbt_search_guide_shown';
+
 function GlobalSearch() {
   const [open, setOpen] = useState(false);
   const [keyword, setKeyword] = useState('');
@@ -34,9 +36,34 @@ function GlobalSearch() {
   const [loading, setLoading] = useState(false);
   const [total, setTotal] = useState(0);
   const [activeIndex, setActiveIndex] = useState(-1);
+  const [showGuide, setShowGuide] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout>>();
   const navigate = useNavigate();
+
+  // 首次访问时显示搜索引导（3 秒后自动消失，或点击后永久隐藏）
+  useEffect(() => {
+    const hasSeen = localStorage.getItem(SEARCH_GUIDE_KEY);
+    if (!hasSeen) {
+      const timer = setTimeout(() => {
+        setShowGuide(true);
+        // 引导提示 5 秒后自动隐藏
+        const hideTimer = setTimeout(() => {
+          setShowGuide(false);
+        }, 5000);
+        return () => clearTimeout(hideTimer);
+      }, 2000);
+      return () => clearTimeout(timer);
+    }
+  }, []);
+
+  const handleSearchClick = () => {
+    setOpen(true);
+    if (showGuide) {
+      setShowGuide(false);
+      localStorage.setItem(SEARCH_GUIDE_KEY, '1');
+    }
+  };
 
   // 快捷键打开/关闭
   useEffect(() => {
@@ -125,16 +152,50 @@ function GlobalSearch() {
   return (
     <>
       {/* 搜索触发按钮 */}
-      <button
-        onClick={() => setOpen(true)}
-        className="flex items-center gap-2 px-3 py-2 text-sm text-slate-400 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors min-w-[200px]"
-      >
-        <Search className="w-4 h-4" />
-        <span className="hidden sm:inline">搜索...</span>
-        <kbd className="hidden sm:inline-flex items-center gap-0.5 px-1.5 py-0.5 text-xs text-slate-400 bg-white border border-slate-200 rounded font-mono ml-auto">
-          <span className="text-xs">Ctrl</span>+K
-        </kbd>
-      </button>
+      <div className="relative">
+        <button
+          onClick={handleSearchClick}
+          className={clsx(
+            "flex items-center gap-2 px-3 py-2 text-sm text-slate-400 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors min-w-[200px] relative",
+            showGuide && "ring-2 ring-primary-400/50 ring-offset-1"
+          )}
+        >
+          <Search className={clsx("w-4 h-4", showGuide && "text-primary-500")} />
+          <span className="hidden sm:inline">搜索...</span>
+          <kbd className="hidden sm:inline-flex items-center gap-0.5 px-1.5 py-0.5 text-xs text-slate-400 bg-white border border-slate-200 rounded font-mono ml-auto">
+            <span className="text-xs">Ctrl</span>+K
+          </kbd>
+          {showGuide && (
+            <span className="absolute -top-1 -right-1 w-2 h-2 bg-primary-500 rounded-full animate-ping" />
+          )}
+        </button>
+
+        {/* 引导气泡 */}
+        {showGuide && (
+          <div className="absolute top-full mt-2 right-0 sm:left-0 w-64 p-3 bg-white rounded-xl shadow-xl border border-primary-100 z-50 animate-fade-in">
+            <div className="flex items-start gap-2">
+              <div className="w-7 h-7 rounded-lg bg-primary-50 flex items-center justify-center flex-shrink-0">
+                <Search className="w-3.5 h-3.5 text-primary-500" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-semibold text-slate-800 mb-0.5">全局搜索</p>
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  按 <kbd className="px-1 py-0.5 text-[10px] bg-slate-100 rounded font-mono">Ctrl</kbd> + <kbd className="px-1 py-0.5 text-[10px] bg-slate-100 rounded font-mono">K</kbd> 快速搜索报表、指标、冲突等内容。
+                </p>
+              </div>
+              <button
+                onClick={() => {
+                  setShowGuide(false);
+                  localStorage.setItem(SEARCH_GUIDE_KEY, '1');
+                }}
+                className="text-slate-300 hover:text-slate-500 flex-shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* 搜索弹窗 */}
       {open && (

@@ -143,11 +143,19 @@ function Sidebar() {
               )}
               title={sidebarCollapsed ? '个人中心' : undefined}
             >
-              <div className="w-9 h-9 rounded-full bg-gradient-to-br from-primary-500 to-accent-500 flex items-center justify-center flex-shrink-0 shadow-sm">
-                <span className="text-white text-sm font-medium">
-                  {user.username.charAt(0).toUpperCase()}
-                </span>
-              </div>
+              {user.avatar_url ? (
+                <img
+                  src={user.avatar_url}
+                  alt={user.nickname || user.username}
+                  className="w-9 h-9 rounded-full object-cover flex-shrink-0 shadow-sm"
+                />
+              ) : (
+                <div className="w-9 h-9 rounded-full bg-gradient-to-br from-primary-500 to-accent-500 flex items-center justify-center flex-shrink-0 shadow-sm">
+                  <span className="text-white text-sm font-medium">
+                    {user.username.charAt(0).toUpperCase()}
+                  </span>
+                </div>
+              )}
               {!sidebarCollapsed && (
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-medium text-slate-800 truncate">{user.nickname || user.username}</p>

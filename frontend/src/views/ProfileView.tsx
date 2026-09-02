@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { Building2, Mail, User as UserIcon, Lock, CheckCircle, AlertCircle, Database, Trash2, UserX, FileText, MessageSquare, BarChart3, Upload, LogOut, Info } from 'lucide-react';
+import { useState, useEffect, useRef } from 'react';
+import { Building2, Mail, User as UserIcon, Lock, CheckCircle, AlertCircle, Database, Trash2, UserX, FileText, MessageSquare, BarChart3, Upload, LogOut, Info, Camera } from 'lucide-react';
 import Header from '@/components/layout/Header';
 import Card from '@/components/common/Card';
 import Button from '@/components/common/Button';
@@ -46,8 +46,62 @@ function ProfileView() {
   const [actionLoading, setActionLoading] = useState(false);
   const [actionError, setActionError] = useState('');
 
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [avatarUploading, setAvatarUploading] = useState(false);
+  const [avatarError, setAvatarError] = useState('');
+
   const displayName = user?.nickname || user?.username || '用户';
   const initial = displayName.charAt(0).toUpperCase();
+
+  // 处理头像上传
+  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setAvatarError('');
+
+    // 文件类型校验
+    if (!file.type.startsWith('image/')) {
+      setAvatarError('请选择图片文件');
+      return;
+    }
+
+    // 文件大小校验（最大 2MB）
+    if (file.size > 2 * 1024 * 1024) {
+      setAvatarError('图片大小不能超过 2MB');
+      return;
+    }
+
+    setAvatarUploading(true);
+    try {
+      // 转 base64
+      const reader = new FileReader();
+      reader.onload = async (event) => {
+        const base64 = event.target?.result as string;
+        const success = await updateProfile({
+          avatar_url: base64,
+        });
+        if (success) {
+          setProfileSuccess(true);
+          setTimeout(() => setProfileSuccess(false), 3000);
+        } else {
+          setAvatarError(error || '头像上传失败');
+        }
+        setAvatarUploading(false);
+      };
+      reader.onerror = () => {
+        setAvatarError('图片读取失败');
+        setAvatarUploading(false);
+      };
+      reader.readAsDataURL(file);
+    } catch {
+      setAvatarError('头像上传失败');
+      setAvatarUploading(false);
+    }
+
+    // 清空 input，允许重复选择同一文件
+    e.target.value = '';
+  };
 
   // 加载数据统计
   useEffect(() => {
@@ -194,8 +248,35 @@ function ProfileView() {
         <Card>
           <Card.Body>
             <div className="flex items-center gap-4">
-              <div className="w-16 h-16 rounded-full bg-gradient-to-br from-primary-500 to-accent-500 flex items-center justify-center flex-shrink-0 shadow-lg">
-                <span className="text-white text-2xl font-semibold">{initial}</span>
+              <div className="relative group flex-shrink-0">
+                {user?.avatar_url ? (
+                  <img
+                    src={user.avatar_url}
+                    alt={displayName}
+                    className="w-16 h-16 rounded-full object-cover shadow-lg"
+                  />
+                ) : (
+                  <div className="w-16 h-16 rounded-full bg-gradient-to-br from-primary-500 to-accent-500 flex items-center justify-center shadow-lg">
+                    <span className="text-white text-2xl font-semibold">{initial}</span>
+                  </div>
+                )}
+                {/* 头像上传按钮 */}
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={avatarUploading}
+                  className="absolute inset-0 w-full h-full rounded-full bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center disabled:cursor-not-allowed"
+                  title="更换头像"
+                >
+                  <Camera className="w-6 h-6 text-white" />
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleAvatarUpload}
+                  className="hidden"
+                />
               </div>
               <div className="flex-1 min-w-0">
                 <h2 className="text-xl font-semibold text-slate-900 truncate">{displayName}</h2>
@@ -222,6 +303,15 @@ function ProfileView() {
                 <span className="hidden sm:inline">关于</span>
               </Link>
             </div>
+            {avatarError && (
+              <div className="mt-3 flex items-center gap-2 p-2 bg-red-50 border border-red-200 rounded-lg text-red-700 text-xs">
+                <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                <span>{avatarError}</span>
+              </div>
+            )}
+            <p className="mt-2 text-xs text-slate-400">
+              点击头像可更换，支持 JPG/PNG 格式，最大 2MB
+            </p>
           </Card.Body>
         </Card>
 
