@@ -1,9 +1,9 @@
 import { useRef, useState, useEffect, useCallback } from 'react';
-import { Send, Paperclip, FileText, Shield, Loader2, X, CheckCircle2, AlertCircle, Play, FileSearch, XCircle, Mic, MicOff, Image as ImageIcon, Eye } from 'lucide-react';
+import { Send, Paperclip, FileText, Shield, Loader2, X, CheckCircle2, AlertCircle, Play, FileSearch, XCircle, Mic, MicOff, Image as ImageIcon, Eye, Quote } from 'lucide-react';
 import clsx from 'clsx';
 import { useUploadStore } from '@/stores/useUploadStore';
 import { useReportStore } from '@/stores/useReportStore';
-import { formatFileSize } from '@/utils/format';
+import { formatFileSize, unescapeText } from '@/utils/format';
 import Modal from '@/components/common/Modal';
 import Button from '@/components/common/Button';
 import { useSpeechRecognition } from '@/hooks/useSpeechRecognition';
@@ -20,9 +20,11 @@ interface ChatInputProps {
   placeholder?: string;
   onUploadComplete?: (taskId: number) => void;
   mode?: 'chat' | 'upload';
+  quote?: string | null;
+  onClearQuote?: () => void;
 }
 
-function ChatInput({ value, onChange, onSubmit, isLoading, placeholder, onUploadComplete, mode = 'chat' }: ChatInputProps) {
+function ChatInput({ value, onChange, onSubmit, isLoading, placeholder, onUploadComplete, mode = 'chat', quote, onClearQuote }: ChatInputProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isFocused, setIsFocused] = useState(false);
@@ -513,8 +515,28 @@ function ChatInput({ value, onChange, onSubmit, isLoading, placeholder, onUpload
                 )}
               </div>
             )}
+            {/* 追问引用条：显示被追问答内容 */}
+            {quote && (
+              <div className="flex items-start gap-2 px-3 md:px-4 pt-3 pb-1.5">
+                <div className="flex-1 flex items-start gap-2 px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg min-w-0">
+                  <Quote className="w-3.5 h-3.5 text-slate-300 flex-shrink-0 mt-0.5" />
+                  <p className="text-xs text-slate-500 leading-relaxed truncate">
+                    {unescapeText(quote)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onClearQuote}
+                  title="清除引用"
+                  className="flex-shrink-0 p-1.5 rounded-md text-slate-300 hover:text-red-500 hover:bg-red-50 transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
             <textarea
               ref={textareaRef}
+              id="chat-input"
               value={value}
               onChange={(e) => onChange(e.target.value)}
               onKeyDown={handleKeyDown}

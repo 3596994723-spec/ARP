@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import clsx from 'clsx';
+import { normalizeMarkdown } from '@/utils/format';
 
 interface ThinkingPanelProps {
   content: string;
@@ -12,6 +13,13 @@ interface ThinkingPanelProps {
 
 function ThinkingPanel({ content, isThinking, defaultOpen = true }: ThinkingPanelProps) {
   const [isOpen, setIsOpen] = useState(defaultOpen);
+
+  // 思考完成后自动收起，减少正文区域的视觉噪音（思考中保持展开展示进度）
+  useEffect(() => {
+    if (!isThinking) {
+      setIsOpen(false);
+    }
+  }, [isThinking]);
 
   if (!content || content.trim().length === 0) {
     return null;
@@ -84,7 +92,7 @@ function ThinkingPanel({ content, isThinking, defaultOpen = true }: ThinkingPane
                   },
                 }}
               >
-                {content}
+                {normalizeMarkdown(content)}
               </ReactMarkdown>
               {/* 打字机光标效果：仅在思考中且内容不为空时显示 */}
               {isThinking && (

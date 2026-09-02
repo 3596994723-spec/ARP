@@ -15,6 +15,7 @@ import Skeleton from '@/components/common/Skeleton';
 import type { RiskLevel } from '@/types';
 import clsx from 'clsx';
 import ReportComparePanel from '@/components/report/ReportComparePanel';
+import { formatDate } from '@/utils/format';
 
 type ReportType = 'financial' | 'risk';
 
@@ -294,13 +295,13 @@ function ReportListView() {
               </div>
               <div className="text-right w-24">
                 <p className="text-sm text-slate-600">
-                  {new Date(report.generated_at).toLocaleDateString()}
+                  {formatDate(report.generated_at)}
                 </p>
               </div>
             </div>
             <div className="md:hidden text-right flex-shrink-0">
               <p className="text-xs text-slate-500">
-                {new Date(report.generated_at).toLocaleDateString()}
+                {formatDate(report.generated_at)}
               </p>
             </div>
           </div>
@@ -548,13 +549,13 @@ function ReportListView() {
                       </div>
                       <div className="text-right w-24">
                         <p className="text-sm text-slate-600">
-                          {new Date(report.generated_at).toLocaleDateString()}
+                          {formatDate(report.generated_at)}
                         </p>
                       </div>
                     </div>
                     <div className="md:hidden text-right flex-shrink-0">
                       <p className="text-xs text-slate-500">
-                        {new Date(report.generated_at).toLocaleDateString()}
+                        {formatDate(report.generated_at)}
                       </p>
                     </div>
                   </div>

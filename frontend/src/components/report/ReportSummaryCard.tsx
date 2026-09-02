@@ -1,4 +1,5 @@
 import { FileText, BarChart3, AlertTriangle, Building2, Calendar, FileBarChart } from 'lucide-react';
+import { formatDateTime } from '@/utils/format';
 
 interface ReportSummaryCardProps {
   companyName?: string;
@@ -111,7 +112,7 @@ function ReportSummaryCard({
         {generatedAt && (
           <div className="mt-4 pt-4 border-t border-slate-100 text-center">
             <span className="text-xs text-slate-400">
-              生成时间：{new Date(generatedAt).toLocaleString()}
+              生成时间：{formatDateTime(generatedAt)}
             </span>
           </div>
         )}

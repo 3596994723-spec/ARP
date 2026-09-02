@@ -163,6 +163,7 @@ class SendMessageRequest(BaseModel):
     task_id: int | None = Field(None, description="关联的任务ID")
     engine: str = Field("coze", description="引擎类型: local（本地Agent引擎）或 coze（扣子智能体）")
     stream_mode: str = Field("standard", description="流式输出模式: standard（标准增量）或 delta（精细逐字）")
+    regenerate: bool = Field(False, description="是否为重新生成：基于最后一条用户问题重跑，不新增用户消息")
 
 @router.get("/conversations")
 async def list_conversations(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
@@ -514,15 +515,38 @@ async def send_message(
     
     使用 Agent 引擎处理用户消息，支持工具调用和流式输出。
     """
-    # 保存用户消息
-    user_msg = ChatMessage(
-        conversation_id=conversation_id,
-        role="user",
-        content=request.content,
-        message_type="text"
-    )
-    db.add(user_msg)
-    db.commit()
+    # 保存用户消息；重新生成时复用原问题，不新增用户消息
+    if request.regenerate:
+        last_user_msg = db.query(ChatMessage).filter(
+            ChatMessage.conversation_id == conversation_id,
+            ChatMessage.role == "user"
+        ).order_by(ChatMessage.id.desc()).first()
+        if last_user_msg:
+            # 清理最后一条用户问题之后残留的（旧/错误）回答，保证数据库与界面一致
+            db.query(ChatMessage).filter(
+                ChatMessage.conversation_id == conversation_id,
+                ChatMessage.id > last_user_msg.id
+            ).delete(synchronize_session=False)
+            db.commit()
+        else:
+            # 没有历史用户消息，回退为普通新增
+            user_msg = ChatMessage(
+                conversation_id=conversation_id,
+                role="user",
+                content=request.content,
+                message_type="text"
+            )
+            db.add(user_msg)
+            db.commit()
+    else:
+        user_msg = ChatMessage(
+            conversation_id=conversation_id,
+            role="user",
+            content=request.content,
+            message_type="text"
+        )
+        db.add(user_msg)
+        db.commit()
 
     # 获取会话信息（包含关联的 task_id）
     conv = db.query(Conversation).filter(

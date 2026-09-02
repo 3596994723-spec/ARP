@@ -14,9 +14,16 @@ export function formatPercent(value: number, decimals: number = 2): string {
   return `${value.toFixed(decimals)}%`;
 }
 
+// 检查日期是否有效
+function isValidDate(d: Date): boolean {
+  return d instanceof Date && !isNaN(d.getTime());
+}
+
 // 格式化日期
-export function formatDate(date: string | Date, format: string = 'YYYY-MM-DD'): string {
+export function formatDate(date: string | Date | null | undefined, format: string = 'YYYY-MM-DD'): string {
+  if (date == null || date === '') return '';
   const d = typeof date === 'string' ? new Date(date) : date;
+  if (!isValidDate(d)) return '';
   const year = d.getFullYear();
   const month = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
@@ -52,6 +59,7 @@ export function formatDateTime(date: string | Date): string {
 export function formatRelativeTime(dateStr: string | null | undefined): string {
   if (!dateStr) return '';
   const date = new Date(dateStr);
+  if (!isValidDate(date)) return '';
   const now = new Date();
   const diff = now.getTime() - date.getTime();
   
@@ -153,4 +161,98 @@ export function unescapeText(text: string | null | undefined): string {
     maxIterations--;
   }
   return result;
+}
+
+// 修复 LLM 输出的常见 Markdown 格式错误：标题 # 后缺空格、分隔线与标题粘连、以及"无换行"导致的表格/列表全部粘连成一长行
+export function normalizeMarkdown(text: string | null | undefined): string {
+  if (text == null || text === '') return '';
+  let s = String(text);
+
+  // 1) # 后补空格（"###1." → "### 1."、"##📊" → "## 📊"）
+  s = s.replace(/(#{1,6})(?=[0-9\u4e00-\u9fff\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}])/gu, '$1 ');
+
+  // 2) 标题断行：# 串起点前补换行，保证标题独立成行
+  {
+    let out = '';
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (ch === '#') {
+        const prev = i > 0 ? s[i - 1] : '';
+        if (i !== 0 && prev !== '\n' && prev !== '#') out += '\n';
+      }
+      out += ch;
+    }
+    s = out;
+  }
+
+  // 3) 表格 reflow：把粘连的表头/分隔/数据行按列重排为规范表格
+  s = reflowTables(s);
+
+  // 4) 列表断行：冒号/逗号后紧跟 "-" 或 "数字."（可带空格）→ 补换行
+  s = s.replace(/([：:，,、；;])(\s*)(-)(?=[^\s\n])/g, '$1$2\n$3');
+  s = s.replace(/([：:，,、；;])(\s*)(\d{1,2})([.、])(?=[^\s\n])/g, '$1$2\n$3$4');
+
+  return s;
+}
+
+// 表格重排：定位分隔行(|---|)作为表格锚点，向左收集表头 cells，向右收集数据 cells，按列数重排成规范 GFM 表格
+function reflowTables(s: string): string {
+  const outParts: string[] = [];
+  let rest = s;
+  let guard = 0;
+  const sepRe = /(?:\|)((?:[ \t]*-{2,}[ \t]*\|)+)/;
+  while (guard++ < 40) {
+    const m = sepRe.exec(rest);
+    if (!m) break;
+    const sepStart = m.index;
+    const sepRow = m[0];
+    const sepEnd = sepStart + sepRow.length;
+    const nCols = sepRow.split('|').filter((c) => /^\s*-+$/.test(c.trim())).length || 1;
+
+    const { headCells, prefix, headStart } = scanHeader(rest, sepStart);
+
+    // 数据：分隔行结束 到 下一个标题 #
+    let dataEnd = sepEnd;
+    while (dataEnd < rest.length && rest[dataEnd] !== '#') dataEnd++;
+    const dataRaw = rest.slice(sepEnd, dataEnd);
+    const cells = dataRaw.split('|').map((c) => c.trim()).filter((c) => c.length > 0);
+
+    let tb = '';
+    if (prefix.trim()) tb += prefix.trim() + '\n';
+    tb += '| ' + headCells.join(' | ') + ' |\n';
+    tb += '| ' + '--- | '.repeat(Math.max(nCols - 1, 0)) + '--- |\n';
+    for (let r = 0; r * nCols < cells.length; r++) {
+      const row = cells.slice(r * nCols, r * nCols + nCols);
+      if (row.length === 0) continue;
+      tb += '| ' + row.join(' | ') + ' |\n';
+    }
+    outParts.push(rest.slice(0, headStart) + tb);
+    rest = rest.slice(dataEnd);
+  }
+  return outParts.length > 0 ? outParts.join('\n') : s;
+}
+
+// 从分隔行向左收集表头 cells；headStart 指向表格块的文本起点（标题或行首）
+function scanHeader(rest: string, sepStart: number): {
+  headCells: string[];
+  prefix: string;
+  headStart: number;
+} {
+  let right = sepStart - 1;
+  if (right < 0 || rest[right] !== '|') {
+    return { headCells: [], prefix: '', headStart: sepStart };
+  }
+  const cells: string[] = [];
+  while (true) {
+    let j = right - 1;
+    while (j >= 0 && rest[j] !== '|' && rest[j] !== '\n') j--;
+    if (j < 0 || rest[j] !== '|') break;
+    cells.unshift(rest.slice(j + 1, right));
+    right = j;
+  }
+  let p = right - 1;
+  while (p >= 0 && rest[p] !== '\n') p--;
+  const prefix = rest.slice(p + 1, right);
+  const headStart = p + 1;
+  return { headCells: cells.map((c) => c.trim()).filter(Boolean), prefix, headStart };
 }

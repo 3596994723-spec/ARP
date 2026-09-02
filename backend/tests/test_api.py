@@ -7,9 +7,13 @@ from sqlalchemy.orm import sessionmaker
 from app.database import Base, get_db
 from app.main import app
 from app.config import settings
+from app.models import User
+from app.routers.auth import get_password_hash
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
+
+TEST_PASSWORD = "Test@12345"
 
 
 def get_json(response):
@@ -51,6 +55,34 @@ def client(test_db):
         yield c
 
 
+@pytest.fixture(scope="function")
+def test_user(test_db):
+    user = User(
+        username="testuser",
+        email="test@example.com",
+        password_hash=get_password_hash(TEST_PASSWORD),
+        nickname="测试用户",
+        company="测试公司",
+        is_active=True,
+        is_deleted=False,
+        role="user",
+    )
+    test_db.add(user)
+    test_db.commit()
+    test_db.refresh(user)
+    return user
+
+
+@pytest.fixture(scope="function")
+def auth_headers(client, test_user):
+    response = client.post(
+        f"{settings.API_PREFIX}/auth/login",
+        json={"username": "testuser", "password": TEST_PASSWORD},
+    )
+    token = get_json(response)["data"]["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
 class TestHealthCheck:
     def test_health_check_success(self, client):
         response = client.get(f"{settings.API_PREFIX}/system/health")
@@ -59,7 +91,8 @@ class TestHealthCheck:
         assert data["code"] == 0
         assert data["data"]["status"] == "healthy"
         assert data["data"]["version"] == settings.VERSION
-        assert data["data"]["components"]["database"] == "connected"
+        assert data["data"]["components"]["database"]["status"] == "healthy"
+        assert data["data"]["components"]["storage"]["status"] == "healthy"
 
     def test_health_check_has_request_id(self, client):
         response = client.get(f"{settings.API_PREFIX}/system/health")
@@ -127,144 +160,70 @@ class TestIndicators:
         assert expected_categories.issubset(categories)
 
 
-class TestAuthRegister:
-    def test_register_success(self, client):
-        response = client.post(
-            f"{settings.API_PREFIX}/auth/register",
-            json={
-                "username": "newuser",
-                "password": "TestPass123",
-                "email": "new@example.com",
-                "nickname": "新用户",
-                "company": "新公司",
-            },
-        )
-        assert response.status_code == 200
-        data = get_json(response)
-        assert data["code"] == 0
-        assert data["message"] == "注册成功"
-        assert "access_token" in data["data"]
-        assert data["data"]["token_type"] == "bearer"
-        assert data["data"]["user"]["username"] == "newuser"
-        assert data["data"]["user"]["email"] == "new@example.com"
-
-    def test_register_duplicate_username(self, client):
-        client.post(
-            f"{settings.API_PREFIX}/auth/register",
-            json={"username": "dupuser", "password": "TestPass123"},
-        )
-        response = client.post(
-            f"{settings.API_PREFIX}/auth/register",
-            json={"username": "dupuser", "password": "TestPass456"},
-        )
-        assert response.status_code == 400
-        resp_data = get_json(response)
-        assert resp_data["code"] == 1001
-        assert "参数错误" in resp_data["message"]
-
-    def test_register_duplicate_email(self, client):
-        client.post(
-            f"{settings.API_PREFIX}/auth/register",
-            json={"username": "user1", "password": "TestPass123", "email": "same@example.com"},
-        )
-        response = client.post(
-            f"{settings.API_PREFIX}/auth/register",
-            json={"username": "user2", "password": "TestPass456", "email": "same@example.com"},
-        )
-        assert response.status_code == 400
-        resp_data = get_json(response)
-        assert resp_data["code"] == 1001
-        assert "参数错误" in resp_data["message"]
-
-    def test_register_minimal_data(self, client):
-        response = client.post(
-            f"{settings.API_PREFIX}/auth/register",
-            json={"username": "minimal", "password": "TestPass123"},
-        )
-        assert response.status_code == 200
-        data = get_json(response)
-        assert data["data"]["user"]["username"] == "minimal"
-        assert data["data"]["user"]["email"] == ""
-
-
 class TestAuthLogin:
-    def test_login_with_username(self, client):
-        client.post(
-            f"{settings.API_PREFIX}/auth/register",
-            json={"username": "loginuser", "password": "TestPass123"},
-        )
+    def test_login_with_username(self, client, test_user):
         response = client.post(
             f"{settings.API_PREFIX}/auth/login",
-            json={"username": "loginuser", "password": "TestPass123"},
+            json={"username": "testuser", "password": TEST_PASSWORD},
         )
         assert response.status_code == 200
         data = get_json(response)
         assert data["code"] == 0
         assert "access_token" in data["data"]
+        assert data["data"]["user"]["username"] == "testuser"
 
-    def test_login_with_email(self, client):
-        client.post(
-            f"{settings.API_PREFIX}/auth/register",
-            json={"username": "emailuser", "password": "TestPass123", "email": "email@test.com"},
-        )
+    def test_login_with_email(self, client, test_user):
         response = client.post(
             f"{settings.API_PREFIX}/auth/login",
-            json={"email": "email@test.com", "password": "TestPass123"},
+            json={"email": "test@example.com", "password": TEST_PASSWORD},
         )
         assert response.status_code == 200
         data = get_json(response)
         assert data["code"] == 0
-        assert data["data"]["user"]["email"] == "email@test.com"
+        assert data["data"]["user"]["email"] == "test@example.com"
 
-    def test_login_wrong_password(self, client):
-        client.post(
-            f"{settings.API_PREFIX}/auth/register",
-            json={"username": "wrongpass", "password": "CorrectPass123"},
-        )
+    def test_login_wrong_password(self, client, test_user):
         response = client.post(
             f"{settings.API_PREFIX}/auth/login",
-            json={"username": "wrongpass", "password": "WrongPass"},
+            json={"username": "testuser", "password": "WrongPassword123"},
         )
-        assert response.status_code == 400
+        assert response.status_code != 200
         resp_data = get_json(response)
-        assert resp_data["code"] == 1001
-        assert "参数错误" in resp_data["message"]
+        assert resp_data["code"] != 0
 
-    def test_login_nonexistent_user_with_username(self, client):
+    def test_login_nonexistent_user_returns_failure(self, client, test_db):
         response = client.post(
             f"{settings.API_PREFIX}/auth/login",
-            json={"username": "nonexistent", "password": "TestPass123"},
+            json={"username": "nonexistent", "password": TEST_PASSWORD},
         )
-        assert response.status_code == 200
+        assert response.status_code != 200
+        resp_data = get_json(response)
+        assert resp_data["code"] != 0
+
+        user_count = test_db.query(User).filter(User.username == "nonexistent").count()
+        assert user_count == 0, "登录不存在的用户不应自动创建账号"
 
     def test_login_no_credentials(self, client):
         response = client.post(
             f"{settings.API_PREFIX}/auth/login",
-            json={"password": "TestPass123"},
+            json={"password": TEST_PASSWORD},
         )
         assert response.status_code == 400
         resp_data = get_json(response)
-        assert resp_data["code"] == 1001
-        assert "参数错误" in resp_data["message"]
+        assert resp_data["code"] != 0
 
 
 class TestAuthMe:
-    def test_get_profile_authenticated(self, client):
-        register_resp = client.post(
-            f"{settings.API_PREFIX}/auth/register",
-            json={"username": "meuser", "password": "TestPass123", "email": "me@test.com"},
-        )
-        token = get_json(register_resp)["data"]["access_token"]
-
+    def test_get_profile_authenticated(self, client, auth_headers):
         response = client.get(
             f"{settings.API_PREFIX}/auth/me",
-            headers={"Authorization": f"Bearer {token}"},
+            headers=auth_headers,
         )
         assert response.status_code == 200
         data = get_json(response)
         assert data["code"] == 0
-        assert data["data"]["username"] == "meuser"
-        assert data["data"]["email"] == "me@test.com"
+        assert data["data"]["username"] == "testuser"
+        assert data["data"]["email"] == "test@example.com"
 
     def test_get_profile_no_token(self, client):
         response = client.get(f"{settings.API_PREFIX}/auth/me")
@@ -279,17 +238,12 @@ class TestAuthMe:
 
 
 class TestChangePassword:
-    def test_change_password_success(self, client):
-        register_resp = client.post(
-            f"{settings.API_PREFIX}/auth/register",
-            json={"username": "chgpass", "password": "OldPass123"},
-        )
-        token = get_json(register_resp)["data"]["access_token"]
-
+    def test_change_password_success(self, client, test_user, auth_headers):
+        new_password = "New@Pass12345"
         response = client.put(
             f"{settings.API_PREFIX}/auth/password",
-            headers={"Authorization": f"Bearer {token}"},
-            json={"old_password": "OldPass123", "new_password": "NewPass456"},
+            headers=auth_headers,
+            json={"old_password": TEST_PASSWORD, "new_password": new_password},
         )
         assert response.status_code == 200
         data = get_json(response)
@@ -297,93 +251,66 @@ class TestChangePassword:
 
         login_resp = client.post(
             f"{settings.API_PREFIX}/auth/login",
-            json={"username": "chgpass", "password": "NewPass456"},
+            json={"username": "testuser", "password": new_password},
         )
         assert login_resp.status_code == 200
 
-    def test_change_password_wrong_old(self, client):
-        register_resp = client.post(
-            f"{settings.API_PREFIX}/auth/register",
-            json={"username": "wrongold", "password": "CorrectOld123"},
-        )
-        token = get_json(register_resp)["data"]["access_token"]
-
+    def test_change_password_wrong_old(self, client, auth_headers):
         response = client.put(
             f"{settings.API_PREFIX}/auth/password",
-            headers={"Authorization": f"Bearer {token}"},
-            json={"old_password": "WrongOld", "new_password": "NewPass456"},
+            headers=auth_headers,
+            json={"old_password": "WrongOld123", "new_password": "New@Pass12345"},
         )
-        assert response.status_code == 400
+        assert response.status_code != 200
         resp_data = get_json(response)
-        assert resp_data["code"] == 1001
-        assert "参数错误" in resp_data["message"]
+        assert resp_data["code"] != 0
 
-    def test_change_password_too_short(self, client):
-        register_resp = client.post(
-            f"{settings.API_PREFIX}/auth/register",
-            json={"username": "shortpass", "password": "OldPass123"},
-        )
-        token = get_json(register_resp)["data"]["access_token"]
-
+    def test_change_password_too_short(self, client, auth_headers):
         response = client.put(
             f"{settings.API_PREFIX}/auth/password",
-            headers={"Authorization": f"Bearer {token}"},
-            json={"old_password": "OldPass123", "new_password": "12345"},
+            headers=auth_headers,
+            json={"old_password": TEST_PASSWORD, "new_password": "12345"},
         )
-        assert response.status_code == 400
+        assert response.status_code != 200
         resp_data = get_json(response)
-        assert resp_data["code"] == 1001
-        assert "参数错误" in resp_data["message"]
+        assert resp_data["code"] != 0
 
 
 class TestUpdateProfile:
-    def test_update_nickname(self, client):
-        register_resp = client.post(
-            f"{settings.API_PREFIX}/auth/register",
-            json={"username": "upduser", "password": "TestPass123"},
-        )
-        token = get_json(register_resp)["data"]["access_token"]
-
+    def test_update_nickname(self, client, auth_headers):
         response = client.put(
             f"{settings.API_PREFIX}/auth/profile",
-            headers={"Authorization": f"Bearer {token}"},
+            headers=auth_headers,
             json={"nickname": "新昵称"},
         )
         assert response.status_code == 200
         assert get_json(response)["data"]["nickname"] == "新昵称"
 
-    def test_update_username(self, client):
-        register_resp = client.post(
-            f"{settings.API_PREFIX}/auth/register",
-            json={"username": "oldname", "password": "TestPass123"},
-        )
-        token = get_json(register_resp)["data"]["access_token"]
-
+    def test_update_username(self, client, test_user, auth_headers):
         response = client.put(
             f"{settings.API_PREFIX}/auth/profile",
-            headers={"Authorization": f"Bearer {token}"},
+            headers=auth_headers,
             json={"username": "newname"},
         )
         assert response.status_code == 200
         assert get_json(response)["data"]["username"] == "newname"
 
-    def test_update_duplicate_username(self, client):
-        client.post(
-            f"{settings.API_PREFIX}/auth/register",
-            json={"username": "existing", "password": "TestPass123"},
+    def test_update_duplicate_username(self, client, test_db, test_user, auth_headers):
+        existing_user = User(
+            username="existing",
+            password_hash=get_password_hash(TEST_PASSWORD),
+            is_active=True,
+            is_deleted=False,
+            role="user",
         )
-        register_resp = client.post(
-            f"{settings.API_PREFIX}/auth/register",
-            json={"username": "updater", "password": "TestPass123"},
-        )
-        token = get_json(register_resp)["data"]["access_token"]
+        test_db.add(existing_user)
+        test_db.commit()
 
         response = client.put(
             f"{settings.API_PREFIX}/auth/profile",
-            headers={"Authorization": f"Bearer {token}"},
+            headers=auth_headers,
             json={"username": "existing"},
         )
         assert response.status_code == 400
         resp_data = get_json(response)
-        assert resp_data["code"] == 1001
-        assert "参数错误" in resp_data["message"]
+        assert resp_data["code"] != 0

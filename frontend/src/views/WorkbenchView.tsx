@@ -25,6 +25,7 @@ import BarChart from '@/components/charts/BarChart';
 import Header from '@/components/layout/Header';
 import { getDashboardStats, DashboardStats } from '@/api/dashboard';
 import { useUIStore } from '@/stores/useUIStore';
+import { formatDate } from '@/utils/format';
 
 function WorkbenchView() {
   const navigate = useNavigate();
@@ -393,7 +394,7 @@ function WorkbenchView() {
                                   {task.task_name}
                                 </p>
                                 <p className="text-xs text-slate-400 lg:hidden">
-                                  {new Date(task.created_at).toLocaleDateString('zh-CN')}
+                                  {formatDate(task.created_at)}
                                 </p>
                               </div>
                             </div>
@@ -424,7 +425,7 @@ function WorkbenchView() {
                             </span>
                           </td>
                           <td className="px-4 sm:px-5 py-3.5 text-sm text-slate-500 hidden lg:table-cell">
-                            {new Date(task.created_at).toLocaleDateString('zh-CN')}
+                            {formatDate(task.created_at)}
                           </td>
                           <td className="px-4 sm:px-5 py-3.5 text-right">
                             <Button

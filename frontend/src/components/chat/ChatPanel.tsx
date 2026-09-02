@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { HelpCircle, Search, Sparkles } from 'lucide-react';
+import { HelpCircle, Search } from 'lucide-react';
 import { useChatStore } from '@/stores/useChatStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { useReportStore } from '@/stores/useReportStore';
@@ -12,6 +12,7 @@ import ChatInput from './ChatInput';
 import TypingIndicator from './TypingIndicator';
 import ConversationSearch from './ConversationSearch';
 import CitationDrawer from '@/components/report/CitationDrawer';
+import { buildRelatedQuestions } from '@/utils/relatedQuestions';
 import type { SuggestedAction } from '@/types/chat';
 
 interface ChatPanelProps {
@@ -19,12 +20,13 @@ interface ChatPanelProps {
 }
 
 function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
-  const { messages, isLoading, sendMessage, activeConversationId, conversations, selectConversation, currentThinking, isThinking, currentRagResults, retryLastMessage, quickQuestions, quickQuestionsLoading, fetchQuickQuestions, activeTaskId } = useChatStore();
+  const { messages, isLoading, sendMessage, activeConversationId, conversations, selectConversation, currentThinking, isThinking, currentRagResults, retryLastMessage, regenerateLastMessage, removeMessage, quickQuestions, quickQuestionsLoading, fetchQuickQuestions, activeTaskId } = useChatStore();
   const { chatSidebarCollapsed, toggleChatSidebar } = useUIStore();
   const { openCitationDetail } = useReportStore();
   const { files, clearFiles } = useUploadStore();
   const navigate = useNavigate();
   const [inputValue, setInputValue] = useState('');
+  const [quote, setQuote] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
 
@@ -51,6 +53,7 @@ function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
       : undefined;
     sendMessage(inputValue.trim(), taskId, attachedFiles);
     setInputValue('');
+    setQuote(null);
     // 发送后清除输入区域的文件列表（文件已附加到消息中）
     if (attachedFiles && attachedFiles.length > 0) {
       clearFiles();
@@ -69,6 +72,15 @@ function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
     console.log('[ChatPanel] 建议操作被点击:', action);
     if (action.type === 'navigate' && action.path) {
       navigate(action.path);
+    }
+  };
+
+  const handleFollowUp = (content?: string) => {
+    if (content) setQuote(content);
+    const textarea = document.getElementById('chat-input') as HTMLTextAreaElement | null;
+    if (textarea) {
+      textarea.focus();
+      textarea.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   };
 
@@ -118,9 +130,15 @@ function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
               {messages.map((message, index) => {
                 // 只有最后一条AI消息且正在流式输出时显示思考面板
                 const isLastAIMessage = message.role === 'assistant' && index === messages.length - 1;
-                const showThinking = isLastAIMessage && currentThinking;
+                const showThinking = !!(isLastAIMessage && currentThinking);
+                // 思考进行中：消息正文尚未开始（content 为空）且 store 仍在 thinking 状态
+                const thinkingActive = !!isThinking && !message.content;
                 const showRag = isLastAIMessage && currentRagResults.length > 0;
                 const isError = !!message.error_message;
+                // 相关快捷问题：根据回答内容生成最多 3 个，仅展示在最后一条完整回答下方
+                const showRelatedQuestions =
+                  isLastAIMessage && !message.isStreaming && !isLoading;
+                const relatedQuestions = showRelatedQuestions ? buildRelatedQuestions(message.content) : undefined;
                 return (
                   <div key={message.id}>
                     <MessageBubble
@@ -131,7 +149,7 @@ function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
                       suggestedActions={message.suggested_actions}
                       attachedFiles={message.attachedFiles}
                       thinkingContent={showThinking ? currentThinking : undefined}
-                      isThinking={showThinking ? isThinking : false}
+                      isThinking={showThinking ? thinkingActive : false}
                       ragResults={showRag ? currentRagResults : undefined}
                       toolCalls={message.tool_calls}
                       isError={isError}
@@ -139,30 +157,23 @@ function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
                       errorSuggestion={message.error_suggestion}
                       errorRetryable={message.error_retryable}
                       engine={message.engine}
+                      isStreaming={!!message.isStreaming}
+                      relatedQuestions={relatedQuestions}
+                      onQuestionClick={handleQuestionClick}
+                      isLastMessage={message.role === 'assistant' && index === messages.length - 1}
+                      onRegenerate={message.role === 'assistant' ? regenerateLastMessage : undefined}
+                      onDelete={message.role === 'assistant' ? () => removeMessage(message.id) : undefined}
+                      onFollowUp={message.role === 'assistant' ? () => handleFollowUp(message.content) : undefined}
                       onCitationClick={handleCitationClick}
                       onActionClick={handleActionClick}
                       onRetry={isError && message.error_retryable ? retryLastMessage : undefined}
                     />
-                    {/* 只有一条AI欢迎消息时，显示快捷问题（最多3个，突出重点） */}
-                    {messages.length === 1 && message.role === 'assistant' && !isLoading && quickQuestions.length > 0 && (
-                      <div className="mt-4 ml-12 flex flex-wrap gap-2">
-                        {quickQuestions.slice(0, 3).map((q) => (
-                          <button
-                            key={q.id}
-                            onClick={() => handleQuestionClick(q.text)}
-                            className="group flex items-center gap-2 px-4 py-2 rounded-full bg-slate-50 border border-slate-200 text-sm text-slate-600 hover:border-primary-300 hover:bg-primary-50 hover:text-primary-600 transition-all duration-150 active:scale-[0.97]"
-                          >
-                            <Sparkles className="w-3.5 h-3.5 text-slate-400 group-hover:text-primary-500 flex-shrink-0 transition-colors" />
-                            <span className="font-medium">{q.text}</span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
                   </div>
                 );
               })}
 
-              {isLoading && <TypingIndicator />}
+              {/* 仅当前没有正在流式的 assistant 消息时显示输入中指示，避免头像/状态条重复 */}
+              {isLoading && messages[messages.length - 1]?.role !== 'assistant' && <TypingIndicator />}
 
               <div ref={messagesEndRef} />
             </>
@@ -176,9 +187,11 @@ function ChatPanel({ onOpenMobileSidebar }: ChatPanelProps) {
         onChange={setInputValue}
         onSubmit={handleSubmit}
         isLoading={isLoading}
-        placeholder="输入您的问题，按 Enter 发送，Shift+Enter 换行..."
+        placeholder="继续对话..."
         onUploadComplete={handleUploadComplete}
         mode="chat"
+        quote={quote}
+        onClearQuote={() => setQuote(null)}
       />
 
       {/* 溯源抽屉 */}

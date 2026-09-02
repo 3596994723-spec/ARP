@@ -10,7 +10,7 @@ import ReportSummaryCard from '@/components/report/ReportSummaryCard';
 import Badge from '@/components/common/Badge';
 import Skeleton from '@/components/common/Skeleton';
 import Button from '@/components/common/Button';
-import { unescapeText } from '@/utils/format';
+import { unescapeText, formatDate } from '@/utils/format';
 import { exportReportAsHtml, shareReport } from '@/utils/export';
 import { useUIStore } from '@/stores/useUIStore';
 import { exportReport as exportReportApi } from '@/api/report';
@@ -386,7 +386,7 @@ function ReportDetailView() {
                     <>
                       <span className="text-slate-300 hidden sm:inline">•</span>
                       <span className="text-xs md:text-sm text-slate-500 hidden sm:inline">
-                        {new Date(currentReport.generated_at).toLocaleDateString()}
+                        {formatDate(currentReport.generated_at)}
                       </span>
                     </>
                   )}

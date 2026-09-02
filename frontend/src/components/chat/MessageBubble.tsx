@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { Bot, User, FileText, BarChart3, AlertTriangle, ArrowRight, RefreshCw, Sparkles, Shield, ShieldAlert, ShieldCheck, Volume2, VolumeX, Pause, Play } from 'lucide-react';
+import { Bot, User, FileText, BarChart3, AlertTriangle, ArrowRight, RefreshCw, Shield, ShieldAlert, ShieldCheck, Volume2, VolumeX, Pause, Play, Copy, Check, MessageSquarePlus, Trash2 } from 'lucide-react';
 import { useSpeechSynthesis } from '@/hooks/useSpeechSynthesis';
-import { formatDateTime, unescapeText } from '@/utils/format';
-import type { MessageCitation as MessageCitationType, SuggestedAction, ChatEngine, ConfidenceInfo } from '@/types/chat';
+import { formatDateTime, unescapeText, normalizeMarkdown } from '@/utils/format';
+import type { MessageCitation as MessageCitationType, SuggestedAction, ChatEngine, ConfidenceInfo, QuickQuestion } from '@/types/chat';
 import type { RagResultItem } from '@/api/chat';
 import MessageCitation from './MessageCitation';
 import ThinkingPanel from './ThinkingPanel';
@@ -36,15 +36,27 @@ interface MessageBubbleProps {
   errorSuggestion?: string;
   errorRetryable?: boolean;
   engine?: ChatEngine;
+  isStreaming?: boolean;
   onCitationClick?: (citationId: number) => void;
   onActionClick?: (action: SuggestedAction) => void;
   onRetry?: () => void;
+  relatedQuestions?: QuickQuestion[];
+  onQuestionClick?: (question: string) => void;
+  isLastMessage?: boolean;
+  onRegenerate?: () => void;
+  onDelete?: () => void;
+  onFollowUp?: () => void;
+  displayMetadata?: {
+    response_time_ms?: number;
+    tokens_used?: number;
+  };
 }
 
-function MessageBubble({ role, content, timestamp, citations, confidence, suggestedActions, attachedFiles, thinkingContent, isThinking, ragResults, toolCalls, isError, errorCode, errorSuggestion, errorRetryable, engine, onCitationClick, onActionClick, onRetry }: MessageBubbleProps) {
+function MessageBubble({ role, content, timestamp, citations, confidence, suggestedActions, attachedFiles, thinkingContent, isThinking, ragResults, toolCalls, isError, errorCode, errorSuggestion, errorRetryable, engine, isStreaming, onCitationClick, onActionClick, onRetry, relatedQuestions, onQuestionClick, isLastMessage, onRegenerate, onDelete, onFollowUp, displayMetadata }: MessageBubbleProps) {
   const isUser = role === 'user';
-  const displayContent = unescapeText(content);
+  const displayContent = normalizeMarkdown(unescapeText(content));
   const [showCitationDetail, setShowCitationDetail] = useState(false);
+  const [copied, setCopied] = useState(false);
 
   const { isSpeaking, isPaused, isSupported: ttsSupported, speak, pause, resume, stop } = useSpeechSynthesis({
     lang: 'zh-CN',
@@ -66,6 +78,24 @@ function MessageBubble({ role, content, timestamp, citations, confidence, sugges
 
   const handleStop = () => {
     stop();
+  };
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(unescapeText(content));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // 剪贴板不可用时降级
+      const ta = document.createElement('textarea');
+      ta.value = content;
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch { /* ignore */ }
+      document.body.removeChild(ta);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    }
   };
 
   const getActionIcon = (iconName?: string) => {
@@ -286,16 +316,16 @@ function MessageBubble({ role, content, timestamp, citations, confidence, sugges
                 <ReactMarkdown
                   remarkPlugins={[remarkGfm]}
                   components={{
-                    p: ({ children }) => <p className="mb-3 last:mb-0">{children}</p>,
-                    h1: ({ children }) => <h1 className="text-lg font-bold mb-3 mt-4 first:mt-0">{children}</h1>,
-                    h2: ({ children }) => <h2 className="text-base font-bold mb-2 mt-4 first:mt-0">{children}</h2>,
-                    h3: ({ children }) => <h3 className="text-sm font-semibold mb-2 mt-3 first:mt-0">{children}</h3>,
-                    h4: ({ children }) => <h4 className="text-sm font-semibold mb-2 mt-2 first:mt-0">{children}</h4>,
-                    ul: ({ children }) => <ul className="list-disc pl-5 mb-3 space-y-1">{children}</ul>,
-                    ol: ({ children }) => <ol className="list-decimal pl-5 mb-3 space-y-1">{children}</ol>,
-                    li: ({ children }) => <li className="text-sm leading-relaxed">{children}</li>,
-                    strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
-                    em: ({ children }) => <em className="italic">{children}</em>,
+                    p: ({ children }) => <p className="mb-3 last:mb-0 leading-relaxed">{children}</p>,
+                    h1: ({ children }) => <h1 className="text-lg font-bold mb-3 mt-5 first:mt-0 text-slate-900">{children}</h1>,
+                    h2: ({ children }) => <h2 className="text-base sm:text-[17px] font-bold mb-2.5 mt-5 first:mt-0 text-slate-900 leading-snug">{children}</h2>,
+                    h3: ({ children }) => <h3 className="text-[15px] font-bold mb-2 mt-4 first:mt-0 text-slate-800 leading-snug">{children}</h3>,
+                    h4: ({ children }) => <h4 className="text-sm font-semibold mb-2 mt-3 first:mt-0 text-slate-800">{children}</h4>,
+                    ul: ({ children }) => <ul className="list-disc pl-5 mb-3 space-y-1.5 marker:text-primary-400">{children}</ul>,
+                    ol: ({ children }) => <ol className="list-decimal pl-5 mb-3 space-y-1.5 marker:text-slate-400">{children}</ol>,
+                    li: ({ children }) => <li className="text-sm leading-relaxed pl-1 marker:font-semibold">{children}</li>,
+                    strong: ({ children }) => <strong className="font-semibold text-slate-900">{children}</strong>,
+                    em: ({ children }) => <em className="italic text-slate-700">{children}</em>,
                     code: ({ className, children }) => {
                       const isInline = !className;
                       if (isInline) {
@@ -365,6 +395,35 @@ function MessageBubble({ role, content, timestamp, citations, confidence, sugges
                 ))}
               </div>
             )}
+
+            {/* 操作小组件 + 元信息 + 相关快捷问题（仅在完整回答时展示） */}
+            {!isError && !isStreaming && (
+              <MessageActions
+                copied={copied}
+                onCopy={handleCopy}
+                isLastMessage={!!isLastMessage}
+                onRegenerate={onRegenerate}
+                onDelete={onDelete}
+                onFollowUp={onFollowUp}
+                displayMetadata={displayMetadata}
+              />
+            )}
+
+            {/* 与当前回答相关的快捷问题 */}
+            {!isError && relatedQuestions && relatedQuestions.length > 0 && (
+              <div className="mt-4 flex flex-col gap-2.5">
+                {relatedQuestions.map((q) => (
+                  <button
+                    key={q.id}
+                    onClick={() => onQuestionClick?.(q.text)}
+                    className="group self-start max-w-full inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white border border-slate-200 text-sm text-slate-700 hover:border-primary-300 hover:bg-primary-50/60 hover:text-primary-700 transition-all duration-150 active:scale-[0.98] shadow-sm"
+                  >
+                    <MessageSquarePlus className="w-4 h-4 text-slate-300 group-hover:text-primary-400 flex-shrink-0 transition-colors" />
+                    <span className="text-left font-medium leading-snug">{q.text}</span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -395,6 +454,68 @@ function MessageBubble({ role, content, timestamp, citations, confidence, sugges
           onClose={() => setShowCitationDetail(false)}
         />
       )}
+    </div>
+  );
+}
+
+interface MessageActionsProps {
+  copied: boolean;
+  onCopy: () => void;
+  isLastMessage: boolean;
+  onRegenerate?: () => void;
+  onDelete?: () => void;
+  onFollowUp?: () => void;
+  displayMetadata?: MessageBubbleProps['displayMetadata'];
+}
+
+function MessageActions({ copied, onCopy, isLastMessage, onRegenerate, onDelete, onFollowUp, displayMetadata }: MessageActionsProps) {
+  const metaParts: string[] = [];
+  if (displayMetadata?.response_time_ms != null) {
+    const s = (displayMetadata.response_time_ms / 1000).toFixed(1);
+    metaParts.push(`${s}s`);
+  }
+  if (displayMetadata?.tokens_used != null) {
+    metaParts.push(`${displayMetadata.tokens_used} Tokens`);
+  }
+
+  return (
+    <div className="mt-3 flex items-center justify-end gap-3 select-none">
+      {metaParts.length > 0 && (
+        <div className="text-[11px] text-slate-400 order-1">
+          {metaParts.join(' | ')}
+        </div>
+      )}
+      <div className="flex items-center gap-1 order-2">
+        <button
+          onClick={onCopy}
+          title="复制"
+          className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+        >
+          {copied ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
+        </button>
+        <button
+          onClick={onFollowUp}
+          title="追问"
+          className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+        >
+          <MessageSquarePlus className="w-4 h-4" />
+        </button>
+        <button
+          onClick={onRegenerate}
+          disabled={!isLastMessage}
+          title={isLastMessage ? '重新生成' : '仅最后一条可重新生成'}
+          className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-transparent transition-colors"
+        >
+          <RefreshCw className="w-4 h-4" />
+        </button>
+        <button
+          onClick={onDelete}
+          title="删除"
+          className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-50 transition-colors"
+        >
+          <Trash2 className="w-4 h-4" />
+        </button>
+      </div>
     </div>
   );
 }

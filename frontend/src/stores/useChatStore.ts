@@ -123,8 +123,10 @@ interface ChatState {
   renameConversation: (id: number, title: string) => Promise<boolean>;
   pinConversation: (id: number) => Promise<void>;
   unpinConversation: (id: number) => Promise<void>;
-  sendMessage: (content: string, taskId?: number, attachedFiles?: ChatMessage['attachedFiles']) => Promise<void>;
+  sendMessage: (content: string, taskId?: number, attachedFiles?: ChatMessage['attachedFiles'], isRegenerate?: boolean) => Promise<void>;
   retryLastMessage: () => Promise<void>;
+  regenerateLastMessage: () => Promise<void>;
+  removeMessage: (id: number) => void;
   clearError: () => void;
   switchEngine: (engine: ChatEngine) => void;
   fetchQuickQuestions: (taskId?: number) => Promise<void>;
@@ -384,7 +386,31 @@ export const useChatStore = create<ChatState>((set, get) => ({
     await get().sendMessage(lastUserMessage);
   },
 
-  sendMessage: async (content: string, taskId?: number, attachedFiles?: ChatMessage['attachedFiles']) => {
+  regenerateLastMessage: async () => {
+    if (get().isLoading) return;
+    set({ error: null, errorCode: null, errorSuggestion: null, errorRetryable: false });
+    const msgs = get().messages;
+    // 找到最后一条用户消息
+    let lastUserIdx = -1;
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i].role === 'user') {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    if (lastUserIdx === -1 || !msgs[lastUserIdx].content.trim()) return;
+    const text = msgs[lastUserIdx].content;
+    // 基于原问题重新生成：保留原用户问题，仅移除其后的旧回答，不新增用户消息
+    const keep = msgs.slice(0, lastUserIdx + 1);
+    set({ messages: keep });
+    await get().sendMessage(text, undefined, undefined, true);
+  },
+
+  removeMessage: (id) => {
+    set((s) => ({ messages: s.messages.filter((m) => m.id !== id) }));
+  },
+
+  sendMessage: async (content: string, taskId?: number, attachedFiles?: ChatMessage['attachedFiles'], isRegenerate = false) => {
     if (!content.trim()) return;
     
     // 双重检查：模块级变量 + Zustand state，确保同一时间只有一个发送请求
@@ -438,15 +464,21 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
     const assistantMsgId = ++messageIdCounter;
 
+    // 重新生成时基于原问题，不新增用户消息；否则追加一条新的用户消息
+    const assistantPlaceholder: ChatMessage = {
+      id: assistantMsgId,
+      role: 'assistant',
+      content: '',
+      timestamp: new Date().toISOString(),
+      isStreaming: true,
+      tool_calls: [],
+    };
+    const appendedMessages = isRegenerate
+      ? [...state.messages, assistantPlaceholder]
+      : [...state.messages, userMsg, assistantPlaceholder];
+
     set({
-      messages: [...state.messages, userMsg, {
-        id: assistantMsgId,
-        role: 'assistant',
-        content: '',
-        timestamp: new Date().toISOString(),
-        isStreaming: true,
-        tool_calls: [],
-      }],
+      messages: appendedMessages,
       isLoading: true,
       error: null,
       currentToolCalls: [],
@@ -647,7 +679,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           }));
           cleanup();
         },
-      }, engine, finalTaskId);
+      }, engine, finalTaskId, 'delta', isRegenerate);
     } catch (error: any) {
       if (!hasCompleted && activeRequestId === currentRequestId) {
         hasCompleted = true;

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import type { ReportItem } from '@/types';
 import clsx from 'clsx';
 import { useUIStore } from '@/stores/useUIStore';
+import { formatDate } from '@/utils/format';
 
 interface ReportCardProps {
   report: ReportItem;
@@ -224,7 +225,7 @@ function ReportCard({ report, onClickPath, accent = 'default' }: ReportCardProps
         <div className="flex items-center justify-between pt-3 border-t border-slate-100">
           <div className="flex items-center gap-1.5 text-xs text-slate-400">
             <Calendar className="w-3.5 h-3.5" />
-            <span>{new Date(report.generated_at).toLocaleDateString()}</span>
+            <span>{formatDate(report.generated_at)}</span>
           </div>
           <div className="flex items-center gap-1 opacity-100 transition-opacity">
             <button

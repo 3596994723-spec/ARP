@@ -47,6 +47,127 @@ class KnowledgeBase:
         """索引是否已构建并可用"""
         return self._index_built and self._index is not None
 
+    def _get_seed_knowledge(self) -> List[Dict[str, Any]]:
+        """获取初始种子知识库（财务专业知识）"""
+        import uuid
+        seed_items = [
+            {
+                "title": "流动比率",
+                "category": "财务指标",
+                "content": "流动比率=流动资产/流动负债，衡量企业短期偿债能力。一般认为流动比率在2左右较为合适，表明企业有足够的流动资产偿还短期债务。比率过高可能说明资金使用效率不高，过低则可能存在偿债风险。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "速动比率",
+                "category": "财务指标",
+                "content": "速动比率=（流动资产-存货）/流动负债，又称酸性测试比率。衡量企业立即偿还到期债务的能力。一般认为速动比率在1左右较为合适。剔除存货是因为存货变现速度较慢且可能存在跌价风险。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "资产负债率",
+                "category": "财务指标",
+                "content": "资产负债率=负债总额/资产总额×100%，反映企业总资产中有多大比例是通过负债筹集的。该指标是评价企业负债水平和偿债能力的综合指标。一般认为资产负债率在40%-60%之间较为合理。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "净资产收益率（ROE）",
+                "category": "财务指标",
+                "content": "净资产收益率=净利润/平均净资产×100%，反映股东权益的收益水平，用以衡量公司运用自有资本的效率。ROE是衡量企业盈利能力最核心的指标，数值越高说明投资带来的收益越高。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "总资产报酬率（ROA）",
+                "category": "财务指标",
+                "content": "总资产报酬率=净利润/平均资产总额×100%，衡量企业运用全部资产获取利润的能力。该指标反映了企业资产利用的综合效果，比率越高表明资产的利用效率越高，说明企业在增加收入和节约资金使用等方面取得了良好效果。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "销售毛利率",
+                "category": "财务指标",
+                "content": "销售毛利率=（销售收入-销售成本）/销售收入×100%，反映企业产品销售的初始获利能力。毛利率是企业利润的基础，没有足够大的毛利率便不能盈利。不同行业毛利率差异较大，需要同行业对比。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "销售净利率",
+                "category": "财务指标",
+                "content": "销售净利率=净利润/销售收入×100%，反映企业销售收入最终能带来多少净利润。该指标是评价企业盈利能力的重要指标，比率越高说明企业盈利能力越强。需要结合毛利率和期间费用综合分析。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "应收账款周转率",
+                "category": "营运能力",
+                "content": "应收账款周转率=营业收入/平均应收账款余额，反映企业应收账款的回收速度。周转率越高说明收款速度越快，资金占用越少，坏账风险越低。反之则说明资金回笼慢，管理效率低。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "存货周转率",
+                "category": "营运能力",
+                "content": "存货周转率=营业成本/平均存货余额，衡量企业存货的变现速度和管理效率。周转率越高说明存货变现越快，资金占用越少，库存管理效率越高。过低可能存在库存积压问题，过高可能存在缺货风险。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "总资产周转率",
+                "category": "营运能力",
+                "content": "总资产周转率=营业收入/平均资产总额，衡量企业总资产的运营效率。该指标反映企业对全部资产的管理质量和利用效率，数值越高说明资产周转越快，销售能力越强，资产利用效率越高。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "营业收入增长率",
+                "category": "成长能力",
+                "content": "营业收入增长率=（本期营业收入-上期营业收入）/上期营业收入×100%，反映企业营业收入的增长速度。该指标是衡量企业市场拓展能力和成长趋势的重要指标，增长率越高说明企业成长性越好。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "净利润增长率",
+                "category": "成长能力",
+                "content": "净利润增长率=（本期净利润-上期净利润）/上期净利润×100%，反映企业净利润的增长速度。该指标是衡量企业盈利能力增长趋势的核心指标，需要结合收入增长率综合判断增长质量。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "经营活动现金流净额",
+                "category": "现金流分析",
+                "content": "经营活动现金流量净额是指企业投资活动和筹资活动以外的所有交易和事项产生的现金流量净额。该指标反映企业主营业务创造现金的能力，是评价企业盈利质量和财务健康程度的核心指标。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "勾稽关系",
+                "category": "财务概念",
+                "content": "勾稽关系是指会计报表中有关指标之间存在的相互对应、相互校验的内在逻辑关系。例如：资产负债表中资产=负债+所有者权益；利润表中净利润会结转到资产负债表的未分配利润；现金流量表期末现金余额应等于资产负债表货币资金期末数等。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "三大财务报表",
+                "category": "财务概念",
+                "content": "企业三大财务报表包括：资产负债表（反映企业某一特定日期财务状况）、利润表（反映企业一定会计期间经营成果）、现金流量表（反映企业一定会计期间现金和现金等价物流入流出）。三张表相互关联、互为补充，共同构成企业财务状况的完整图景。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "杜邦分析体系",
+                "category": "分析方法",
+                "content": "杜邦分析法是一种综合分析企业财务状况的方法，将净资产收益率（ROE）分解为销售净利率×资产周转率×权益乘数。通过层层分解，可以找到企业盈利能力的驱动因素和薄弱环节，为经营决策提供依据。",
+                "source": "system",
+                "created_by": "system",
+            },
+        ]
+        for item in seed_items:
+            item["id"] = f"kb_seed_{uuid.uuid4().hex[:12]}"
+        return seed_items
+
     async def load_knowledge_base(self) -> List[Dict[str, Any]]:
         """
         从 JSON 文件加载知识库
@@ -57,9 +178,11 @@ class KnowledgeBase:
         kb_path = settings.knowledge_base_path_abs
 
         if not kb_path.exists():
-            logger.warning(f"[RAG] 知识库文件不存在: {kb_path}")
-            self._knowledge_items = []
-            return []
+            logger.warning(f"[RAG] 知识库文件不存在，将初始化种子语料: {kb_path}")
+            self._knowledge_items = self._get_seed_knowledge()
+            self.save_to_file()
+            logger.info(f"[RAG] 种子语料初始化完成，共 {len(self._knowledge_items)} 条")
+            return self._knowledge_items
 
         try:
             mtime = os.path.getmtime(kb_path)
@@ -70,6 +193,12 @@ class KnowledgeBase:
                 logger.error(f"[RAG] 知识库文件格式错误，应为数组: {kb_path}")
                 self._knowledge_items = []
                 return []
+
+            if len(data) == 0:
+                logger.info(f"[RAG] 知识库为空，初始化种子语料")
+                self._knowledge_items = self._get_seed_knowledge()
+                self.save_to_file()
+                return self._knowledge_items
 
             self._knowledge_items = data
             self._last_modified_time = mtime

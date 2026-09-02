@@ -1,6 +1,9 @@
+import time
 from fastapi import APIRouter
+from sqlalchemy import text
 from app.config import settings
 from app.utils.response import success_response
+from app.database import SessionLocal
 
 router = APIRouter(prefix="/system", tags=["系统"])
 
@@ -60,13 +63,38 @@ STATEMENT_TYPES = [
 
 @router.get("/health")
 async def health_check():
+    """系统健康检查（统一入口，前端使用此接口）"""
+    status = "healthy"
+    components = {}
+    
+    # 数据库健康检查
+    try:
+        db = SessionLocal()
+        db.execute(text("SELECT 1"))
+        db.close()
+        components["database"] = {"status": "healthy"}
+    except Exception as e:
+        components["database"] = {"status": "unhealthy", "message": str(e)[:200]}
+        status = "degraded"
+    
+    # 存储状态（检查数据目录是否可写）
+    try:
+        data_dir = settings.DATA_DIR
+        if data_dir and data_dir.exists():
+            components["storage"] = {"status": "healthy"}
+        else:
+            components["storage"] = {"status": "degraded", "message": "数据目录不存在"}
+            if status == "healthy":
+                status = "degraded"
+    except Exception as e:
+        components["storage"] = {"status": "unhealthy", "message": str(e)[:200]}
+        status = "degraded"
+    
     return success_response({
-        "status": "healthy",
+        "status": status,
+        "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
         "version": settings.VERSION,
-        "components": {
-            "database": "connected",
-            "storage": "available"
-        }
+        "components": components
     })
 
 @router.get("/config")

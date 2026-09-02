@@ -123,7 +123,8 @@ export const sendMessage = (
   callbacks: SendMessageCallbacks,
   engine: ChatEngine = 'coze',
   taskId?: number,
-  streamMode: 'standard' | 'delta' = 'delta'
+  streamMode: 'standard' | 'delta' = 'delta',
+  regenerate?: boolean
 ) => {
   return new Promise<ChatMessage>((resolve, reject) => {
     const requestId = `req_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
@@ -228,6 +229,7 @@ export const sendMessage = (
         engine,
         stream_mode: streamMode,
         ...(taskId ? { task_id: taskId } : {}),
+        ...(regenerate ? { regenerate: true } : {}),
       }),
     })
       .then((response) => {

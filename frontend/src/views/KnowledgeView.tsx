@@ -1,4 +1,4 @@
-﻿import { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import {
   BookOpen,
   Plus,
@@ -27,6 +27,7 @@ import Modal from '@/components/common/Modal';
 import { useKnowledgeStore } from '@/stores/useKnowledgeStore';
 import type { KnowledgeItem } from '@/api/knowledge';
 import clsx from 'clsx';
+import { formatDateTime } from '@/utils/format';
 
 function KnowledgeView() {
   const {
@@ -1078,7 +1079,7 @@ function KnowledgeView() {
                 {currentItem.created_at && (
                   <span className="text-xs text-slate-500 flex items-center gap-1">
                     <Clock className="w-3.5 h-3.5" />
-                    {new Date(currentItem.created_at).toLocaleString('zh-CN')}
+                    {formatDateTime(currentItem.created_at)}
                   </span>
                 )}
               </div>

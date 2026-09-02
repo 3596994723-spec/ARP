@@ -167,7 +167,11 @@ async def get_current_user(
         user_id = int(user_id_str)
     except (JWTError, ValueError):
         raise credentials_exception
-    user = db.query(User).filter(User.id == user_id, User.is_active == True).first()
+    user = db.query(User).filter(
+        User.id == user_id,
+        User.is_active == True,
+        User.is_deleted == False
+    ).first()
     if user is None:
         raise credentials_exception
     return user
@@ -278,58 +282,30 @@ async def register(data: RegisterRequest, request: Request, db: Session = Depend
 async def login(data: LoginRequest, db: Session = Depends(get_db)):
     username = data.username or data.email
     
-    user = None
-    if username:
+    if not username:
+        raise HTTPException(status_code=400, detail="请输入用户名或邮箱")
+    
+    user = db.query(User).filter(
+        User.username == username,
+        User.is_active == True,
+        User.is_deleted == False
+    ).first()
+    if not user and data.email:
         user = db.query(User).filter(
-            User.username == username,
-            User.is_active == True
+            User.email == username,
+            User.is_active == True,
+            User.is_deleted == False
         ).first()
-        if not user and data.email:
-            user = db.query(User).filter(
-                User.email == username,
-                User.is_active == True
-            ).first()
     
     if not user:
-        if data.email and not data.username:
-            base_username = data.email.split("@")[0]
-            username = base_username
-            counter = 1
-            while db.query(User).filter(User.username == username).first():
-                username = f"{base_username}{counter}"
-                counter += 1
-            password_hash = get_password_hash(data.password)
-            user = User(
-                username=username,
-                password_hash=password_hash,
-                nickname=data.email.split("@")[0],
-                email=data.email,
-                role="user",
-                is_active=True
-            )
-        elif data.username:
-            if db.query(User).filter(User.username == username, User.is_active == True).first():
-                raise HTTPException(status_code=400, detail="用户名或密码错误")
-            password_hash = get_password_hash(data.password)
-            user = User(
-                username=data.username,
-                password_hash=password_hash,
-                nickname=data.username,
-                role="user",
-                is_active=True
-            )
-        else:
-            raise HTTPException(status_code=400, detail="请输入用户名或邮箱")
-        db.add(user)
+        raise HTTPException(status_code=400, detail="用户名或密码错误")
+    
+    is_valid, needs_upgrade = verify_password(data.password, user.password_hash)
+    if not is_valid:
+        raise HTTPException(status_code=400, detail="用户名或密码错误")
+    if needs_upgrade:
+        user.password_hash = get_password_hash(data.password)
         db.commit()
-        db.refresh(user)
-    else:
-        is_valid, needs_upgrade = verify_password(data.password, user.password_hash)
-        if not is_valid:
-            raise HTTPException(status_code=400, detail="用户名或密码错误")
-        if needs_upgrade:
-            user.password_hash = get_password_hash(data.password)
-            db.commit()
     
     user.last_login_at = datetime.now()
     db.commit()
@@ -472,7 +448,11 @@ async def reset_password(
         raise HTTPException(status_code=400, detail="重置链接无效或已过期")
     
     # 查找用户
-    user = db.query(User).filter(User.id == user_id, User.is_active == True).first()
+    user = db.query(User).filter(
+        User.id == user_id,
+        User.is_active == True,
+        User.is_deleted == False
+    ).first()
     if not user:
         raise HTTPException(status_code=400, detail="用户不存在")
     
