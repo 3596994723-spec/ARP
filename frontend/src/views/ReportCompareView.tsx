@@ -45,12 +45,12 @@ function ReportCompareView() {
     setError('');
     try {
       const res = await getAvailableCompareReports();
-      if (res.data && res.data.items) {
-        setAvailableReports(res.data.items);
-        if (res.data.items.length >= 2 && selectedReports.length === 0) {
-          const defaultSelected = res.data.items.slice(0, Math.min(3, res.data.items.length));
+      if (res && res.items) {
+        setAvailableReports(res.items);
+        if (res.items.length >= 2 && selectedReports.length === 0) {
+          const defaultSelected = res.items.slice(0, Math.min(3, res.items.length));
           setSelectedReports(defaultSelected);
-          await loadCompareData(defaultSelected.map(r => parseInt(r.id)));
+          await loadCompareData(defaultSelected.map((r: CompareReportItem) => parseInt(r.id)));
         }
       }
     } catch (e: any) {
@@ -66,12 +66,12 @@ function ReportCompareView() {
     setError('');
     try {
       const res = await compareReports(reportIds);
-      if (res.data) {
-        setMetrics(res.data.metrics || []);
-        setCategories(res.data.categories || []);
-        setSelectedReports(res.data.reports || []);
-        if (res.data.metrics && res.data.metrics.length > 0 && !selectedMetricName) {
-          setSelectedMetricName(res.data.metrics[0].name);
+      if (res) {
+        setMetrics(res.metrics || []);
+        setCategories(res.categories || []);
+        setSelectedReports(res.reports || []);
+        if (res.metrics && res.metrics.length > 0 && !selectedMetricName) {
+          setSelectedMetricName(res.metrics[0].name);
         }
       }
     } catch (e: any) {
@@ -88,7 +88,7 @@ function ReportCompareView() {
     }
     setExporting(true);
     try {
-      const reportIds = selectedReports.map(r => parseInt(r.id));
+      const reportIds = selectedReports.map((r: CompareReportItem) => parseInt(r.id));
       await exportCompareReports(reportIds, 'xlsx');
       showToast('导出成功', 'success');
     } catch (e: any) {

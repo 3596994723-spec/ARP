@@ -58,11 +58,11 @@ function RiskAnalysisView() {
       case 'processing':
         return <Badge variant="primary">分析中</Badge>;
       case 'pending':
-        return <Badge variant="secondary">待分析</Badge>;
+        return <Badge variant="default">待分析</Badge>;
       case 'failed':
         return <Badge variant="danger">失败</Badge>;
       default:
-        return <Badge variant="secondary">{status}</Badge>;
+        return <Badge variant="default">{status}</Badge>;
     }
   };
 

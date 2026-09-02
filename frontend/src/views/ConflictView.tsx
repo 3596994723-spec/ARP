@@ -209,7 +209,7 @@ function ConflictView() {
     if (selectedConflictIds.length === filteredConflicts.length) {
       setSelectedConflictIds([]);
     } else {
-      setSelectedConflictIds(filteredConflicts.map((c) => c.conflict_id || c.id));
+      setSelectedConflictIds(filteredConflicts.map((c) => c.conflict_id));
     }
   };
 
@@ -711,8 +711,8 @@ function ConflictView() {
                     onClick={() => handleOpenDetail(conflict)}
                     onChapterClick={handleChapterJump}
                     showCheckbox={batchMode}
-                    selected={selectedConflictIds.includes(conflict.conflict_id || conflict.id)}
-                    onSelectChange={(selected) => toggleConflictSelection(conflict.conflict_id || conflict.id)}
+                    selected={selectedConflictIds.includes(conflict.conflict_id)}
+                    onSelectChange={(selected) => toggleConflictSelection(conflict.conflict_id)}
                   />
                 ))}
               </div>

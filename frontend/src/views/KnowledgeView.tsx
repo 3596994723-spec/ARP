@@ -73,7 +73,7 @@ function KnowledgeView() {
   const [searchResults, setSearchResults] = useState<any>(null);
   const [searchLoading, setSearchLoading] = useState(false);
 
-  const categories = [
+  const categories: { value: string; label: string; count?: number }[] = [
     { value: 'financial_concepts', label: '财务概念' },
     { value: 'regulations', label: '法规政策' },
     { value: 'audit_methods', label: '审计方法' },

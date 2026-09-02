@@ -261,7 +261,7 @@ function RiskAnalysisDetailView() {
             variant="primary"
             size="sm"
             onClick={() => reportId && fetchDetail(Number(reportId))}
-            icon={<RotateCcw className="w-4 h-4" />}
+            leftIcon={<RotateCcw className="w-4 h-4" />}
           >
             重新加载
           </Button>

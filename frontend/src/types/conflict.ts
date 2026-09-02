@@ -10,6 +10,7 @@ export type ConflictStatus = 'pending' | 'reviewing' | 'resolved' | 'ignored';
 // 单条冲突记录
 export interface ConflictItem {
   conflict_id: number;
+  id?: number;
   task_id: number;
   conflict_type: ConflictType;
   conflict_type_name: string;
