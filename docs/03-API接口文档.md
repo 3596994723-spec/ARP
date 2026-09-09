@@ -2598,6 +2598,9 @@ data: {"task_id": 1001, "progress": 100, "result": {"summary": "分析完成", "
 - **请求方法：** `GET`
 - **接口路径：** `/api/v1/agent/health`
 - **接口说明：** 检查Agent服务的健康状态
+- **是否需要鉴权：** 否（可作为外部存活探针使用）
+
+> 💡 **推荐做法**：外部系统存活监控建议使用统一的系统级健康检查接口 `/health` 或 `/health/detailed`（根路径，无需 `/api/v1` 前缀），其中 `/health/detailed` 已包含 `agent_engine` 组件状态。
 
 **响应体：**
 ```json

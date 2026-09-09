@@ -170,7 +170,7 @@ function ReportCompareView() {
           </div>
           <button
             onClick={handleExport}
-            disabled={metrics.length === 0 || exporting}
+            disabled={metrics.length === 0 || selectedReports.length < 2 || exporting}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {exporting ? (

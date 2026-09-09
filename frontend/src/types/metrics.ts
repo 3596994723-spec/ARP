@@ -57,6 +57,8 @@ export interface MetricsResult {
   metric_categories: MetricCategoryInfo[];
   category_scores: Record<MetricCategory, CategoryScore>;
   metrics: MetricItem[];
+  message?: string;
+  task_status?: string;
 }
 
 // 指标详情

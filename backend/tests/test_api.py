@@ -298,6 +298,7 @@ class TestUpdateProfile:
     def test_update_duplicate_username(self, client, test_db, test_user, auth_headers):
         existing_user = User(
             username="existing",
+            email="e********@example.com",
             password_hash=get_password_hash(TEST_PASSWORD),
             is_active=True,
             is_deleted=False,

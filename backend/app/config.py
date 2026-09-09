@@ -225,6 +225,16 @@ class Settings:
             return p
         return BASE_DIR / self.KNOWLEDGE_BASE_PATH
 
+    # ========== 性能优化配置 ==========
+    # 是否启用 LLM 并发生成（各章节LLM调用并行，显著提升报告生成速度）
+    PERF_LLM_PARALLEL: bool = os.getenv("PERF_LLM_PARALLEL", "true").lower() == "true"
+    # LLM 并发最大线程数（建议 3-5，避免触发API限流）
+    PERF_LLM_MAX_WORKERS: int = int(os.getenv("PERF_LLM_MAX_WORKERS", "4"))
+    # 是否启用数据库批量插入优化
+    PERF_BULK_INSERT: bool = os.getenv("PERF_BULK_INSERT", "true").lower() == "true"
+    # 是否启用指标计算与勾稽校验并行
+    PERF_CALC_ARTIC_PARALLEL: bool = os.getenv("PERF_CALC_ARTIC_PARALLEL", "true").lower() == "true"
+
     AUTH_ENABLED: bool = os.getenv("AUTH_ENABLED", "true").lower() == "true"
     SECRET_KEY: str = os.getenv("SECRET_KEY", secrets.token_urlsafe(32))
     ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "1440"))

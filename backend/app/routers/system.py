@@ -1,4 +1,5 @@
 import time
+import asyncio
 from fastapi import APIRouter
 from sqlalchemy import text
 from app.config import settings
@@ -63,11 +64,16 @@ STATEMENT_TYPES = [
 
 @router.get("/health")
 async def health_check():
-    """系统健康检查（统一入口，前端使用此接口）"""
+    """系统健康检查（统一入口，前端使用此接口）
+    
+    健康状态口径：
+    - database、storage 为关键组件，异常时整体状态降级
+    - mcp、agent_engine 为可选组件（增强功能），异常时仅组件自身标记 degraded，不影响整体
+    """
     status = "healthy"
     components = {}
     
-    # 数据库健康检查
+    # 数据库（关键组件）
     try:
         db = SessionLocal()
         db.execute(text("SELECT 1"))
@@ -77,7 +83,7 @@ async def health_check():
         components["database"] = {"status": "unhealthy", "message": str(e)[:200]}
         status = "degraded"
     
-    # 存储状态（检查数据目录是否可写）
+    # 存储（关键组件）
     try:
         data_dir = settings.DATA_DIR
         if data_dir and data_dir.exists():
@@ -89,6 +95,40 @@ async def health_check():
     except Exception as e:
         components["storage"] = {"status": "unhealthy", "message": str(e)[:200]}
         status = "degraded"
+    
+    # MCP（可选组件，失败不影响整体）
+    try:
+        from app.services.mcp_client import get_mcp_client_async
+        if settings.MCP_DISABLED:
+            components["mcp"] = {"status": "disabled", "optional": True, "message": "MCP已临时禁用"}
+        elif settings.LLM_ENABLED:
+            try:
+                client = await asyncio.wait_for(get_mcp_client_async(), timeout=3.0)
+                mcp_healthy = await asyncio.wait_for(client.health_check(), timeout=3.0)
+                if mcp_healthy:
+                    components["mcp"] = {"status": "healthy", "optional": True}
+                else:
+                    components["mcp"] = {"status": "degraded", "optional": True, "message": "MCP健康检查失败（非关键组件）"}
+            except asyncio.TimeoutError:
+                components["mcp"] = {"status": "degraded", "optional": True, "message": "MCP连接超时（非关键组件）"}
+            except Exception as e:
+                components["mcp"] = {"status": "degraded", "optional": True, "message": str(e)[:200] + "（非关键组件）"}
+        else:
+            components["mcp"] = {"status": "disabled", "optional": True, "message": "LLM未启用"}
+    except Exception:
+        components["mcp"] = {"status": "degraded", "optional": True, "message": "MCP检查初始化失败（非关键组件）"}
+    
+    # Agent引擎（可选组件，失败不影响整体）
+    try:
+        from app.agents.engine import get_agent_engine_async
+        try:
+            engine = await get_agent_engine_async()
+            cache_stats = engine.get_cache_stats()
+            components["agent_engine"] = {"status": "healthy", "optional": True, "cache_stats": cache_stats}
+        except Exception as e:
+            components["agent_engine"] = {"status": "degraded", "optional": True, "message": str(e)[:200] + "（非关键组件）"}
+    except Exception:
+        components["agent_engine"] = {"status": "degraded", "optional": True, "message": "Agent引擎检查初始化失败（非关键组件）"}
     
     return success_response({
         "status": status,

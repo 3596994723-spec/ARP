@@ -60,8 +60,14 @@ async def get_knowledge_stats(
     db: Session = Depends(get_db),
 ):
     """获取知识库统计信息（按当前用户可见项统计，与列表口径一致）"""
+    import asyncio
     kb = await get_knowledge_base_async()
     owned = _owned_task_ids(db, current_user.id)
+
+    # 若索引未构建且未在构建中，主动触发后台构建，避免统计瞬态
+    if not kb.is_ready and not getattr(kb, '_index_building', False):
+        asyncio.create_task(kb.build_index())
+
     stats = kb.get_stats(current_user.id, owned)
     categories = kb.get_categories(current_user.id, owned)
     return success_response({

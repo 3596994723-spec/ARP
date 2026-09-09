@@ -19,12 +19,14 @@ import InteractiveChart from '@/components/charts/InteractiveChart';
 import type { ChartDataPoint } from '@/components/charts/InteractiveChart';
 import { getAvailableCompareReports, compareReports, exportCompareReports } from '@/api/report';
 import type { CompareReportItem, MetricComparison } from '@/api/report';
+import { useUIStore } from '@/stores/useUIStore';
 
 interface ReportComparePanelProps {
   onBack?: () => void;
 }
 
 function ReportComparePanel({ onBack }: ReportComparePanelProps) {
+  const { showToast } = useUIStore();
   const [availableReports, setAvailableReports] = useState<CompareReportItem[]>([]);
   const [selectedReports, setSelectedReports] = useState<CompareReportItem[]>([]);
   const [metrics, setMetrics] = useState<MetricComparison[]>([]);
@@ -123,13 +125,18 @@ function ReportComparePanel({ onBack }: ReportComparePanelProps) {
 
   const handleExport = async () => {
     const ids = selectedReports.map(r => parseInt(r.id)).filter(id => !Number.isNaN(id));
-    if (ids.length < 2) return;
+    if (ids.length < 2) {
+      showToast('请至少选择 2 份报告进行对比导出', 'warning');
+      return;
+    }
     setExporting(true);
     setError('');
     try {
       await exportCompareReports(ids, 'xlsx');
+      showToast('导出成功', 'success');
     } catch (e: any) {
       setError(e?.message || '导出失败');
+      showToast(e?.message || '导出失败', 'error');
     } finally {
       setExporting(false);
     }
@@ -178,7 +185,7 @@ function ReportComparePanel({ onBack }: ReportComparePanelProps) {
         </div>
         <button
           onClick={handleExport}
-          disabled={metrics.length === 0 || exporting}
+          disabled={metrics.length === 0 || selectedReports.length < 2 || exporting}
           className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {exporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}

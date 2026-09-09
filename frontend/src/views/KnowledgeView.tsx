@@ -301,38 +301,6 @@ function KnowledgeView() {
     <div className="flex flex-col h-full">
       <Header title="知识库管理" subtitle="管理审计知识库内容，优化检索质量" />
 
-      {/* 知识库用途说明 */}
-      <div className="mx-6 mt-4">
-        <div className="bg-gradient-to-r from-primary-50 to-violet-50 border border-primary-100 rounded-xl p-4 sm:p-5">
-          <div className="flex items-start gap-3 sm:gap-4">
-            <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-gradient-to-br from-primary-500 to-violet-500 flex items-center justify-center flex-shrink-0 shadow-md">
-              <Lightbulb className="w-5 h-5 sm:w-6 sm:h-6 text-white" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <h3 className="text-base sm:text-lg font-semibold text-slate-800 mb-2">知识库有什么用？</h3>
-              <p className="text-sm text-slate-600 leading-relaxed mb-3">
-                知识库是系统的智能检索组件，存储财务专业知识、法规政策、审计方法等内容，
-                为智能对话和报告生成提供专业知识支撑，让分析结果更准确、更专业。
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-3">
-                <div className="flex items-center gap-2 text-xs sm:text-sm text-slate-600">
-                  <div className="w-1.5 h-1.5 rounded-full bg-primary-500 flex-shrink-0" />
-                  <span>支撑智能对话回答</span>
-                </div>
-                <div className="flex items-center gap-2 text-xs sm:text-sm text-slate-600">
-                  <div className="w-1.5 h-1.5 rounded-full bg-violet-500 flex-shrink-0" />
-                  <span>辅助报告生成质量</span>
-                </div>
-                <div className="flex items-center gap-2 text-xs sm:text-sm text-slate-600">
-                  <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 flex-shrink-0" />
-                  <span>统一专业术语标准</span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
       {/* 全局操作反馈 */}
       {successMessage && (
         <div className="mx-6 mt-4">
@@ -462,12 +430,12 @@ function KnowledgeView() {
                   <div className="mt-2 sm:mt-3">
                     <div className="flex items-center justify-between mb-1.5">
                       <span className="text-xs text-slate-400">索引状态</span>
-                      <span className="text-xs font-semibold text-violet-600">
-                        {stats?.index_built ? '已就绪' : '待构建'}
+                      <span className={clsx('text-xs font-semibold', stats?.index_status === 'ready' ? 'text-emerald-600' : stats?.index_status === 'building' ? 'text-amber-600' : 'text-slate-500')}>
+                        {stats?.index_status === 'ready' ? '已就绪' : stats?.index_status === 'building' ? '构建中…' : '待构建'}
                       </span>
                     </div>
                     <div className="h-1.5 sm:h-2 rounded-full overflow-hidden bg-violet-100">
-                      <div className="h-full bg-violet-500 rounded-full" style={{ width: stats?.index_built ? '100%' : '0%' }} />
+                      <div className={clsx('h-full rounded-full', stats?.index_status === 'ready' ? 'bg-emerald-500' : stats?.index_status === 'building' ? 'bg-amber-500 animate-pulse' : 'bg-violet-500')} style={{ width: stats?.index_status === 'ready' ? '100%' : stats?.index_status === 'building' ? '50%' : '0%' }} />
                     </div>
                   </div>
                 </div>

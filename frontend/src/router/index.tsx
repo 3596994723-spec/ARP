@@ -16,7 +16,6 @@ import RiskAnalysisDetailView from '@/views/RiskAnalysisDetailView';
 import ProfileView from '@/views/ProfileView';
 import KnowledgeView from '@/views/KnowledgeView';
 import AboutView from '@/views/AboutView';
-import NotFoundView from '@/views/NotFoundView';
 import RootRedirect from '@/components/auth/RootRedirect';
 
 export const router = createBrowserRouter([
@@ -78,6 +77,4 @@ export const router = createBrowserRouter([
       },
     ],
   },
-
-  { path: '*', element: <NotFoundView /> },
 ]);

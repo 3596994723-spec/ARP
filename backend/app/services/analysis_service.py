@@ -218,6 +218,10 @@ class AnalysisService:
         db = self._get_db()
         own_db = self._db is None
 
+        import time
+        t_total_start = time.time()
+        stage_timings = {}
+
         try:
             # 更新任务状态为处理中
             self._update_task_status(db, task_id, "parsing", 5, "正在解析财务报表...")
@@ -226,6 +230,7 @@ class AnalysisService:
             _create_generating_report(db, task_id)
 
             # ========== 阶段1：解析报表 ==========
+            t_parse_start = time.time()
             self._report_progress(progress_callback, "parsing", 5, "开始解析财务报表...")
             parse_result = self._parser.parse_file(file_path)
             result["stage_results"]["parsing"] = {
@@ -247,11 +252,19 @@ class AnalysisService:
                     result["parse_extra"] = parse_result.extra
                 return result
 
+            t_parse_cost = time.time() - t_parse_start
+            stage_timings["parsing"] = round(t_parse_cost, 3)
+            logger.info(f"[Analysis] 任务 {task_id} 阶段1-报表解析完成，耗时 {t_parse_cost:.3f}s，{len(parse_result.statements)} 张报表")
+
             self._report_progress(progress_callback, "parsing", 20, "报表解析完成")
             self._update_task_status(db, task_id, "parsing", 20, "报表解析完成")
 
             # 保存解析结果到数据库
+            t_save_parse_start = time.time()
             self._save_parse_result(db, task_id, parse_result)
+            t_save_parse_cost = time.time() - t_save_parse_start
+            stage_timings["save_parsing"] = round(t_save_parse_cost, 3)
+            logger.info(f"[Analysis] 任务 {task_id} 解析数据保存完成，耗时 {t_save_parse_cost:.3f}s")
             self._report_progress(progress_callback, "parsing", 25, "解析数据已保存")
 
             # P2-7 从解析报表识别报告期并回填，避免沿用创建任务时的默认值(如"2025年度")
@@ -262,61 +275,156 @@ class AnalysisService:
                 db.commit()
                 logger.info(f"[Analysis] 已识别报告期并回填 task={task_id}: {detected_period}")
 
-            # ========== 阶段2：计算指标 ==========
+            # ========== 阶段2+3：指标计算 + 勾稽校验 ==========
             self._report_progress(progress_callback, "calculating", 30, "开始计算财务指标...")
             self._update_task_status(db, task_id, "analyzing", 30, "正在计算财务指标...")
 
-            calc_result = self._calculator.calculate(parse_result.statements)
-            result["stage_results"]["calculating"] = {
-                "success": calc_result.success,
-                "metrics_count": calc_result.total_metrics,
-                "composite_score": calc_result.composite_score,
-                "error": calc_result.error_message,
-            }
+            from app.config import settings
+            if settings.PERF_CALC_ARTIC_PARALLEL:
+                # P2-1 优化：指标计算与勾稽校验并行执行
+                from concurrent.futures import ThreadPoolExecutor
 
-            if not calc_result.success:
-                self._update_task_status(
-                    db, task_id, "failed", 30,
-                    f"指标计算失败: {calc_result.error_message}"
+                t_calc_artic_start = time.time()
+                self._report_progress(progress_callback, "calculating", 32, "指标计算与勾稽校验并行执行中...")
+
+                with ThreadPoolExecutor(max_workers=2) as executor:
+                    calc_future = executor.submit(self._calculator.calculate, parse_result.statements)
+                    artic_future = executor.submit(self._checker.check, parse_result.statements)
+                    calc_result = calc_future.result()
+                    articulation_result = artic_future.result()
+
+                t_calc_artic_cost = time.time() - t_calc_artic_start
+                stage_timings["calculating"] = round(t_calc_artic_cost, 3)
+                stage_timings["articulation"] = round(t_calc_artic_cost, 3)
+                logger.info(
+                    f"[Analysis] 任务 {task_id} 阶段2+3-并行计算校验完成，总耗时 {t_calc_artic_cost:.3f}s，"
+                    f"指标 {calc_result.total_metrics} 项，校验 {articulation_result.total_checked} 项"
                 )
-                result["error_message"] = calc_result.error_message
-                return result
 
-            self._report_progress(progress_callback, "calculating", 45, "指标计算完成")
-            self._update_task_status(db, task_id, "analyzing", 45, "财务指标计算完成")
+                result["stage_results"]["calculating"] = {
+                    "success": calc_result.success,
+                    "metrics_count": calc_result.total_metrics,
+                    "composite_score": calc_result.composite_score,
+                    "error": calc_result.error_message,
+                }
+                result["stage_results"]["articulation"] = {
+                    "success": articulation_result.success,
+                    "total_checked": articulation_result.total_checked,
+                    "passed_count": articulation_result.passed_count,
+                    "failed_count": articulation_result.failed_count,
+                    "pass_rate": articulation_result.pass_rate,
+                    "error": articulation_result.error_message,
+                }
 
-            # 保存指标结果
-            self._save_metrics_result(db, task_id, calc_result, parse_result)
-            self._report_progress(progress_callback, "calculating", 50, "指标数据已保存")
+                # 任一阶段失败都返回错误
+                if not calc_result.success:
+                    self._update_task_status(
+                        db, task_id, "failed", 45,
+                        f"指标计算失败: {calc_result.error_message}"
+                    )
+                    result["error_message"] = calc_result.error_message
+                    return result
 
-            # ========== 阶段3：勾稽校验 ==========
-            self._report_progress(progress_callback, "articulation", 55, "开始勾稽校验...")
-            self._update_task_status(db, task_id, "articulation", 55, "正在执行勾稽校验...")
+                if not articulation_result.success:
+                    self._update_task_status(
+                        db, task_id, "failed", 55,
+                        f"勾稽校验失败: {articulation_result.error_message}"
+                    )
+                    result["error_message"] = articulation_result.error_message
+                    return result
 
-            articulation_result = self._checker.check(parse_result.statements)
-            result["stage_results"]["articulation"] = {
-                "success": articulation_result.success,
-                "total_checked": articulation_result.total_checked,
-                "passed_count": articulation_result.passed_count,
-                "failed_count": articulation_result.failed_count,
-                "pass_rate": articulation_result.pass_rate,
-                "error": articulation_result.error_message,
-            }
+                self._report_progress(progress_callback, "calculating", 45, "指标计算完成")
+                self._update_task_status(db, task_id, "analyzing", 45, "财务指标计算完成")
 
-            if not articulation_result.success:
-                self._update_task_status(
-                    db, task_id, "failed", 55,
-                    f"勾稽校验失败: {articulation_result.error_message}"
-                )
-                result["error_message"] = articulation_result.error_message
-                return result
+                # 保存指标结果
+                t_save_metrics_start = time.time()
+                self._save_metrics_result(db, task_id, calc_result, parse_result)
+                t_save_metrics_cost = time.time() - t_save_metrics_start
+                stage_timings["save_metrics"] = round(t_save_metrics_cost, 3)
+                logger.info(f"[Analysis] 任务 {task_id} 指标数据保存完成，耗时 {t_save_metrics_cost:.3f}s，{len(calc_result.metrics)} 项指标")
+                self._report_progress(progress_callback, "calculating", 50, "指标数据已保存")
 
-            self._report_progress(progress_callback, "articulation", 70, "勾稽校验完成")
-            self._update_task_status(db, task_id, "articulation", 70, "勾稽校验完成")
+                self._report_progress(progress_callback, "articulation", 70, "勾稽校验完成")
+                self._update_task_status(db, task_id, "articulation", 70, "勾稽校验完成")
 
-            # 保存校验结果
-            self._save_articulation_result(db, task_id, articulation_result, parse_result)
-            self._report_progress(progress_callback, "articulation", 75, "校验数据已保存")
+                # 保存校验结果
+                t_save_artic_start = time.time()
+                self._save_articulation_result(db, task_id, articulation_result, parse_result)
+                t_save_artic_cost = time.time() - t_save_artic_start
+                stage_timings["save_articulation"] = round(t_save_artic_cost, 3)
+                logger.info(f"[Analysis] 任务 {task_id} 校验数据保存完成，耗时 {t_save_artic_cost:.3f}s")
+                self._report_progress(progress_callback, "articulation", 75, "校验数据已保存")
+            else:
+                # 原始串行逻辑
+                t_calc_start = time.time()
+                calc_result = self._calculator.calculate(parse_result.statements)
+                t_calc_cost = time.time() - t_calc_start
+                stage_timings["calculating"] = round(t_calc_cost, 3)
+                logger.info(f"[Analysis] 任务 {task_id} 阶段2-指标计算完成，耗时 {t_calc_cost:.3f}s，{calc_result.total_metrics} 项指标")
+
+                result["stage_results"]["calculating"] = {
+                    "success": calc_result.success,
+                    "metrics_count": calc_result.total_metrics,
+                    "composite_score": calc_result.composite_score,
+                    "error": calc_result.error_message,
+                }
+
+                if not calc_result.success:
+                    self._update_task_status(
+                        db, task_id, "failed", 30,
+                        f"指标计算失败: {calc_result.error_message}"
+                    )
+                    result["error_message"] = calc_result.error_message
+                    return result
+
+                self._report_progress(progress_callback, "calculating", 45, "指标计算完成")
+                self._update_task_status(db, task_id, "analyzing", 45, "财务指标计算完成")
+
+                # 保存指标结果
+                t_save_metrics_start = time.time()
+                self._save_metrics_result(db, task_id, calc_result, parse_result)
+                t_save_metrics_cost = time.time() - t_save_metrics_start
+                stage_timings["save_metrics"] = round(t_save_metrics_cost, 3)
+                logger.info(f"[Analysis] 任务 {task_id} 指标数据保存完成，耗时 {t_save_metrics_cost:.3f}s，{len(calc_result.metrics)} 项指标")
+                self._report_progress(progress_callback, "calculating", 50, "指标数据已保存")
+
+                # ========== 阶段3：勾稽校验 ==========
+                self._report_progress(progress_callback, "articulation", 55, "开始勾稽校验...")
+                self._update_task_status(db, task_id, "articulation", 55, "正在执行勾稽校验...")
+
+                t_artic_start = time.time()
+                articulation_result = self._checker.check(parse_result.statements)
+                t_artic_cost = time.time() - t_artic_start
+                stage_timings["articulation"] = round(t_artic_cost, 3)
+                logger.info(f"[Analysis] 任务 {task_id} 阶段3-勾稽校验完成，耗时 {t_artic_cost:.3f}s，{articulation_result.total_checked} 项")
+
+                result["stage_results"]["articulation"] = {
+                    "success": articulation_result.success,
+                    "total_checked": articulation_result.total_checked,
+                    "passed_count": articulation_result.passed_count,
+                    "failed_count": articulation_result.failed_count,
+                    "pass_rate": articulation_result.pass_rate,
+                    "error": articulation_result.error_message,
+                }
+
+                if not articulation_result.success:
+                    self._update_task_status(
+                        db, task_id, "failed", 55,
+                        f"勾稽校验失败: {articulation_result.error_message}"
+                    )
+                    result["error_message"] = articulation_result.error_message
+                    return result
+
+                self._report_progress(progress_callback, "articulation", 70, "勾稽校验完成")
+                self._update_task_status(db, task_id, "articulation", 70, "勾稽校验完成")
+
+                # 保存校验结果
+                t_save_artic_start = time.time()
+                self._save_articulation_result(db, task_id, articulation_result, parse_result)
+                t_save_artic_cost = time.time() - t_save_artic_start
+                stage_timings["save_articulation"] = round(t_save_artic_cost, 3)
+                logger.info(f"[Analysis] 任务 {task_id} 校验数据保存完成，耗时 {t_save_artic_cost:.3f}s")
+                self._report_progress(progress_callback, "articulation", 75, "校验数据已保存")
 
             # ========== 阶段4：生成报告 ==========
             self._report_progress(progress_callback, "report", 80, "生成财务分析报告...")
@@ -327,12 +435,20 @@ class AnalysisService:
             company_name = task.company_name if task else ""
             report_period = task.report_period if task else ""
 
+            t_report_start = time.time()
             report_result = self._reporter.generate(
                 calc_result, articulation_result, parse_result.statements,
                 report_type=report_type,
                 company_name=company_name,
                 report_period=report_period,
             )
+            t_report_cost = time.time() - t_report_start
+            stage_timings["report"] = round(t_report_cost, 3)
+            logger.info(
+                f"[Analysis] 任务 {task_id} 阶段4-报告生成完成，耗时 {t_report_cost:.3f}s，"
+                f"{report_result.total_words} 字，{len(report_result.chapters)} 章"
+            )
+
             result["stage_results"]["report"] = {
                 "success": report_result.success,
                 "report_no": report_result.report_no,
@@ -352,7 +468,11 @@ class AnalysisService:
             self._update_task_status(db, task_id, "generating", 95, "报告生成完成")
 
             # 保存报告
+            t_save_report_start = time.time()
             self._save_report_result(db, task_id, report_result, report_type)
+            t_save_report_cost = time.time() - t_save_report_start
+            stage_timings["save_report"] = round(t_save_report_cost, 3)
+            logger.info(f"[Analysis] 任务 {task_id} 报告保存完成，耗时 {t_save_report_cost:.3f}s")
 
             # 自动生成风险报告（基于分析结果）
             self._report_progress(progress_callback, "saving", 97, "正在生成风险分析报告...")
@@ -375,6 +495,9 @@ class AnalysisService:
                 "财务分析完成", completed=True
             )
 
+            t_total_cost = time.time() - t_total_start
+            stage_timings["total"] = round(t_total_cost, 3)
+
             result["success"] = True
             result["completed_at"] = datetime.now().isoformat()
             result["summary"] = {
@@ -383,8 +506,19 @@ class AnalysisService:
                 "articulation_pass_rate": articulation_result.pass_rate,
                 "report_words": report_result.total_words,
             }
+            result["timings"] = stage_timings
 
             db.commit()
+
+            # 输出总耗时汇总日志
+            timing_parts = [f"{k}={v}s" for k, v in stage_timings.items()]
+            logger.info(
+                f"[Analysis] 任务 {task_id} 分析完成，总耗时 {t_total_cost:.3f}s\n"
+                f"  各阶段耗时: {', '.join(timing_parts)}\n"
+                f"  优化项: LLM并发={'开' if settings.PERF_LLM_PARALLEL else '关'}, "
+                f"计算校验并行={'开' if settings.PERF_CALC_ARTIC_PARALLEL else '关'}, "
+                f"批量插入={'开' if settings.PERF_BULK_INSERT else '关'}"
+            )
 
         except Exception as e:
             logger.error(f"[Analysis] 分析任务 {task_id} 失败: {e}", exc_info=True)
@@ -562,17 +696,17 @@ class AnalysisService:
         db.commit()
 
     def _build_metric_source_info(
-        self, db: Session, task_id: int, metric: 'CalculatedMetric',
-        parse_result: Optional[ParseResult] = None,
+        self, metric: 'CalculatedMetric',
+        subject_index: Optional[Dict[str, Any]] = None,
+        task_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
-        构建指标的数据来源追溯信息
+        构建指标的数据来源追溯信息（优化版：使用预构建的科目索引）
 
         Args:
-            db: 数据库会话
-            task_id: 任务ID
             metric: 计算后的指标
-            parse_result: 解析结果（可选）
+            subject_index: 预构建的科目索引 {subject_name: {stmt_info, item}}
+            task_id: 任务ID（用于生成 trace_id）
 
         Returns:
             包含数据来源信息的字典
@@ -582,7 +716,7 @@ class AnalysisService:
         source_items_detail = []
         source_statements = []
 
-        if parse_result and hasattr(metric, 'source_items') and metric.source_items:
+        if subject_index and hasattr(metric, 'source_items') and metric.source_items:
             stmt_type_name_map = {
                 "balance_sheet": "资产负债表",
                 "income_statement": "利润表",
@@ -590,31 +724,35 @@ class AnalysisService:
             }
             seen_stmts = set()
 
-            for stmt in parse_result.statements:
-                for item in stmt.items:
-                    if item.subject_name in metric.source_items:
-                        if stmt.statement_type not in seen_stmts:
-                            source_statements.append({
-                                "statement_type": stmt.statement_type,
-                                "statement_name": stmt.statement_name,
-                                "sheet_name": stmt.sheet_name,
-                            })
-                            seen_stmts.add(stmt.statement_type)
+            for subject_name in metric.source_items:
+                entry = subject_index.get(subject_name)
+                if not entry:
+                    continue
+                stmt_info = entry["stmt_info"]
+                item = entry["item"]
 
-                        source_items_detail.append({
-                            "subject_code": item.subject_code,
-                            "subject_name": item.subject_name,
-                            "subject_name_raw": item.subject_name_raw,
-                            "statement_type": stmt.statement_type,
-                            "statement_name": stmt.statement_name,
-                            "sheet_name": stmt.sheet_name,
-                            "current_value": item.value,
-                            "previous_value": item.previous_value,
-                            "cell_address": item.cell_address,
-                            "row_number": item.row,
-                            "col_number": item.col,
-                            "confidence": item.confidence,
-                        })
+                if stmt_info["statement_type"] not in seen_stmts:
+                    source_statements.append({
+                        "statement_type": stmt_info["statement_type"],
+                        "statement_name": stmt_info["statement_name"],
+                        "sheet_name": stmt_info["sheet_name"],
+                    })
+                    seen_stmts.add(stmt_info["statement_type"])
+
+                source_items_detail.append({
+                    "subject_code": item.subject_code,
+                    "subject_name": item.subject_name,
+                    "subject_name_raw": item.subject_name_raw,
+                    "statement_type": stmt_info["statement_type"],
+                    "statement_name": stmt_info["statement_name"],
+                    "sheet_name": stmt_info["sheet_name"],
+                    "current_value": item.value,
+                    "previous_value": item.previous_value,
+                    "cell_address": item.cell_address,
+                    "row_number": item.row,
+                    "col_number": item.col,
+                    "confidence": item.confidence,
+                })
 
         data_source_info = {
             "data_source_type": "parsed_from_excel",
@@ -642,7 +780,7 @@ class AnalysisService:
         parse_result: Optional[ParseResult] = None,
     ) -> None:
         """
-        保存指标计算结果
+        保存指标计算结果（优化版：预构建科目索引 + 批量插入）
 
         Args:
             db: 数据库会话
@@ -651,6 +789,7 @@ class AnalysisService:
             parse_result: 解析结果（用于数据来源追溯）
         """
         from datetime import datetime as dt
+        from app.config import settings
 
         # 清除旧数据
         db.query(MetricsResult).filter(MetricsResult.task_id == task_id).delete()
@@ -666,54 +805,130 @@ class AnalysisService:
             "债务结构": 6,
         }
 
-        for metric in calc_result.metrics:
-            # 格式化显示值
-            display_value = self._format_metric_display(metric)
+        # P1-1 优化：预构建科目索引 {subject_name: {stmt_info, item}}
+        import time
+        t_index_start = time.time()
+        subject_index = None
+        total_items = 0
+        if parse_result:
+            subject_index = {}
+            for stmt in parse_result.statements:
+                stmt_info = {
+                    "statement_type": stmt.statement_type,
+                    "statement_name": stmt.statement_name,
+                    "sheet_name": stmt.sheet_name,
+                }
+                for item in stmt.items:
+                    subject_index[item.subject_name] = {
+                        "stmt_info": stmt_info,
+                        "item": item,
+                    }
+                    total_items += 1
+        t_index_cost = time.time() - t_index_start
+        logger.debug(
+            f"[Analysis] 任务 {task_id} 科目索引构建耗时 {t_index_cost*1000:.2f}ms，"
+            f"科目数 {total_items}，指标数 {len(calc_result.metrics)}"
+        )
 
-            # 计算排序号
-            cat_order = category_order.get(metric.metric_category, 99)
-            calc_order = cat_order * 100 + metric.calculation_order
+        # P1-2 优化：使用 bulk_insert_mappings 批量插入
+        if settings.PERF_BULK_INSERT:
+            mappings = []
+            now_iso = dt.now().isoformat()
+            for metric in calc_result.metrics:
+                # 格式化显示值
+                display_value = self._format_metric_display(metric)
 
-            # 评价文本
-            eval_text = self._get_evaluation_text(metric)
+                # 计算排序号
+                cat_order = category_order.get(metric.metric_category, 99)
+                calc_order = cat_order * 100 + metric.calculation_order
 
-            # 构建数据来源追溯信息
-            source_info = self._build_metric_source_info(db, task_id, metric, parse_result)
+                # 评价文本
+                eval_text = self._get_evaluation_text(metric)
 
-            mr = MetricsResult(
-                task_id=task_id,
-                metric_code=metric.metric_code,
-                metric_name=metric.metric_name,
-                metric_category=metric.metric_category,
-                metric_value=metric.metric_value,
-                metric_unit=metric.metric_unit,
-                display_value=display_value,
-                previous_value=metric.previous_value,
-                yoy_change=metric.yoy_change,
-                evaluation_level=metric.health_status,
-                health_score=metric.health_score,
-                evaluation_text=eval_text,
-                formula_desc=metric.calculation_formula,
-                calculation_status="success" if metric.metric_value is not None else "failed",
-                calc_error_msg=metric.error_message or None,
-                calculation_order=calc_order,
-                is_key_metric=metric.is_key_metric,
-                data_source_info=source_info["data_source_info"],
-                source_statements=source_info["source_statements"],
-                source_items_detail=source_info["source_items_detail"],
-                calculation_method=source_info["calculation_method"],
-                collected_at=source_info["collected_at"],
-                responsible_person=source_info["responsible_person"],
-                data_quality_level=source_info["data_quality_level"],
-                verification_status=source_info["verification_status"],
-                verification_note=source_info["verification_note"],
-                verified_at=dt.now().isoformat(),
-                verified_by="system_auto_verification",
-                data_trace_id=source_info["data_trace_id"],
-            )
-            db.add(mr)
+                # 构建数据来源追溯信息（使用预构建的索引）
+                source_info = self._build_metric_source_info(
+                    metric, subject_index=subject_index, task_id=task_id
+                )
 
-        db.commit()
+                mappings.append({
+                    "task_id": task_id,
+                    "metric_code": metric.metric_code,
+                    "metric_name": metric.metric_name,
+                    "metric_category": metric.metric_category,
+                    "metric_value": metric.metric_value,
+                    "metric_unit": metric.metric_unit,
+                    "display_value": display_value,
+                    "previous_value": metric.previous_value,
+                    "yoy_change": metric.yoy_change,
+                    "evaluation_level": metric.health_status,
+                    "health_score": metric.health_score,
+                    "evaluation_text": eval_text,
+                    "formula_desc": metric.calculation_formula,
+                    "calculation_status": "success" if metric.metric_value is not None else "failed",
+                    "calc_error_msg": metric.error_message or None,
+                    "calculation_order": calc_order,
+                    "is_key_metric": metric.is_key_metric,
+                    "data_source_info": source_info["data_source_info"],
+                    "source_statements": source_info["source_statements"],
+                    "source_items_detail": source_info["source_items_detail"],
+                    "calculation_method": source_info["calculation_method"],
+                    "collected_at": source_info["collected_at"],
+                    "responsible_person": source_info["responsible_person"],
+                    "data_quality_level": source_info["data_quality_level"],
+                    "verification_status": source_info["verification_status"],
+                    "verification_note": source_info["verification_note"],
+                    "verified_at": now_iso,
+                    "verified_by": "system_auto_verification",
+                    "data_trace_id": source_info["data_trace_id"],
+                })
+
+            db.bulk_insert_mappings(MetricsResult, mappings)
+            db.commit()
+        else:
+            # 兼容旧逻辑（逐条插入）
+            for metric in calc_result.metrics:
+                display_value = self._format_metric_display(metric)
+                cat_order = category_order.get(metric.metric_category, 99)
+                calc_order = cat_order * 100 + metric.calculation_order
+                eval_text = self._get_evaluation_text(metric)
+                source_info = self._build_metric_source_info(
+                    metric, subject_index=subject_index, task_id=task_id
+                )
+
+                mr = MetricsResult(
+                    task_id=task_id,
+                    metric_code=metric.metric_code,
+                    metric_name=metric.metric_name,
+                    metric_category=metric.metric_category,
+                    metric_value=metric.metric_value,
+                    metric_unit=metric.metric_unit,
+                    display_value=display_value,
+                    previous_value=metric.previous_value,
+                    yoy_change=metric.yoy_change,
+                    evaluation_level=metric.health_status,
+                    health_score=metric.health_score,
+                    evaluation_text=eval_text,
+                    formula_desc=metric.calculation_formula,
+                    calculation_status="success" if metric.metric_value is not None else "failed",
+                    calc_error_msg=metric.error_message or None,
+                    calculation_order=calc_order,
+                    is_key_metric=metric.is_key_metric,
+                    data_source_info=source_info["data_source_info"],
+                    source_statements=source_info["source_statements"],
+                    source_items_detail=source_info["source_items_detail"],
+                    calculation_method=source_info["calculation_method"],
+                    collected_at=source_info["collected_at"],
+                    responsible_person=source_info["responsible_person"],
+                    data_quality_level=source_info["data_quality_level"],
+                    verification_status=source_info["verification_status"],
+                    verification_note=source_info["verification_note"],
+                    verified_at=dt.now().isoformat(),
+                    verified_by="system_auto_verification",
+                    data_trace_id=source_info["data_trace_id"],
+                )
+                db.add(mr)
+            db.commit()
+
         logger.info(
             f"[Analysis] 指标数据已保存: task_id={task_id}, "
             f"count={len(calc_result.metrics)}, "

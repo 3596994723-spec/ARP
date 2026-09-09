@@ -27,9 +27,12 @@ export interface KnowledgeStats {
   total_chunks?: number;
   document_chunks?: number;
   knowledge_items?: number;
+  uploaded_items?: number;
   vector_dimension?: number;
   dimension?: number;
   index_built?: boolean;
+  index_building?: boolean;
+  index_status?: 'ready' | 'building' | 'not_built';
   categories: KnowledgeCategory[];
 }
 

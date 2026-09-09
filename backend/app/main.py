@@ -20,6 +20,7 @@ from app.utils.response import error_response
 from app.exceptions import AppError, get_http_status, ERROR_CODES
 from app.services.mcp_client import get_mcp_client_async
 from app.agents.engine import get_agent_engine_async, cleanup_agent_engine
+from app.services.rag_service import get_knowledge_base_async
 
 
 def setup_logging():
@@ -94,6 +95,14 @@ async def startup_event():
     init_db()
     settings.init_dirs()
     
+    # 初始化知识库（加载种子语料，确保开箱即用）
+    try:
+        kb = await get_knowledge_base_async()
+        stats = kb.get_stats()
+        logger.info(f"知识库初始化完成，共 {stats['total_items']} 条知识")
+    except Exception as e:
+        logger.warning(f"知识库初始化失败（不影响启动）: {e}")
+    
     if settings.LLM_ENABLED:
         try:
             await get_agent_engine_async()
@@ -125,58 +134,79 @@ async def health() -> Dict[str, Any]:
 
 @app.get("/health/detailed")
 async def health_detailed() -> Dict[str, Any]:
-    """详细健康检查（包含各组件状态）"""
+    """详细健康检查（包含各组件状态）
+    
+    健康状态口径：
+    - database、storage 为关键组件，异常时整体状态降级
+    - mcp、agent_engine 为可选组件（增强功能），异常时仅组件自身标记 degraded，不影响整体
+    """
     health_status = {
-        "status": "ok",
+        "status": "healthy",
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
         "version": settings.VERSION,
         "components": {}
     }
     
+    # 数据库（关键组件）
     db_status = {"status": "unknown"}
     try:
         db = SessionLocal()
         db.execute(text("SELECT 1"))
         db.close()
-        db_status = {"status": "ok"}
+        db_status = {"status": "healthy"}
     except Exception as e:
-        db_status = {"status": "error", "message": str(e)[:200]}
+        db_status = {"status": "unhealthy", "message": str(e)[:200]}
         health_status["status"] = "degraded"
     health_status["components"]["database"] = db_status
     
-    mcp_status = {"status": "unknown"}
+    # 存储（关键组件）
+    storage_status = {"status": "unknown"}
+    try:
+        data_dir = settings.DATA_DIR
+        if data_dir and data_dir.exists():
+            storage_status = {"status": "healthy"}
+        else:
+            storage_status = {"status": "degraded", "message": "数据目录不存在"}
+            if health_status["status"] == "healthy":
+                health_status["status"] = "degraded"
+    except Exception as e:
+        storage_status = {"status": "unhealthy", "message": str(e)[:200]}
+        health_status["status"] = "degraded"
+    health_status["components"]["storage"] = storage_status
+    
+    # MCP（可选组件，失败不影响整体）
+    mcp_status = {"status": "unknown", "optional": True}
     if settings.MCP_DISABLED:
-        mcp_status = {"status": "disabled", "message": "MCP已临时禁用"}
+        mcp_status = {"status": "disabled", "optional": True, "message": "MCP已临时禁用"}
     elif settings.LLM_ENABLED:
         try:
             import asyncio
             client = await asyncio.wait_for(get_mcp_client_async(), timeout=3.0)
             mcp_healthy = await asyncio.wait_for(client.health_check(), timeout=3.0)
             if mcp_healthy:
-                mcp_status = {"status": "ok"}
+                mcp_status = {"status": "healthy", "optional": True}
             else:
-                mcp_status = {"status": "error", "message": "MCP健康检查失败"}
-                health_status["status"] = "degraded"
+                mcp_status = {"status": "degraded", "optional": True, "message": "MCP健康检查失败（非关键组件）"}
         except asyncio.TimeoutError:
-            mcp_status = {"status": "timeout", "message": "MCP连接超时"}
-            health_status["status"] = "degraded"
+            mcp_status = {"status": "degraded", "optional": True, "message": "MCP连接超时（非关键组件）"}
         except Exception as e:
-            mcp_status = {"status": "error", "message": str(e)[:200]}
-            health_status["status"] = "degraded"
+            mcp_status = {"status": "degraded", "optional": True, "message": str(e)[:200] + "（非关键组件）"}
     else:
-        mcp_status = {"status": "disabled", "message": "LLM未启用"}
+        mcp_status = {"status": "disabled", "optional": True, "message": "LLM未启用"}
     health_status["components"]["mcp"] = mcp_status
     
-    engine_status = {"status": "unknown"}
+    # Agent引擎（可选组件，失败不影响整体）
+    engine_status = {"status": "unknown", "optional": True}
     try:
         engine = await get_agent_engine_async()
         cache_stats = engine.get_cache_stats()
         engine_status = {
-            "status": "ok",
+            "status": "healthy",
+            "optional": True,
             "cache_stats": cache_stats
         }
     except Exception as e:
-        engine_status = {"status": "error", "message": str(e)[:200]}
+        engine_status = {"status": "degraded", "optional": True, "message": str(e)[:200] + "（非关键组件）"}
     health_status["components"]["agent_engine"] = engine_status
     
     return health_status

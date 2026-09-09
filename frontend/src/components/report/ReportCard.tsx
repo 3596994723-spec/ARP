@@ -1,5 +1,5 @@
 import { FileText, Calendar, Download, Eye, ChevronRight, Clock, CheckCircle2, AlertCircle, Loader2, FileX, AlertTriangle } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import type { ReportItem } from '@/types';
 import clsx from 'clsx';
 import { useUIStore } from '@/stores/useUIStore';
@@ -12,8 +12,13 @@ interface ReportCardProps {
 }
 
 function ReportCard({ report, onClickPath, accent = 'default' }: ReportCardProps) {
-  const navigate = useNavigate();
   const { showToast } = useUIStore();
+
+  // 兼容多种字段名：report_id / id
+  const reportId = report.report_id ?? (report as any).id;
+  const detailPath = onClickPath
+    ? onClickPath.replace(/\{id\}/g, String(reportId))
+    : `/reports/${reportId}`;
 
   const statusConfig: Record<string, {
     label: string;
@@ -109,37 +114,13 @@ function ReportCard({ report, onClickPath, accent = 'default' }: ReportCardProps
         cardIcon: FileText,
       };
 
-  const handleClick = () => {
-    // 兼容多种字段名：report_id / id
-    const reportId = report.report_id ?? (report as any).id;
-    const path = onClickPath ? onClickPath.replace(/\{id\}/g, String(reportId)) : `/reports/${reportId}`;
-    
-    if (reportId != null && reportId !== undefined && String(reportId) !== '') {
-      console.log('[ReportCard] 跳转到报告详情:', { reportId, path, report_title: report.report_title });
-      navigate(path);
-    } else {
-      console.warn('[ReportCard] 报告ID不存在，无法跳转', { report, reportId, onClickPath });
-    }
-  };
-
-  const handleButtonClick = (e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    console.log('[ReportCard] 查看按钮被点击');
-    handleClick();
-  };
-
   const CardIcon = accentConfig.cardIcon;
 
-  return (
-    <div
-      onClick={handleClick}
-      className={clsx(
-        'group relative bg-white rounded-card border border-slate-200 shadow-card overflow-hidden transition-all duration-300 cursor-pointer',
-        'hover:shadow-card-hover hover:-translate-y-0.5',
-        accentConfig.cardHoverBorder
-      )}
-    >
+  // 无有效 ID 时不渲染 Link，避免导航到无效路径
+  const hasValidId = reportId != null && reportId !== undefined && String(reportId) !== '';
+
+  const cardContent = (
+    <>
       {/* 顶部装饰条 */}
       <div className={clsx('h-1 bg-gradient-to-r', accentConfig.iconBg)} />
 
@@ -228,14 +209,25 @@ function ReportCard({ report, onClickPath, accent = 'default' }: ReportCardProps
             <span>{formatDate(report.generated_at)}</span>
           </div>
           <div className="flex items-center gap-1 opacity-100 transition-opacity">
-            <button
-              type="button"
-              onClick={handleButtonClick}
-              className="p-2 rounded-lg text-slate-400 hover:text-primary-500 hover:bg-primary-50 transition-colors min-w-11 min-h-11 flex items-center justify-center"
-              title="查看"
-            >
-              <Eye className="w-4 h-4" />
-            </button>
+            {hasValidId ? (
+              <Link
+                to={detailPath}
+                onClick={(e) => e.stopPropagation()}
+                className="p-2 rounded-lg text-slate-400 hover:text-primary-500 hover:bg-primary-50 transition-colors min-w-11 min-h-11 flex items-center justify-center"
+                title="查看"
+              >
+                <Eye className="w-4 h-4" />
+              </Link>
+            ) : (
+              <button
+                type="button"
+                className="p-2 rounded-lg text-slate-400 hover:text-primary-500 hover:bg-primary-50 transition-colors min-w-11 min-h-11 flex items-center justify-center"
+                title="查看"
+                disabled
+              >
+                <Eye className="w-4 h-4" />
+              </button>
+            )}
             <button
               type="button"
               onClick={(e) => {
@@ -251,7 +243,23 @@ function ReportCard({ report, onClickPath, accent = 'default' }: ReportCardProps
           </div>
         </div>
       </div>
-    </div>
+    </>
+  );
+
+  const cardClassName = clsx(
+    'group relative bg-white rounded-card border border-slate-200 shadow-card overflow-hidden transition-all duration-300 cursor-pointer block',
+    'hover:shadow-card-hover hover:-translate-y-0.5',
+    accentConfig.cardHoverBorder
+  );
+
+  if (!hasValidId) {
+    return <div className={cardClassName}>{cardContent}</div>;
+  }
+
+  return (
+    <Link to={detailPath} className={cardClassName}>
+      {cardContent}
+    </Link>
   );
 }
 

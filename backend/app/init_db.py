@@ -29,7 +29,8 @@ def _migrate_user_columns():
     with engine.connect() as conn:
         # 获取现有列名
         result = conn.execute(text("PRAGMA table_info(users)"))
-        existing_cols = {row[1] for row in result.fetchall()}
+        cols_info = result.fetchall()
+        existing_cols = {row[1]: row for row in cols_info}
 
         for col_name, col_def in new_columns:
             if col_name not in existing_cols:
@@ -39,6 +40,26 @@ def _migrate_user_columns():
                     print(f"  迁移：已添加 users.{col_name} 列")
                 except Exception as e:
                     print(f"  迁移：添加 users.{col_name} 失败: {e}")
+
+        # 迁移：确保 email 字段非空（处理历史数据中 email 为 NULL 的情况）
+        email_col = existing_cols.get("email")
+        if email_col:
+            # 检查是否有 email 为 NULL 的记录
+            result = conn.execute(text("SELECT COUNT(*) FROM users WHERE email IS NULL OR email = ''"))
+            null_count = result.scalar()
+            if null_count and null_count > 0:
+                print(f"  迁移：发现 {null_count} 条邮箱为空的用户记录，正在修复...")
+                # 为没有邮箱的用户生成占位邮箱（基于用户名，小写，避免与真实邮箱冲突）
+                # 占位邮箱格式：{username}@placeholder.local
+                # 注意：占位邮箱仅用于历史数据迁移，新注册用户必须使用真实邮箱
+                conn.execute(text("""
+                    UPDATE users 
+                    SET email = LOWER(username) || '@placeholder.local' 
+                    WHERE email IS NULL OR email = ''
+                """))
+                conn.commit()
+                print(f"  迁移：已为邮箱为空的用户生成占位邮箱")
+                print(f"  提示：占位邮箱用户无法通过邮箱找回密码，建议用户在个人资料中补充真实邮箱")
 
 
 def _migrate_conversation_columns():
@@ -65,6 +86,47 @@ def _migrate_conversation_columns():
                     print(f"  迁移：添加 conversations.{col_name} 失败: {e}")
 
 
+def _init_knowledge_base_seed():
+    """初始化知识库种子语料（全新环境开箱即用，增量环境补齐系统条目）
+
+    策略：
+    1. 若知识库文件不存在 -> 写入完整种子语料
+    2. 若知识库已存在但系统级条目（created_by=system）不足 -> 补齐缺失的种子条目
+    3. 用户自行添加的条目不受影响
+    """
+    try:
+        from app.services.rag_service import get_knowledge_base
+        kb = get_knowledge_base()
+        existing = kb.knowledge_items
+
+        # 统计系统级条目（以标题为唯一键去重）
+        system_titles = {
+            item.get("title")
+            for item in existing
+            if item.get("created_by") == "system"
+        }
+
+        # 获取最新种子数据
+        seed_items = kb._get_seed_knowledge()
+        seed_titles = {item.get("title") for item in seed_items}
+
+        missing_titles = seed_titles - system_titles
+        if missing_titles:
+            # 补齐缺失的种子条目
+            new_items = [
+                item for item in seed_items
+                if item.get("title") in missing_titles
+            ]
+            kb._knowledge_items = existing + new_items
+            kb.save_to_file()
+            print(f"知识库种子语料补齐完成，新增 {len(new_items)} 条，总计 {len(kb._knowledge_items)} 条")
+        else:
+            print(f"知识库种子语料已就绪，共 {len(existing)} 条（系统级 {len(system_titles)} 条）")
+
+    except Exception as e:
+        print(f"知识库种子初始化失败: {e}")
+
+
 def init_db():
     settings.init_dirs()
 
@@ -73,6 +135,9 @@ def init_db():
     # 增量迁移：为已有数据库补充新增字段
     _migrate_user_columns()
     _migrate_conversation_columns()
+
+    # 初始化知识库种子语料（确保全新环境开箱即有基础专业语料）
+    _init_knowledge_base_seed()
 
     db = SessionLocal()
     try:

@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { BarChart3, Filter, RefreshCw, Download, Info, TrendingUp, TrendingDown, Activity, Shield, AlertTriangle, Zap, DollarSign, Target, ChevronDown, FileText, FileBarChart, ChevronRight, Database, Clock, User, CheckCircle, AlertCircle, Link2, Scale, GitCompare } from 'lucide-react';
+import { BarChart3, Filter, RefreshCw, Download, Info, TrendingUp, TrendingDown, Activity, Shield, AlertTriangle, Zap, DollarSign, Target, ChevronDown, FileText, FileBarChart, ChevronRight, Database, Clock, User, CheckCircle, AlertCircle, Link2, Scale } from 'lucide-react';
 import clsx from 'clsx';
 import Header from '@/components/layout/Header';
 import MetricCard from '@/components/metrics/MetricCard';
@@ -18,7 +18,6 @@ import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { exportMetricsAsCsv } from '@/utils/export';
 import { useUIStore } from '@/stores/useUIStore';
 import ConflictDetectionPanel from '@/components/conflict/ConflictDetectionPanel';
-import RiskAnalysisPanel from '@/components/risk/RiskAnalysisPanel';
 import EmptyState from '@/components/common/EmptyState';
 
 const categoryTabs = [
@@ -45,17 +44,15 @@ function DashboardView() {
   const selectorRef = useRef<HTMLDivElement>(null);
   const pageContainerRef = useRef<HTMLDivElement>(null);
 
-  // 页面级 Tab：指标概览 / 风险分析 / 冲突检测 / 多期对比
-  const [dashboardTab, setDashboardTab] = useState<'overview' | 'risk' | 'conflict' | 'compare'>(() => {
+  // 页面级 Tab：指标概览 / 冲突检测
+  const [dashboardTab, setDashboardTab] = useState<'overview' | 'conflict'>(() => {
     const tab = searchParams.get('tab');
-    if (tab === 'risk') return 'risk';
     if (tab === 'conflict') return 'conflict';
-    if (tab === 'compare') return 'compare';
     return 'overview';
   });
 
   // 同步 URL 参数和 Tab 状态
-  const handleTabChange = (tab: 'overview' | 'risk' | 'conflict' | 'compare') => {
+  const handleTabChange = (tab: 'overview' | 'conflict') => {
     setDashboardTab(tab);
     const newParams = new URLSearchParams(searchParams);
     if (tab === 'overview') {
@@ -325,12 +322,10 @@ function DashboardView() {
             <Tabs
               tabs={[
                 { key: 'overview', label: '指标概览', icon: <BarChart3 className="w-3.5 h-3.5" /> },
-                { key: 'risk', label: '风险分析', icon: <AlertTriangle className="w-3.5 h-3.5" /> },
                 { key: 'conflict', label: '冲突检测', icon: <Scale className="w-3.5 h-3.5" /> },
-                { key: 'compare', label: '多期对比', icon: <GitCompare className="w-3.5 h-3.5" /> },
               ]}
               activeKey={dashboardTab}
-              onChange={(key) => handleTabChange(key as 'overview' | 'risk' | 'conflict' | 'compare')}
+              onChange={(key) => handleTabChange(key as 'overview' | 'conflict')}
               variant="pills"
               size="sm"
               className="min-w-max px-1"
@@ -498,26 +493,131 @@ function DashboardView() {
         {/* 无数据状态 */}
         {!loading && metrics.length === 0 && (
           <Card className="p-8 sm:p-10">
-            <div className="text-center">
-              <div className="w-14 h-14 sm:w-16 sm:h-16 mx-auto mb-4 rounded-full bg-slate-100 flex items-center justify-center">
-                <BarChart3 className="w-7 h-7 sm:w-8 sm:h-8 text-slate-400" />
+            {data?.message?.includes('分析正在进行中') ? (
+              <div className="text-center">
+                <div className="w-14 h-14 sm:w-16 sm:h-16 mx-auto mb-4 rounded-full bg-blue-50 flex items-center justify-center">
+                  <div className="w-7 h-7 border-4 border-blue-200 border-t-blue-500 rounded-full animate-spin" />
+                </div>
+                <h3 className="text-base sm:text-lg font-medium text-slate-700 mb-2">分析进行中</h3>
+                <p className="text-sm text-slate-500 mb-2">
+                  {data.message}
+                </p>
+                <p className="text-xs text-slate-400 mb-4">
+                  系统正在计算各项财务指标，请稍候片刻
+                </p>
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    const targetTaskId = Number(taskId) || currentTaskId;
+                    if (targetTaskId) fetchMetrics(targetTaskId);
+                  }}
+                  leftIcon={<RefreshCw className="w-4 h-4" />}
+                  size="sm"
+                >
+                  刷新状态
+                </Button>
               </div>
-              <h3 className="text-base sm:text-lg font-medium text-slate-700 mb-2">暂无指标数据</h3>
-              <p className="text-sm text-slate-500 mb-2">
-                上传财务报表后系统将自动计算各项财务指标
-              </p>
-              <p className="text-xs text-slate-400 mb-4">
-                支持偿债能力、盈利能力、营运效率、成长能力、现金流、债务结构 6 大维度分析
-              </p>
-              <Button
-                variant="primary"
-                onClick={() => navigate('/')}
-                leftIcon={<FileText className="w-4 h-4" />}
-                size="sm"
-              >
-                去上传报表
-              </Button>
-            </div>
+            ) : data?.message?.includes('分析失败') ? (
+              <div className="text-center">
+                <div className="w-14 h-14 sm:w-16 sm:h-16 mx-auto mb-4 rounded-full bg-red-50 flex items-center justify-center">
+                  <AlertCircle className="w-7 h-7 sm:w-8 sm:h-8 text-red-400" />
+                </div>
+                <h3 className="text-base sm:text-lg font-medium text-slate-700 mb-2">分析失败</h3>
+                <p className="text-sm text-slate-500 mb-2">
+                  {data.message}
+                </p>
+                <p className="text-xs text-slate-400 mb-4">
+                  请检查数据文件格式后重新启动分析
+                </p>
+                <div className="flex items-center justify-center gap-2">
+                  <Button
+                    variant="primary"
+                    onClick={() => navigate('/')}
+                    leftIcon={<FileText className="w-4 h-4" />}
+                    size="sm"
+                  >
+                    重新上传
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    onClick={() => {
+                      const targetTaskId = Number(taskId) || currentTaskId;
+                      if (targetTaskId) fetchMetrics(targetTaskId);
+                    }}
+                    leftIcon={<RefreshCw className="w-4 h-4" />}
+                    size="sm"
+                  >
+                    重试
+                  </Button>
+                </div>
+              </div>
+            ) : data?.message?.includes('分析尚未开始') ? (
+              <div className="text-center">
+                <div className="w-14 h-14 sm:w-16 sm:h-16 mx-auto mb-4 rounded-full bg-amber-50 flex items-center justify-center">
+                  <Clock className="w-7 h-7 sm:w-8 sm:h-8 text-amber-400" />
+                </div>
+                <h3 className="text-base sm:text-lg font-medium text-slate-700 mb-2">待分析</h3>
+                <p className="text-sm text-slate-500 mb-2">
+                  {data.message}
+                </p>
+                <p className="text-xs text-slate-400 mb-4">
+                  上传财务报表后系统将自动计算各项财务指标
+                </p>
+                <Button
+                  variant="primary"
+                  onClick={() => navigate('/')}
+                  leftIcon={<FileText className="w-4 h-4" />}
+                  size="sm"
+                >
+                  去上传报表
+                </Button>
+              </div>
+            ) : data?.message?.includes('已完成') && data.message.includes('未生成指标数据') ? (
+              <div className="text-center">
+                <div className="w-14 h-14 sm:w-16 sm:h-16 mx-auto mb-4 rounded-full bg-slate-100 flex items-center justify-center">
+                  <BarChart3 className="w-7 h-7 sm:w-8 sm:h-8 text-slate-400" />
+                </div>
+                <h3 className="text-base sm:text-lg font-medium text-slate-700 mb-2">暂无指标数据</h3>
+                <p className="text-sm text-slate-500 mb-2">
+                  {data.message}
+                </p>
+                <p className="text-xs text-slate-400 mb-4">
+                  请联系管理员处理
+                </p>
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    const targetTaskId = Number(taskId) || currentTaskId;
+                    if (targetTaskId) fetchMetrics(targetTaskId);
+                  }}
+                  leftIcon={<RefreshCw className="w-4 h-4" />}
+                  size="sm"
+                >
+                  刷新
+                </Button>
+              </div>
+            ) : (
+              <div className="text-center">
+                <div className="w-14 h-14 sm:w-16 sm:h-16 mx-auto mb-4 rounded-full bg-slate-100 flex items-center justify-center">
+                  <BarChart3 className="w-7 h-7 sm:w-8 sm:h-8 text-slate-400" />
+                </div>
+                <h3 className="text-base sm:text-lg font-medium text-slate-700 mb-2">{data?.message || '暂无指标数据'}</h3>
+                <p className="text-sm text-slate-500 mb-2">
+                  上传财务报表后系统将自动计算各项财务指标
+                </p>
+                <p className="text-xs text-slate-400 mb-4">
+                  支持偿债能力、盈利能力、营运效率、成长能力、现金流、债务结构 6 大维度分析
+                </p>
+                <Button
+                  variant="primary"
+                  onClick={() => navigate('/')}
+                  leftIcon={<FileText className="w-4 h-4" />}
+                  size="sm"
+                >
+                  去上传报表
+                </Button>
+              </div>
+            )}
           </Card>
         )}
 
@@ -617,34 +717,9 @@ function DashboardView() {
           </div>
         ) : null}
           </>
-        ) : dashboardTab === 'risk' ? (
-          <RiskAnalysisPanel taskId={targetTaskId} />
         ) : dashboardTab === 'conflict' ? (
           <ConflictDetectionPanel taskId={targetTaskId} />
-        ) : (
-          <Card className="p-8 sm:p-12">
-            <div className="text-center">
-              <div className="w-14 h-14 sm:w-16 sm:h-16 mx-auto mb-4 rounded-full bg-slate-100 flex items-center justify-center">
-                <GitCompare className="w-7 h-7 sm:w-8 sm:h-8 text-slate-400" />
-              </div>
-              <h3 className="text-base sm:text-lg font-medium text-slate-700 mb-2">多期对比功能</h3>
-              <p className="text-sm text-slate-500 mb-2 max-w-sm mx-auto">
-                上传多期财务报表后，可在此查看指标趋势变化与多期对比分析。
-              </p>
-              <p className="text-xs text-slate-400 mb-4">
-                目前支持单期指标看板，多期对比功能持续完善中。
-              </p>
-              <Button
-                variant="primary"
-                onClick={() => navigate('/')}
-                leftIcon={<FileText className="w-4 h-4" />}
-                size="sm"
-              >
-                去上传报表
-              </Button>
-            </div>
-          </Card>
-        )}
+        ) : null}
         </div>
       </div>
 

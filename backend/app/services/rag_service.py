@@ -33,9 +33,40 @@ class KnowledgeBase:
         self._knowledge_items: List[Dict[str, Any]] = []
         self._index = None  # FAISS 索引对象
         self._index_built = False
+        self._index_building = False  # 索引是否正在构建中
         self._index_lock = None  # 延迟创建 asyncio.Lock
         self._last_modified_time: float = 0
         self._dimension: int = 0
+        self._load_sync()
+
+    def _load_sync(self):
+        """同步加载知识库数据（用于初始化，确保开箱即有种子语料）"""
+        kb_path = settings.knowledge_base_path_abs
+
+        if not kb_path.exists():
+            logger.warning(f"[RAG] 知识库文件不存在，初始化种子语料: {kb_path}")
+            self._knowledge_items = self._get_seed_knowledge()
+            self.save_to_file()
+            logger.info(f"[RAG] 种子语料初始化完成，共 {len(self._knowledge_items)} 条")
+            return
+
+        try:
+            mtime = os.path.getmtime(kb_path)
+            with open(kb_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+
+            if not isinstance(data, list) or len(data) == 0:
+                logger.info(f"[RAG] 知识库为空，初始化种子语料")
+                self._knowledge_items = self._get_seed_knowledge()
+                self.save_to_file()
+                return
+
+            self._knowledge_items = data
+            self._last_modified_time = mtime
+            logger.info(f"[RAG] 知识库同步加载成功，共 {len(data)} 条知识")
+        except Exception as e:
+            logger.error(f"[RAG] 知识库同步加载失败，使用种子语料兜底: {e}")
+            self._knowledge_items = self._get_seed_knowledge()
 
     @property
     def knowledge_items(self) -> List[Dict[str, Any]]:
@@ -51,6 +82,7 @@ class KnowledgeBase:
         """获取初始种子知识库（财务专业知识）"""
         import uuid
         seed_items = [
+            # ========== 财务指标 ==========
             {
                 "title": "流动比率",
                 "category": "财务指标",
@@ -163,6 +195,523 @@ class KnowledgeBase:
                 "source": "system",
                 "created_by": "system",
             },
+            # ========== 法规政策 ==========
+            {
+                "title": "企业会计准则——基本准则",
+                "category": "法规政策",
+                "content": "《企业会计准则——基本准则》是我国企业会计核算的根本规范，规定了财务会计报告的目标、会计基本假设、会计信息质量要求、会计要素及其确认与计量原则等。现行基本准则于2006年发布，2014年修订，是制定具体会计准则的依据。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "会计法",
+                "category": "法规政策",
+                "content": "《中华人民共和国会计法》是我国会计工作的根本法律，规定了会计核算、会计监督、会计机构和会计人员、法律责任等内容。现行会计法于1985年制定，1993年、1999年两次修订，2024年再次修订，是规范会计行为、保证会计资料真实完整的最高法律依据。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "注册会计师法",
+                "category": "法规政策",
+                "content": "《中华人民共和国注册会计师法》规定了注册会计师的考试和注册、业务范围和规则、会计师事务所、注册会计师协会、法律责任等内容。该法是规范注册会计师执业行为、维护社会公共利益和投资者合法权益的重要法律。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "审计法",
+                "category": "法规政策",
+                "content": "《中华人民共和国审计法》规定了审计机关和审计人员、审计职责、审计权限、审计程序、法律责任等内容。现行审计法于1994年通过，2006年、2021年两次修正，是国家审计监督的基本法律依据。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "公司法",
+                "category": "法规政策",
+                "content": "《中华人民共和国公司法》规定了公司的设立、组织机构、股权转让、公司债券、财务会计、合并分立、解散清算等内容。现行公司法于2023年修订，2024年7月1日起施行，是规范公司组织和行为的基本法律。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "企业所得税法",
+                "category": "法规政策",
+                "content": "《中华人民共和国企业所得税法》规定了企业所得税的纳税人、应纳税所得额、应纳税额、税收优惠、源泉扣缴、特别纳税调整、征收管理等内容。企业所得税税率为25%，符合条件的小型微利企业减按20%征收，国家重点扶持的高新技术企业减按15%征收。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "增值税暂行条例",
+                "category": "法规政策",
+                "content": "《中华人民共和国增值税暂行条例》规定了增值税的纳税人、征税范围、税率、应纳税额计算、税收优惠、征收管理等内容。增值税税率分为13%、9%、6%三档，小规模纳税人适用3%征收率。增值税是我国第一大税种。",
+                "source": "system",
+                "created_by": "system",
+            },
+            # ========== 审计方法 ==========
+            {
+                "title": "风险导向审计",
+                "category": "审计方法",
+                "content": "风险导向审计是一种以审计风险评估为基础的审计方法，要求注册会计师通过了解被审计单位及其环境，识别和评估财务报表重大错报风险，并据此设计和实施进一步审计程序。核心思想是将审计资源集中于高风险领域，提高审计效率和效果。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "内部控制审计",
+                "category": "审计方法",
+                "content": "内部控制审计是指会计师事务所接受委托，对企业内部控制的有效性进行审计并发表审计意见。内部控制包括控制环境、风险评估、控制活动、信息与沟通、内部监督五要素。内部控制审计的目的是提高企业内部控制水平，防范财务报告舞弊风险。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "分析程序",
+                "category": "审计方法",
+                "content": "分析程序是指注册会计师通过分析不同财务数据之间以及财务数据与非财务数据之间的内在关系，对财务信息作出评价。分析程序包括趋势分析、比率分析、结构分析、合理性测试等，可用于风险评估、实质性测试和审计终结阶段。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "函证程序",
+                "category": "审计方法",
+                "content": "函证是指注册会计师直接从第三方获取书面答复以作为审计证据的过程。函证常用于验证银行存款、应收账款、应付账款、借款等重要科目余额的真实性和准确性。函证分为积极式函证和消极式函证两种方式。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "存货监盘",
+                "category": "审计方法",
+                "content": "存货监盘是指注册会计师现场观察被审计单位存货的盘点，并对已盘点的存货进行适当检查。存货监盘的目的是获取存货存在和状况的审计证据。监盘程序包括评价管理层盘点指令、观察盘点过程、执行抽盘、关注特殊存货等环节。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "抽样审计",
+                "category": "审计方法",
+                "content": "审计抽样是指注册会计师对具有审计相关性的总体中低于百分之百的项目实施审计程序，使所有抽样单元都有被选取的机会，为注册会计师针对整个总体得出结论提供合理基础。审计抽样包括统计抽样和非统计抽样两种方法。",
+                "source": "system",
+                "created_by": "system",
+            },
+            # ========== 风险分析 ==========
+            {
+                "title": "偿债风险",
+                "category": "风险分析",
+                "content": "偿债风险是指企业无法偿还到期债务的风险，包括短期偿债风险和长期偿债风险。主要指标包括流动比率、速动比率、现金比率、资产负债率、利息保障倍数等。偿债风险过高可能导致企业资金链断裂，甚至破产清算。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "营运风险",
+                "category": "风险分析",
+                "content": "营运风险是指企业在日常经营过程中面临的各种不确定性，包括存货积压风险、应收账款坏账风险、资金周转风险等。主要指标包括存货周转率、应收账款周转率、总资产周转率、营业周期等。营运效率低下会降低企业盈利能力和偿债能力。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "盈利质量风险",
+                "category": "风险分析",
+                "content": "盈利质量风险是指企业利润的真实性、稳定性和可持续性存在疑问的风险。主要分析方法包括：经营现金流与净利润的匹配度、收入确认政策的合理性、非经常性损益占比、毛利率波动分析等。盈利质量低下的企业可能存在财务舞弊风险。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "财务舞弊风险信号",
+                "category": "风险分析",
+                "content": "常见财务舞弊风险信号包括：收入异常增长、毛利率异常波动、应收账款异常增加、经营现金流与净利润长期背离、频繁变更会计师事务所、管理层频繁变动、关联交易复杂、内部控制薄弱等。审计时应关注这些红旗标志。",
+                "source": "system",
+                "created_by": "system",
+            },
+            # ========== 财务报表分析 ==========
+            {
+                "title": "资产负债表分析",
+                "category": "财务报表分析",
+                "content": "资产负债表分析主要包括：资产结构分析（流动资产与非流动资产比例）、负债结构分析（流动负债与长期负债比例）、资本结构分析（负债与所有者权益比例）、资产质量分析（应收账款、存货、固定资产质量）、偿债能力分析等。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "利润表分析",
+                "category": "财务报表分析",
+                "content": "利润表分析主要包括：收入分析（收入构成、增长趋势、客户集中度）、成本费用分析（毛利率、期间费用率）、利润结构分析（主营业务利润占比、非经常性损益影响）、盈利能力分析（毛利率、净利率、ROE、ROA）、成长性分析等。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "现金流量表分析",
+                "category": "财务报表分析",
+                "content": "现金流量表分析主要包括：经营活动现金流分析（盈利质量）、投资活动现金流分析（投资策略）、筹资活动现金流分析（融资策略）、现金流量结构分析、自由现金流分析、现金流偿债能力分析等。现金流是企业生存和发展的血液。",
+                "source": "system",
+                "created_by": "system",
+            },
+            # ========== 补充财务指标 ==========
+            {
+                "title": "现金比率",
+                "category": "财务指标",
+                "content": "现金比率=（货币资金+交易性金融资产）/流动负债，是衡量企业短期偿债能力最保守的指标。现金比率越高，说明企业的即时偿债能力越强，但过高可能意味着资金闲置。一般认为现金比率在20%以上较为安全。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "利息保障倍数",
+                "category": "财务指标",
+                "content": "利息保障倍数=息税前利润（EBIT）/利息费用，衡量企业偿付借款利息的能力。该指标越高，说明企业支付利息的能力越强，债务压力越小。一般认为利息保障倍数至少应大于3，低于1则说明企业面临较大的利息偿付风险。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "产权比率",
+                "category": "财务指标",
+                "content": "产权比率=负债总额/所有者权益总额×100%，反映企业所有者权益对债权人权益的保障程度。产权比率越低，说明企业长期偿债能力越强，债权人权益的保障程度越高。一般认为产权比率在100%以下较为稳健。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "权益乘数",
+                "category": "财务指标",
+                "content": "权益乘数=资产总额/所有者权益总额=1/（1-资产负债率），反映企业的负债程度和财务杠杆水平。权益乘数越大，说明企业负债程度越高，财务杠杆越大，同时财务风险也越高。权益乘数是杜邦分析体系的重要组成部分。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "营业利润率",
+                "category": "财务指标",
+                "content": "营业利润率=营业利润/营业收入×100%，反映企业通过主营业务获取利润的能力。营业利润率比销售毛利率更全面地反映了企业的经营效益，因为它扣除了期间费用等全部经营成本。该比率越高说明企业经营效益越好。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "成本费用利润率",
+                "category": "财务指标",
+                "content": "成本费用利润率=利润总额/成本费用总额×100%，反映企业每付出一元成本费用可获得多少利润。成本费用总额包括营业成本、税金及附加、销售费用、管理费用、财务费用等。该指标越高说明企业的经济效益越好。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "每股收益（EPS）",
+                "category": "财务指标",
+                "content": "每股收益=净利润/普通股股数，反映普通股股东每持有一股所能享有的企业净利润。每股收益是衡量上市公司盈利能力最重要的财务指标之一，直接影响股价。分为基本每股收益和稀释每股收益。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "市盈率（P/E）",
+                "category": "财务指标",
+                "content": "市盈率=每股市价/每股收益，反映投资者对每元净利润所愿支付的价格。市盈率越高，说明市场对公司未来盈利增长预期越高，但也可能意味着股价被高估。不同行业市盈率差异较大，需结合行业平均水平判断。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "应收账款周转天数",
+                "category": "营运能力",
+                "content": "应收账款周转天数=365/应收账款周转率，反映企业从销售实现到收回货款所需的平均天数。周转天数越短，说明应收账款回收速度越快，资金占用越少，坏账风险越低。周转天数过长会影响企业的资金周转效率。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "存货周转天数",
+                "category": "营运能力",
+                "content": "存货周转天数=365/存货周转率，反映企业从购入存货到销售出去所需的平均天数。周转天数越短，说明存货变现速度越快，库存管理效率越高。周转天数过长可能意味着存货积压、滞销或跌价风险。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "营业周期",
+                "category": "营运能力",
+                "content": "营业周期=存货周转天数+应收账款周转天数，反映企业从取得存货到销售存货并收回现金所需的时间。营业周期越短，说明资金周转速度越快，企业运营效率越高。营业周期的长短是衡量企业营运能力的重要指标。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "流动资产周转率",
+                "category": "营运能力",
+                "content": "流动资产周转率=营业收入/平均流动资产总额，反映企业流动资产的利用效率。周转率越高，说明流动资产周转越快，相对节约流动资产，相当于扩大了资产投入，增强了企业盈利能力。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "总资产增长率",
+                "category": "成长能力",
+                "content": "总资产增长率=（本期总资产-上期总资产）/上期总资产×100%，反映企业资产规模的扩张速度。总资产增长率越高，说明企业资产规模扩张越快，但需关注资产扩张的质量和效益，避免盲目扩张导致的风险。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "资本积累率",
+                "category": "成长能力",
+                "content": "资本积累率=本期所有者权益增长额/期初所有者权益×100%，反映企业当年资本的积累能力，是评价企业发展潜力的重要指标。资本积累率越高，说明企业资本积累越多，应对风险和持续发展的能力越强。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "每股净资产",
+                "category": "财务指标",
+                "content": "每股净资产=期末净资产/期末普通股股数，反映每股股票所拥有的资产现值。每股净资产越高，股东拥有的资产现值越多，通常是股票投资价值的重要参考。市净率（P/B）=每股市价/每股净资产。",
+                "source": "system",
+                "created_by": "system",
+            },
+            # ========== 补充财务概念 ==========
+            {
+                "title": "权责发生制",
+                "category": "财务概念",
+                "content": "权责发生制又称应计制，是指以权利和责任的发生来决定收入和费用归属期的会计核算基础。凡是当期已经实现的收入和已经发生或应当负担的费用，不论款项是否收付，都应当作为当期的收入和费用。我国企业会计准则规定企业应当以权责发生制为基础进行会计确认、计量和报告。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "收付实现制",
+                "category": "财务概念",
+                "content": "收付实现制又称现金制，是以款项的实际收付为标准来确认收入和费用的会计核算基础。凡是当期实际收到的款项，不论其是否属于本期，均作为当期收入；凡是当期实际支付的款项，不论其是否属于本期，均作为当期费用。我国政府会计中的预算会计采用收付实现制。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "会计恒等式",
+                "category": "财务概念",
+                "content": "会计恒等式是指资产=负债+所有者权益，是复式记账法的理论基础，也是编制资产负债表的依据。企业任何经济业务的发生都不会破坏会计恒等式的平衡关系。利润=收入-费用是另一个重要的会计等式，反映企业经营成果。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "复式记账法",
+                "category": "财务概念",
+                "content": "复式记账法是指对每一笔经济业务都要以相等的金额同时在两个或两个以上相互联系的账户中进行登记的记账方法。借贷记账法是最常用的复式记账法，以有借必有贷、借贷必相等为记账规则。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "公允价值",
+                "category": "财务概念",
+                "content": "公允价值是指市场参与者在计量日发生的有序交易中，出售一项资产所能收到或者转移一项负债所需支付的价格，即脱手价格。公允价值计量是当前会计准则的重要发展方向，金融工具、投资性房地产等科目可采用公允价值计量。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "减值准备",
+                "category": "财务概念",
+                "content": "减值准备是指企业根据会计准则规定，对资产的可收回金额低于其账面价值的部分计提的准备。常见的减值准备包括坏账准备、存货跌价准备、固定资产减值准备、无形资产减值准备等。计提减值准备体现了谨慎性原则，避免高估资产价值。",
+                "source": "system",
+                "created_by": "system",
+            },
+            # ========== 补充法规政策 ==========
+            {
+                "title": "证券法",
+                "category": "法规政策",
+                "content": "《中华人民共和国证券法》规范证券发行、交易、登记结算、上市公司收购、证券交易所、证券公司、证券服务机构等行为。现行证券法于2019年修订，2020年3月1日起施行，全面推行注册制，加大违法处罚力度，强化投资者保护。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "个人所得税法",
+                "category": "法规政策",
+                "content": "《中华人民共和国个人所得税法》规定了个人所得税的纳税人、征税范围、税率、应纳税所得额计算、税收优惠、征收管理等内容。综合所得适用3%-45%超额累进税率，经营所得适用5%-35%超额累进税率，利息股息红利所得、财产租赁所得等适用20%比例税率。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "财政部关于印发《会计基础工作规范》的通知",
+                "category": "法规政策",
+                "content": "《会计基础工作规范》由财政部制定，对会计机构和会计人员、会计核算、会计监督、内部会计管理制度等会计基础工作作出全面规范。现行版本于1996年发布，2019年修订，是各单位做好会计基础工作的重要依据。",
+                "source": "system",
+                "created_by": "system",
+            },
+            # ========== 补充审计方法 ==========
+            {
+                "title": "细节测试",
+                "category": "审计方法",
+                "content": "细节测试是指对各类交易、账户余额和披露的具体细节进行测试，目的是直接识别财务报表认定是否存在错报。细节测试通常用于获取与具体认定相关的审计证据，如检查、观察、询问、函证、重新计算、重新执行等程序。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "控制测试",
+                "category": "审计方法",
+                "content": "控制测试是指用于评价内部控制在防止或发现并纠正认定层次重大错报方面的运行有效性的审计程序。控制测试并非在任何情况下都需要实施，只有当注册会计师认为控制设计合理、能够防止或发现并纠正认定层次的重大错报时，才有必要实施控制测试。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "穿行测试",
+                "category": "审计方法",
+                "content": "穿行测试是指注册会计师追踪交易在财务报告信息系统中的处理过程，以验证对业务流程和控制的了解是否准确、完整。穿行测试通常选取一笔或几笔具有代表性的交易，从交易发生开始，一直追踪到最终在财务报表中反映的全过程。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "实质性分析程序",
+                "category": "审计方法",
+                "content": "实质性分析程序是指用作实质性程序的分析程序，通过研究数据间关系评价财务信息。适用于在一段时期内存在可预期关系的大量交易。与细节测试相比，实质性分析程序能够以更低的成本快速识别错报风险，但精确度有限。",
+                "source": "system",
+                "created_by": "system",
+            },
+            # ========== 补充风险分析 ==========
+            {
+                "title": "流动性风险",
+                "category": "风险分析",
+                "content": "流动性风险是指企业无法及时获得充足资金，无法满足到期债务支付和正常经营资金需求的风险。流动性风险是企业面临的最直接风险之一，严重的流动性危机可能导致企业破产。主要通过流动比率、速动比率、现金比率、经营现金流等指标评估。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "市场风险",
+                "category": "风险分析",
+                "content": "市场风险是指由于市场价格（利率、汇率、股票价格、商品价格）变动而导致企业财务损失的风险。包括利率风险、汇率风险、权益价格风险、商品价格风险等。市场风险通常无法通过企业自身控制完全消除，需要通过套期保值等方式管理。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "信用风险",
+                "category": "风险分析",
+                "content": "信用风险是指交易对手未能履行合同义务而导致企业损失的风险。主要表现为应收账款坏账风险、借款人违约风险等。信用风险管理方法包括：客户信用评估、信用额度控制、应收账款催收、信用保险、保理等。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "操作风险",
+                "category": "风险分析",
+                "content": "操作风险是指由于不完善或有问题的内部程序、人员、系统以及外部事件所造成损失的风险。包括内部欺诈、外部欺诈、就业制度和工作场所安全、客户产品和业务操作、实体资产损坏、业务中断和系统故障、执行交割和流程管理等七大类。",
+                "source": "system",
+                "created_by": "system",
+            },
+            # ========== 补充分析方法 ==========
+            {
+                "title": "趋势分析法",
+                "category": "分析方法",
+                "content": "趋势分析法是将企业连续两期或多期财务数据进行对比，确定其增减变动的方向、数额和幅度，以揭示企业财务状况和经营成果变动趋势的分析方法。趋势分析可以采用绝对数对比，也可以采用相对数（定基比、环比）对比。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "比率分析法",
+                "category": "分析方法",
+                "content": "比率分析法是通过计算各种比率指标来确定财务活动变动程度的分析方法。比率指标包括构成比率（部分与总体的关系）、效率比率（投入与产出的关系）、相关比率（相互关联指标的关系）三大类。比率分析是财务分析最常用的方法。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "因素分析法",
+                "category": "分析方法",
+                "content": "因素分析法是依据分析指标与其影响因素的关系，从数量上确定各因素对分析指标影响方向和影响程度的分析方法。最常用的是连环替代法，依次用各因素的实际数替代基准数，计算各因素变动对指标的影响。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "沃尔评分法",
+                "category": "分析方法",
+                "content": "沃尔评分法是由亚历山大·沃尔提出的综合评价企业财务状况的方法，将选定的财务比率用线性关系结合起来，分别给定各自的分数比重，然后与标准比率进行比较，确定各项指标得分及总体得分，从而对企业财务状况进行综合评价。",
+                "source": "system",
+                "created_by": "system",
+            },
+            # ========== 补充现金流分析 ==========
+            {
+                "title": "自由现金流",
+                "category": "现金流分析",
+                "content": "自由现金流=经营活动现金净流量-资本支出，是企业在满足了维持现有生产能力和扩大再生产投资之后，能够自由支配的现金。自由现金流是衡量企业真实盈利能力和财务健康程度的重要指标，也是企业价值评估的核心参数。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "现金到期债务比",
+                "category": "现金流分析",
+                "content": "现金到期债务比=经营活动现金净流量/本期到期的债务，反映企业经营活动现金净流入对本期到期债务的保障程度。本期到期债务包括本期到期的长期债务和应付票据。该比率越高，说明企业偿还到期债务的能力越强。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "现金债务总额比",
+                "category": "现金流分析",
+                "content": "现金债务总额比=经营活动现金净流量/债务总额，反映企业经营活动现金净流入对全部债务的保障程度。该比率越高，说明企业承担债务总额的能力越强，长期偿债能力越好。这是评价企业长期偿债能力的重要现金流指标。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "销售现金比率",
+                "category": "现金流分析",
+                "content": "销售现金比率=经营活动现金净流量/营业收入，反映企业每实现一元销售收入所能获得的现金净流入。该比率越高，说明企业收入质量越好，货款回收越及时。与销售净利率结合分析，可以判断企业的盈利质量。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "全部资产现金回收率",
+                "category": "现金流分析",
+                "content": "全部资产现金回收率=经营活动现金净流量/平均资产总额×100%，反映企业运用全部资产获取现金的能力。该比率越高，说明企业资产运营效率越高，获取现金的能力越强。可以与行业平均水平对比，评价企业资产的现金产出效率。",
+                "source": "system",
+                "created_by": "system",
+            },
+            # ========== 补充财务报表分析 ==========
+            {
+                "title": "所有者权益变动表分析",
+                "category": "财务报表分析",
+                "content": "所有者权益变动表分析主要包括：所有者权益总量变动分析（资本保值增值率）、所有者权益结构变动分析（各组成部分占比变化）、实收资本变动分析、资本公积变动分析、盈余公积变动分析、未分配利润变动分析等。所有者权益变动表反映了企业资本积累和分配的过程。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "财务报表附注分析",
+                "category": "财务报表分析",
+                "content": "财务报表附注是对财务报表本身无法或难以充分表达的内容所作的补充说明。附注分析包括：重要会计政策和会计估计变更、或有事项和承诺事项、资产负债表日后事项、关联方关系及其交易、重要资产转让及出售、企业合并分立、重大投资融资活动等。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "合并财务报表",
+                "category": "财务概念",
+                "content": "合并财务报表是指反映母公司和其全部子公司形成的企业集团整体财务状况、经营成果和现金流量的财务报表。合并财务报表以母公司和子公司个别财务报表为基础，抵销内部交易后编制。合并范围以控制为基础确定。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "关联方交易",
+                "category": "财务概念",
+                "content": "关联方交易是指关联方之间转移资源、劳务或义务的行为，而不论是否收取价款。关联方包括母子公司、合营企业、联营企业、主要投资者个人及关键管理人员等。关联方交易应当在财务报表附注中充分披露，以保证财务信息的透明度。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "或有事项",
+                "category": "财务概念",
+                "content": "或有事项是指过去的交易或者事项形成的，其结果须由某些未来事项的发生或不发生才能决定的不确定事项。常见的或有事项包括未决诉讼、未决仲裁、债务担保、产品质量保证、亏损合同、重组义务等。或有负债需要在附注中披露，预计负债需要确认计量。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "资产负债表日后事项",
+                "category": "财务概念",
+                "content": "资产负债表日后事项是指资产负债表日至财务报告批准报出日之间发生的有利或不利事项。分为调整事项和非调整事项：调整事项是指对资产负债表日已经存在的情况提供了新的或进一步证据的事项，需要调整报表；非调整事项是指资产负债表日后才发生的事项，需在附注中披露。",
+                "source": "system",
+                "created_by": "system",
+            },
+            # ========== 补充审计概念 ==========
+            {
+                "title": "审计重要性",
+                "category": "审计方法",
+                "content": "审计重要性是指被审计单位财务报表中错报的严重程度，这一程度在特定环境下可能影响财务报表使用者的判断或决策。重要性取决于在具体环境下对错报金额和性质的判断。注册会计师在制定审计计划、执行审计程序、评价审计结果时都需要考虑重要性水平。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "审计风险模型",
+                "category": "审计方法",
+                "content": "审计风险模型为：审计风险=重大错报风险×检查风险。重大错报风险是指财务报表在审计前存在重大错报的可能性，包括财务报表层次和认定层次。检查风险是指某一认定存在错报，注册会计师实施审计程序后未发现该错报的风险。注册会计师通过降低检查风险来将审计风险降至可接受的低水平。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "审计证据",
+                "category": "审计方法",
+                "content": "审计证据是指注册会计师为了得出审计结论、形成审计意见而使用的所有信息。审计证据包括构成财务报表基础的会计记录所含有的信息和其他信息。审计证据的特性包括充分性（数量要求）和适当性（质量要求，包括相关性和可靠性）。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "审计工作底稿",
+                "category": "审计方法",
+                "content": "审计工作底稿是指注册会计师对制定的审计计划、实施的审计程序、获取的相关审计证据，以及得出的审计结论作出的记录。审计工作底稿是审计证据的载体，是注册会计师形成审计意见的直接依据，也是审计质量控制和复核的重要依据。",
+                "source": "system",
+                "created_by": "system",
+            },
+            {
+                "title": "审计报告意见类型",
+                "category": "审计方法",
+                "content": "审计报告意见类型包括：无保留意见（财务报表在所有重大方面公允反映）、带强调事项段的无保留意见（存在需要强调的事项但不影响意见）、保留意见（错报影响重大但不具有广泛性，或审计范围受限但不具有广泛性）、否定意见（错报影响重大且具有广泛性）、无法表示意见（审计范围受限影响重大且具有广泛性）。",
+                "source": "system",
+                "created_by": "system",
+            },
         ]
         for item in seed_items:
             item["id"] = f"kb_seed_{uuid.uuid4().hex[:12]}"
@@ -231,90 +780,98 @@ class KnowledgeBase:
         Returns:
             是否成功构建
         """
-        # 延迟导入 faiss 和 embedding_service，避免未安装时导入错误
-        try:
-            import faiss
-            import numpy as np
-        except ImportError:
-            logger.error("[RAG] 未安装 faiss-cpu 或 faiss-gpu，无法构建索引")
+        # 防止重复构建
+        if self._index_building and not force:
+            logger.info("[RAG] 索引正在构建中，跳过重复请求")
             return False
-
-        from app.services.embedding_service import get_embedding_service_async
-
-        index_path = settings.faiss_index_path_abs
-
-        # 如果索引已存在且不强制重建，且知识库未变更，则加载现有索引
-        if not force and index_path.exists() and not self._check_kb_changed():
+        self._index_building = True
+        try:
+            # 延迟导入 faiss 和 embedding_service，避免未安装时导入错误
             try:
-                self._index = faiss.read_index(str(index_path))
-                self._dimension = self._index.d
-                self._index_built = True
-                # 同时加载知识库（用于返回原文）
-                await self.load_knowledge_base()
-                logger.info(f"[RAG] FAISS 索引加载成功，维度={self._dimension}, 条数={self._index.ntotal}")
-                return True
-            except Exception as e:
-                logger.warning(f"[RAG] FAISS 索引加载失败，将重新构建: {e}")
-
-        # 加载知识库
-        if not self._knowledge_items:
-            await self.load_knowledge_base()
-
-        if not self._knowledge_items:
-            logger.warning("[RAG] 知识库为空，无法构建索引")
-            return False
-
-        # 生成向量
-        try:
-            logger.info(f"[RAG] 开始构建 FAISS 索引，共 {len(self._knowledge_items)} 条知识")
-            start_time = time.time()
-
-            # 构造 embedding 文本：标题 + 分类 + 内容
-            texts_to_embed = []
-            for item in self._knowledge_items:
-                title = item.get("title", "")
-                category = item.get("category", "")
-                content = item.get("content", "")
-                # 拼接标题和内容用于 embedding，提升检索准确性
-                embed_text = f"【{category}】{title}\n{content}"
-                texts_to_embed.append(embed_text)
-
-            # 批量获取 embedding
-            embedding_service = await get_embedding_service_async()
-            embeddings = await embedding_service.get_embeddings(texts_to_embed)
-
-            # 检查向量有效性
-            valid_embeddings = [emb for emb in embeddings if emb and len(emb) > 0]
-            if len(valid_embeddings) != len(embeddings):
-                logger.warning(f"[RAG] 部分向量生成失败，有效向量 {len(valid_embeddings)}/{len(embeddings)}")
-
-            if not valid_embeddings:
-                logger.error("[RAG] 所有向量生成失败，无法构建索引")
+                import faiss
+                import numpy as np
+            except ImportError:
+                logger.error("[RAG] 未安装 faiss-cpu 或 faiss-gpu，无法构建索引")
                 return False
 
-            self._dimension = len(valid_embeddings[0])
-            vectors = np.array(valid_embeddings, dtype=np.float32)
+            from app.services.embedding_service import get_embedding_service_async
 
-            # 构建 FAISS 索引（使用 IndexFlatL2 精确搜索，数据量小时性能足够）
-            # 归一化向量后使用内积等价于余弦相似度
-            faiss.normalize_L2(vectors)
-            self._index = faiss.IndexFlatIP(self._dimension)  # 内积索引
-            self._index.add(vectors)
+            index_path = settings.faiss_index_path_abs
 
-            # 保存索引到文件
-            index_path.parent.mkdir(parents=True, exist_ok=True)
-            faiss.write_index(self._index, str(index_path))
+            # 如果索引已存在且不强制重建，且知识库未变更，则加载现有索引
+            if not force and index_path.exists() and not self._check_kb_changed():
+                try:
+                    self._index = faiss.read_index(str(index_path))
+                    self._dimension = self._index.d
+                    self._index_built = True
+                    # 同时加载知识库（用于返回原文）
+                    await self.load_knowledge_base()
+                    logger.info(f"[RAG] FAISS 索引加载成功，维度={self._dimension}, 条数={self._index.ntotal}")
+                    return True
+                except Exception as e:
+                    logger.warning(f"[RAG] FAISS 索引加载失败，将重新构建: {e}")
 
-            elapsed = time.time() - start_time
-            self._index_built = True
-            logger.info(f"[RAG] FAISS 索引构建完成，维度={self._dimension}, 条数={self._index.ntotal}, 耗时={elapsed:.2f}s")
-            return True
+            # 加载知识库
+            if not self._knowledge_items:
+                await self.load_knowledge_base()
 
-        except Exception as e:
-            logger.error(f"[RAG] FAISS 索引构建失败: {e}", exc_info=True)
-            self._index = None
-            self._index_built = False
-            return False
+            if not self._knowledge_items:
+                logger.warning("[RAG] 知识库为空，无法构建索引")
+                return False
+
+            # 生成向量
+            try:
+                logger.info(f"[RAG] 开始构建 FAISS 索引，共 {len(self._knowledge_items)} 条知识")
+                start_time = time.time()
+
+                # 构造 embedding 文本：标题 + 分类 + 内容
+                texts_to_embed = []
+                for item in self._knowledge_items:
+                    title = item.get("title", "")
+                    category = item.get("category", "")
+                    content = item.get("content", "")
+                    # 拼接标题和内容用于 embedding，提升检索准确性
+                    embed_text = f"【{category}】{title}\n{content}"
+                    texts_to_embed.append(embed_text)
+
+                # 批量获取 embedding
+                embedding_service = await get_embedding_service_async()
+                embeddings = await embedding_service.get_embeddings(texts_to_embed)
+
+                # 检查向量有效性
+                valid_embeddings = [emb for emb in embeddings if emb and len(emb) > 0]
+                if len(valid_embeddings) != len(embeddings):
+                    logger.warning(f"[RAG] 部分向量生成失败，有效向量 {len(valid_embeddings)}/{len(embeddings)}")
+
+                if not valid_embeddings:
+                    logger.error("[RAG] 所有向量生成失败，无法构建索引")
+                    return False
+
+                self._dimension = len(valid_embeddings[0])
+                vectors = np.array(valid_embeddings, dtype=np.float32)
+
+                # 构建 FAISS 索引（使用 IndexFlatL2 精确搜索，数据量小时性能足够）
+                # 归一化向量后使用内积等价于余弦相似度
+                faiss.normalize_L2(vectors)
+                self._index = faiss.IndexFlatIP(self._dimension)  # 内积索引
+                self._index.add(vectors)
+
+                # 保存索引到文件
+                index_path.parent.mkdir(parents=True, exist_ok=True)
+                faiss.write_index(self._index, str(index_path))
+
+                elapsed = time.time() - start_time
+                self._index_built = True
+                logger.info(f"[RAG] FAISS 索引构建完成，维度={self._dimension}, 条数={self._index.ntotal}, 耗时={elapsed:.2f}s")
+                return True
+
+            except Exception as e:
+                logger.error(f"[RAG] FAISS 索引构建失败: {e}", exc_info=True)
+                self._index = None
+                self._index_built = False
+                return False
+        finally:
+            self._index_building = False
 
     def _is_visible_to(
         self,
@@ -1248,10 +1805,11 @@ class KnowledgeBase:
         else:
             visible = self._knowledge_items
 
-        # 统计文档块数量：当前架构下每个知识条目对应一个向量化块
-        # 若索引已构建，则所有条目均已完成向量化；否则文档块数为 0
         total = len(visible)
-        doc_chunks = total if self._index_built else 0
+
+        # 文档块数量：当前架构下每个知识条目对应一个向量化块
+        # 无论索引是否已构建，文档块数等于知识条目数
+        doc_chunks = total
 
         # 按来源分类统计
         uploaded_count = sum(
@@ -1260,6 +1818,14 @@ class KnowledgeBase:
         )
         manual_count = total - uploaded_count
 
+        # 索引状态：ready / building / not_built
+        if self._index_built:
+            index_status = "ready"
+        elif self._index_building:
+            index_status = "building"
+        else:
+            index_status = "not_built"
+
         return {
             "total_items": total,
             "document_chunks": doc_chunks,
@@ -1267,6 +1833,8 @@ class KnowledgeBase:
             "knowledge_items": manual_count,
             "uploaded_items": uploaded_count,
             "index_built": self._index_built,
+            "index_building": self._index_building,
+            "index_status": index_status,
             "dimension": self._dimension,
             "vector_dimension": self._dimension,
             "index_path": str(settings.faiss_index_path_abs),

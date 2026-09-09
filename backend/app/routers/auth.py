@@ -96,7 +96,7 @@ class LoginRequest(BaseModel):
 
 class RegisterRequest(BaseModel):
     username: str
-    email: EmailStr | None = None
+    email: EmailStr
     password: str
     nickname: str | None = None
     company: str | None = None
@@ -247,10 +247,21 @@ async def register(data: RegisterRequest, request: Request, db: Session = Depend
     if existing:
         raise HTTPException(status_code=400, detail="用户名已存在")
     
-    if data.email:
-        existing_email = db.query(User).filter(User.email == data.email).first()
-        if existing_email:
-            raise HTTPException(status_code=400, detail="邮箱已被注册")
+    # 校验邮箱（确保邮箱为注册必填，作为账号关联键）
+    if not data.email or not data.email.strip():
+        raise HTTPException(status_code=400, detail="邮箱不能为空")
+    
+    email = data.email.strip().lower()
+    if len(email) > 100:
+        raise HTTPException(status_code=400, detail="邮箱长度不能超过100个字符")
+    
+    # 禁止使用占位邮箱域名（防止与历史迁移占位符冲突）
+    if email.endswith("@placeholder.local"):
+        raise HTTPException(status_code=400, detail="请使用真实有效的邮箱地址")
+    
+    existing_email = db.query(User).filter(User.email == email).first()
+    if existing_email:
+        raise HTTPException(status_code=400, detail="邮箱已被注册")
     
     password_hash = get_password_hash(data.password)
     
@@ -258,7 +269,7 @@ async def register(data: RegisterRequest, request: Request, db: Session = Depend
         username=data.username,
         password_hash=password_hash,
         nickname=data.nickname or data.username,
-        email=data.email,
+        email=email,
         company=data.company,
         role="user",
         is_active=True,
@@ -291,8 +302,10 @@ async def login(data: LoginRequest, db: Session = Depends(get_db)):
         User.is_deleted == False
     ).first()
     if not user and data.email:
+        # 邮箱登录：大小写不敏感匹配
+        email_lower = data.email.strip().lower()
         user = db.query(User).filter(
-            User.email == username,
+            User.email == email_lower,
             User.is_active == True,
             User.is_deleted == False
         ).first()
@@ -395,8 +408,9 @@ async def forgot_password(
     """
     client_ip = request.client.host if request.client else "unknown"
     
-    # 查找用户
-    user = db.query(User).filter(User.email == data.email).first()
+    # 查找用户（邮箱大小写不敏感）
+    email_lower = data.email.strip().lower()
+    user = db.query(User).filter(User.email == email_lower).first()
     
     if user:
         # 生成重置token（JWT，有效期1小时）
