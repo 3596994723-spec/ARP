@@ -436,11 +436,26 @@ class AnalysisService:
             report_period = task.report_period if task else ""
 
             t_report_start = time.time()
+
+            # P1-5: 报告生成内部细粒度进度回调
+            # 将报告生成内部 0-100% 映射到整体进度的 80%-95%
+            def _report_sub_progress(sub_stage: str, sub_progress: float, message: str):
+                # 报告阶段权重占 15%（80% - 95%）
+                overall_progress = 80 + int(15 * sub_progress / 100)
+                overall_progress = min(max(overall_progress, 80), 95)
+                self._report_progress(
+                    progress_callback,
+                    "report",
+                    overall_progress,
+                    message or "正在生成报告..."
+                )
+
             report_result = self._reporter.generate(
                 calc_result, articulation_result, parse_result.statements,
                 report_type=report_type,
                 company_name=company_name,
                 report_period=report_period,
+                progress_callback=_report_sub_progress,
             )
             t_report_cost = time.time() - t_report_start
             stage_timings["report"] = round(t_report_cost, 3)

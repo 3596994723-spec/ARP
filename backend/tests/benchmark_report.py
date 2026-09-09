@@ -133,7 +133,7 @@ def main():
         # LLM 模式（可选，需要配置 API key）
         try:
             from app.config import settings
-            if settings.LLM_ENABLED and settings.DOUBAO_API_KEY:
+            if settings.LLM_ENABLED and settings.LLM_API_KEY:
                 print(f"\n  --- 有 LLM 模式 ---")
                 llm_result = run_benchmark(file_path, use_llm=True, warmup=0, runs=2)
                 avg_llm = llm_result["avg"]

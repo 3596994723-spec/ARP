@@ -182,14 +182,21 @@ class ReportGenerator:
         report = generator.generate(metrics_result, articulation_result, statements)
     """
 
-    def __init__(self, use_llm: bool = None):
+    def __init__(self, use_llm: bool = None, progress_callback=None):
         self._citation_counter = 0
         self._use_llm = use_llm if use_llm is not None else settings.LLM_ENABLED
         self._llm = None
         self._llm_fallback = False  # 是否发生了LLM降级
         self._llm_model_used = ""
-        self._llm_tasks = []  # P0-1: LLM 任务队列（用于并发生成）
+        self._llm_tasks = []  # LLM 任务队列（用于并发生成）
         self._llm_parallel = settings.PERF_LLM_PARALLEL  # 是否启用 LLM 并发
+        self._progress_callback = progress_callback  # P1-5: 进度回调 (sub_stage, sub_progress, message)
+
+        # P1-1: 并发线程安全锁
+        import threading
+        self._lock_citation = threading.Lock()    # 引用计数器锁
+        self._lock_quality_stats = threading.Lock()  # 质量统计锁
+        self._lock_fallback = threading.Lock()     # 降级状态锁
 
         # 延迟导入LLM客户端，避免循环依赖
         if self._use_llm:
@@ -217,6 +224,7 @@ class ReportGenerator:
         report_type: str = "standard",
         company_name: str = "",
         report_period: str = "",
+        progress_callback=None,
     ) -> GeneratedReport:
         """
         生成财务分析报告
@@ -228,10 +236,14 @@ class ReportGenerator:
             report_type: 报告类型 standard/detailed/brief
             company_name: 公司名称
             report_period: 报告期间
+            progress_callback: 进度回调函数 (sub_stage, sub_progress, message)，覆盖构造函数中的设置
 
         Returns:
             GeneratedReport 生成的报告
         """
+        # 如果传入了进度回调，覆盖构造函数中的设置
+        if progress_callback is not None:
+            self._progress_callback = progress_callback
         report = GeneratedReport(
             report_type=report_type,
             company_name=company_name,
@@ -245,6 +257,7 @@ class ReportGenerator:
 
         try:
             self._citation_counter = 0
+            self._report_sub_progress("init", 2, "正在初始化报告...")
 
             # 生成报告编号
             report.report_no = f"RPT{datetime.now().strftime('%Y%m%d')}{uuid.uuid4().hex[:6].upper()}"
@@ -260,12 +273,14 @@ class ReportGenerator:
             # 生成各章节
             chapters: List[ReportChapter] = []
 
+            self._report_sub_progress("template", 8, "正在生成企业概览...")
             # 第1章：公司基本情况
             chapters.append(self._generate_chapter1(statements, company_name, report_period, metrics_result))
 
             # 第2章：财务状况总览
             chapters.append(self._generate_chapter2(metrics_result, articulation_result))
 
+            self._report_sub_progress("template", 15, "正在生成能力分析章节...")
             # 第3章：盈利能力分析
             if "profitability" in metrics_by_category:
                 chapters.append(self._generate_chapter3(metrics_by_category["profitability"]))
@@ -290,6 +305,7 @@ class ReportGenerator:
             if "debt" in metrics_by_category:
                 chapters.append(self._generate_chapter8(metrics_by_category["debt"]))
 
+            self._report_sub_progress("template", 22, "正在生成风险分析与结论建议...")
             # 第9章：勾稽校验与风险提示
             chapters.append(self._generate_chapter9(metrics_result, articulation_result))
 
@@ -298,30 +314,35 @@ class ReportGenerator:
 
             t_template_cost = time.time() - t_template_start
             logger.info(f"[Report] 章节模板生成完成，耗时 {t_template_cost:.3f}s，共 {len(chapters)} 章")
+            self._report_sub_progress("template", 25, "模板生成完成")
 
-            # P0-1 优化：并发执行所有已注册的 LLM 任务
+            # P1-1 优化：并发执行所有已注册的 LLM 任务
+            llm_mode = "none"
             if self._llm is not None and self._llm_parallel and self._llm_tasks:
-                t_llm_start = time.time()
+                llm_mode = "parallel"
                 llm_task_count = len(self._llm_tasks)
                 logger.info(f"[Report] 开始并发执行 LLM 任务，共 {llm_task_count} 个，并发数 {settings.PERF_LLM_MAX_WORKERS}")
                 self._run_llm_tasks_parallel()
-                t_llm_cost = time.time() - t_llm_start
-                logger.info(
-                    f"[Report] LLM 并发生成完成，耗时 {t_llm_cost:.3f}s，"
-                    f"任务数 {llm_task_count}，平均单任务 {t_llm_cost/max(llm_task_count,1):.3f}s"
-                )
-                # 将耗时存入 report.extra 便于前端展示
-                report.extra = report.extra or {}
-                report.extra["perf"] = {
-                    "llm_parallel": True,
-                    "llm_task_count": llm_task_count,
-                    "llm_max_workers": settings.PERF_LLM_MAX_WORKERS,
-                    "llm_cost_seconds": round(t_llm_cost, 3),
-                    "template_cost_seconds": round(t_template_cost, 3),
-                }
             elif self._llm is not None and not self._llm_parallel:
-                # 非并发模式下，LLM 调用在章节生成内同步执行，也记录总耗时
+                llm_mode = "serial"
                 logger.info(f"[Report] LLM 串行模式，已在章节生成过程中完成")
+
+            # 汇总性能数据
+            perf_stats = getattr(self, '_perf_stats', {})
+            if llm_mode == "parallel":
+                # 并发生成的详细统计已经在 _run_llm_tasks_parallel 中填充
+                llm_perf = perf_stats.get("llm", {})
+                llm_perf["llm_mode"] = "parallel"
+            elif llm_mode == "serial":
+                llm_perf = {"llm_mode": "serial", "note": "串行模式，LLM调用已嵌入章节生成过程"}
+            else:
+                llm_perf = {"llm_mode": "none", "note": "LLM未启用，纯模板生成"}
+
+            llm_perf["template_cost_seconds"] = round(t_template_cost, 3)
+
+            # 纯模板模式下，直接推进到汇总阶段进度
+            if llm_mode == "none":
+                self._report_sub_progress("summary", 90, "正在汇总报告数据...")
 
             # 根据报告类型调整章节
             if report_type == "brief":
@@ -346,6 +367,7 @@ class ReportGenerator:
             report.total_citations = total_citations
 
             # 跨章节一致性校验
+            self._report_sub_progress("quality", 92, "正在进行质量校验...")
             consistency_result = self._verify_cross_chapter_consistency(chapters)
 
             # 计算质量评分
@@ -359,6 +381,8 @@ class ReportGenerator:
                 self._llm is not None and not self._llm_fallback
             )
             report.extra = report.extra or {}
+
+            self._report_sub_progress("quality", 95, "正在生成质量评估...")
             report.extra.update({
                 "is_llm_polished": report.is_llm_polished,
                 "llm_fallback": self._llm_fallback,
@@ -377,10 +401,13 @@ class ReportGenerator:
                 f"字数 {total_words}，章节 {len(chapters)}，"
                 f"LLM{'已润色' if report.is_llm_polished else '未润色'}"
             )
-            report.extra["perf"] = report.extra.get("perf", {})
-            report.extra["perf"]["total_cost_seconds"] = round(t_total_cost, 3)
-            report.extra["perf"]["total_words"] = total_words
-            report.extra["perf"]["chapters_count"] = len(chapters)
+            # 写入完整性能数据
+            llm_perf["total_cost_seconds"] = round(t_total_cost, 3)
+            llm_perf["total_words"] = total_words
+            llm_perf["chapters_count"] = len(chapters)
+            report.extra["perf"] = llm_perf
+
+            self._report_sub_progress("complete", 100, "报告生成完成")
 
         except Exception as e:
             logger.error(f"[Report] 报告生成失败: {e}", exc_info=True)
@@ -415,14 +442,15 @@ class ReportGenerator:
         description: str,
         source: str = "",
     ) -> Dict[str, Any]:
-        """添加引用"""
-        self._citation_counter += 1
-        return {
-            "citation_id": self._citation_counter,
-            "citation_no": f"[{self._citation_counter}]",
-            "description": description,
-            "source": source,
-        }
+        """添加引用（线程安全）"""
+        with self._lock_citation:
+            self._citation_counter += 1
+            return {
+                "citation_id": self._citation_counter,
+                "citation_no": f"[{self._citation_counter}]",
+                "description": description,
+                "source": source,
+            }
 
     # ------------------------------------------------------------------------
     # LLM辅助方法
@@ -647,6 +675,33 @@ class ReportGenerator:
             logger.warning(f"[Report] LLM调用失败 [{section_label}]: {e}，降级为模板生成")
             self._llm_fallback = True
             return fallback_content
+
+    def _mark_llm_fallback(self) -> None:
+        """标记LLM降级（线程安全）"""
+        with self._lock_fallback:
+            self._llm_fallback = True
+
+    def _record_quality_stat(self, section_label: str, stat: Dict[str, Any]) -> None:
+        """记录章节质量统计（线程安全）"""
+        with self._lock_quality_stats:
+            if not hasattr(self, '_quality_stats'):
+                self._quality_stats = {}
+            self._quality_stats[section_label] = stat
+
+    def _report_sub_progress(self, sub_stage: str, sub_progress: float, message: str) -> None:
+        """
+        报告生成内子阶段进度（P1-5 进度展示）
+
+        Args:
+            sub_stage: 子阶段标识
+            sub_progress: 子阶段进度（0-100）
+            message: 进度描述信息
+        """
+        if self._progress_callback:
+            try:
+                self._progress_callback(sub_stage, sub_progress, message)
+            except Exception:
+                pass  # 进度回调异常不影响报告生成
 
     def _build_metric_fact_base(self, metrics: List['CalculatedMetric']) -> Dict[str, Any]:
         """
@@ -1350,8 +1405,18 @@ class ReportGenerator:
 
     def _run_llm_tasks_parallel(self) -> None:
         """
-        并发执行所有注册的 LLM 任务
+        并发执行所有注册的 LLM 任务（P1-1 优化版）
+
+        特性：
+        - 线程安全：共享变量访问都有锁保护
+        - 详细日志：每个任务的开始/结束/耗时/状态
+        - 异常隔离：单个任务失败不影响其他任务
+        - 结果统计：成功数/失败数/降级数/各任务耗时
         """
+        import time
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        import threading
+
         if not self._llm_tasks:
             return
 
@@ -1359,17 +1424,39 @@ class ReportGenerator:
             self._llm_tasks = []
             return
 
-        from concurrent.futures import ThreadPoolExecutor, as_completed
-        import threading
+        total_tasks = len(self._llm_tasks)
+        max_workers = min(settings.PERF_LLM_MAX_WORKERS, total_tasks)
+        task_labels = [t["section_label"] for t in self._llm_tasks]
 
-        logger.info(f"[Report] LLM并发生成启动，共 {len(self._llm_tasks)} 个任务")
+        logger.info(
+            f"[Report] ===== LLM 并发生成开始 ====="
+        )
+        logger.info(
+            f"[Report] 任务总数: {total_tasks} 个, "
+            f"并发数: {max_workers}, "
+            f"任务列表: {', '.join(task_labels)}"
+        )
 
-        # 用于线程安全的回调锁
+        t_overall_start = time.time()
+        results = {
+            "success": 0,
+            "failed": 0,
+            "fallback": 0,
+            "task_times": {},  # label -> cost_seconds
+        }
+
+        # 回调执行锁（确保回调函数内的列表操作等线程安全）
         callback_lock = threading.Lock()
 
         def _run_task(task):
             label = task["section_label"]
+            t_start = time.time()
+            task_cost = 0
+            task_status = "success"
+
             try:
+                logger.info(f"[Report] [LLM] 任务开始 [{label}]")
+
                 text = self._try_llm_generate(
                     system_prompt=task["system_prompt"],
                     user_prompt=task["user_prompt"],
@@ -1378,24 +1465,119 @@ class ReportGenerator:
                     temperature=task["temperature"],
                     max_tokens=task["max_tokens"],
                 )
+
+                task_cost = time.time() - t_start
+
                 if text and text != task["fallback_content"]:
+                    # LLM 生成成功，执行回调
                     with callback_lock:
                         task["callback"](text)
+                    task_status = "success"
+                    logger.info(
+                        f"[Report] [LLM] 任务完成 [{label}] "
+                        f"耗时 {task_cost:.3f}s, 状态: 成功"
+                    )
+                else:
+                    # 降级到模板
+                    task_status = "fallback"
+                    logger.info(
+                        f"[Report] [LLM] 任务完成 [{label}] "
+                        f"耗时 {task_cost:.3f}s, 状态: 降级（使用模板）"
+                    )
+
             except Exception as e:
-                logger.warning(f"[Report] LLM并发任务异常 [{label}]: {e}")
-                self._llm_fallback = True
+                task_cost = time.time() - t_start
+                task_status = "failed"
+                logger.warning(
+                    f"[Report] [LLM] 任务异常 [{label}] "
+                    f"耗时 {task_cost:.3f}s, 错误: {e}"
+                )
+                self._mark_llm_fallback()
 
-        max_workers = min(settings.PERF_LLM_MAX_WORKERS, len(self._llm_tasks))
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            futures = [executor.submit(_run_task, t) for t in self._llm_tasks]
-            for future in as_completed(futures):
-                # 等待所有任务完成
+            # 记录任务耗时（线程安全：写字典单个 key 在 GIL 下安全）
+            results["task_times"][label] = round(task_cost, 3)
+            results[task_status] += 1
+
+            return task_status, task_cost
+
+        # 提交所有任务
+        with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="llm-worker") as executor:
+            future_map = {
+                executor.submit(_run_task, t): t["section_label"]
+                for t in self._llm_tasks
+            }
+
+            # 逐个完成（可以实时输出进度）
+            completed = 0
+            for future in as_completed(future_map):
+                label = future_map[future]
+                completed += 1
                 try:
-                    future.result()
+                    status, cost = future.result()
                 except Exception as e:
-                    logger.warning(f"[Report] LLM并发任务异常: {e}")
+                    logger.warning(f"[Report] [LLM] 任务Future异常 [{label}]: {e}")
+                    results["failed"] += 1
+                    results["task_times"][label] = 0
 
-        logger.info(f"[Report] LLM并发生成完成，共 {len(self._llm_tasks)} 个任务")
+                logger.info(
+                    f"[Report] [LLM] 进度: {completed}/{total_tasks} - {label} 完成"
+                )
+
+                # P1-5: 更新LLM阶段细粒度进度（25% - 90%）
+                llm_progress = 25 + int(65 * completed / max(total_tasks, 1))
+                llm_progress = min(llm_progress, 90)
+                self._report_sub_progress(
+                    "llm", llm_progress,
+                    f"AI 润色中：{completed}/{total_tasks} 章节完成"
+                )
+
+        total_cost = time.time() - t_overall_start
+
+        # 汇总统计
+        success = results["success"]
+        failed = results["failed"]
+        fallback = results["fallback"]
+        task_times = results["task_times"]
+        avg_cost = sum(task_times.values()) / max(len(task_times), 1)
+        max_cost = max(task_times.values(), default=0)
+        min_cost = min(task_times.values(), default=0)
+
+        logger.info(f"[Report] ===== LLM 并发生成完成 =====")
+        logger.info(
+            f"[Report] 总耗时: {total_cost:.3f}s | "
+            f"成功: {success} | 降级: {fallback} | 失败: {failed}"
+        )
+        logger.info(
+            f"[Report] 单任务平均: {avg_cost:.3f}s | "
+            f"最快: {min_cost:.3f}s | 最慢: {max_cost:.3f}s"
+        )
+        logger.info(
+            f"[Report] 各任务耗时: "
+            + ", ".join(f"{k}={v}s" for k, v in task_times.items())
+        )
+        logger.info(
+            f"[Report] 并发比: 串行预估 {avg_cost * total_tasks:.3f}s -> 实际 {total_cost:.3f}s "
+            f"(加速 {(avg_cost * max(total_tasks,1)) / max(total_cost, 0.001):.2f}x)"
+        )
+
+        # 保存性能数据到 extra（在 generate 方法中统一汇总）
+        if not hasattr(self, '_perf_stats'):
+            self._perf_stats = {}
+        self._perf_stats["llm"] = {
+            "parallel": True,
+            "total_tasks": total_tasks,
+            "max_workers": max_workers,
+            "total_cost_seconds": round(total_cost, 3),
+            "avg_task_cost_seconds": round(avg_cost, 3),
+            "min_task_cost_seconds": round(min_cost, 3),
+            "max_task_cost_seconds": round(max_cost, 3),
+            "success_count": success,
+            "fallback_count": fallback,
+            "failed_count": failed,
+            "task_times": task_times,
+            "speedup_ratio": round((avg_cost * max(total_tasks, 1)) / max(total_cost, 0.001), 2),
+        }
+
         self._llm_tasks = []
 
     # ------------------------------------------------------------------------
@@ -1628,10 +1810,8 @@ class ReportGenerator:
                         citations=all_cits,
                     ))
 
-                    # 记录质量信息
-                    if not hasattr(self, '_quality_stats'):
-                        self._quality_stats = {}
-                    self._quality_stats["Ch2-综合概览"] = {
+                    # 记录质量信息（线程安全）
+                    self._record_quality_stat("Ch2-综合概览", {
                         "fact_accuracy": fact_result["accuracy"],
                         "fact_total_claims": fact_result["total_claims"],
                         "fact_issues": len(fact_result["issues"]),
@@ -1640,7 +1820,7 @@ class ReportGenerator:
                         "hallucination_confidence": hallu_result["confidence_score"],
                         "hallucination_issues": hallu_result["major_errors"] + hallu_result["minor_errors"],
                         "evidence_ratio": hallu_result["dims"]["evidence_ratio"],
-                    }
+                    })
 
                 self._enqueue_llm_task(
                     system_prompt=SYSTEM_PROMPT,
@@ -1649,7 +1829,7 @@ class ReportGenerator:
                     section_label="Ch2-综合概览",
                     callback=_ch2_callback,
                     temperature=0.3,
-                    max_tokens=2048,
+                    max_tokens=1536,  # P1-2.3: 从2048精简，综合概览不需要太长
                 )
             except Exception as e:
                 logger.warning(f"[Report] 第2章LLM分析生成失败: {e}")
@@ -1806,7 +1986,7 @@ class ReportGenerator:
                                     f"[Report] 幻觉检测严重 [{lbl}]，置信度 {hallu_result['confidence_score']}%，降级为模板"
                                 )
                                 final_text = tpl
-                                self._llm_fallback = True
+                                self._mark_llm_fallback()
 
                             cite_result = self._process_citation_markers(final_text, fb)
                             sec.content = cite_result["processed_text"]
@@ -1817,9 +1997,7 @@ class ReportGenerator:
                             )
                             sec.citations = extra_cits + [cit_llm]
 
-                            if not hasattr(self, '_quality_stats'):
-                                self._quality_stats = {}
-                            self._quality_stats[lbl] = {
+                            self._record_quality_stat(lbl, {
                                 "fact_accuracy": fact_result["accuracy"],
                                 "fact_total_claims": fact_result["total_claims"],
                                 "fact_issues": len(fact_result["issues"]),
@@ -1828,7 +2006,7 @@ class ReportGenerator:
                                 "hallucination_confidence": hallu_result["confidence_score"],
                                 "hallucination_issues": hallu_result["major_errors"] + hallu_result["minor_errors"],
                                 "evidence_ratio": hallu_result["dims"]["evidence_ratio"],
-                            }
+                            })
 
                     self._enqueue_llm_task(
                         system_prompt=SYSTEM_PROMPT,
@@ -1837,7 +2015,7 @@ class ReportGenerator:
                         section_label=label,
                         callback=_metric_chapter_callback,
                         temperature=0.3,
-                        max_tokens=2048,
+                        max_tokens=1536,  # P1-2.3: 从2048精简，能力章节模板已完善，LLM润色不需要太长
                     )
             except Exception as e:
                 logger.warning(f"[Report] 第{chapter_no}章LLM总览生成失败: {e}")
@@ -2222,7 +2400,7 @@ class ReportGenerator:
                     section_label="Ch9-风险分析",
                     callback=_ch9_callback,
                     temperature=0.3,
-                    max_tokens=2048,
+                    max_tokens=1536,  # P1-2.3: 从2048精简，风险分析章节控制长度
                 )
             except Exception as e:
                 logger.warning(f"[Report] 第9章LLM风险分析生成失败: {e}")
@@ -2491,7 +2669,7 @@ class ReportGenerator:
                     section_label="Ch10-结论建议",
                     callback=_ch10_callback,
                     temperature=0.3,
-                    max_tokens=3072,
+                    max_tokens=2048,  # P1-2.3: 从3072精简，结论建议控制在合理长度
                 )
             except Exception as e:
                 logger.warning(f"[Report] 第10章LLM分析生成失败: {e}")
