@@ -492,7 +492,7 @@ class AnalysisService:
             # 自动生成风险报告（基于分析结果）
             self._report_progress(progress_callback, "saving", 97, "正在生成风险分析报告...")
             try:
-                self._generate_risk_report(
+                risk_report_id = self._generate_risk_report(
                     db=db, task_id=task_id,
                     calc_result=calc_result,
                     articulation_result=articulation_result,
@@ -500,8 +500,10 @@ class AnalysisService:
                     industry_type=task.industry_type if task and task.industry_type else "",
                     user_id=task.user_id if task and task.user_id else None,
                 )
+                if risk_report_id is None:
+                    logger.info(f"[Analysis] 任务 {task_id} 未检测到风险项，跳过风险报告生成")
             except Exception as e:
-                logger.warning(f"[Analysis] 风险报告生成失败(非阻塞): {e}")
+                logger.warning(f"[Analysis] 风险报告生成失败(非阻塞): {e}", exc_info=True)
 
             # ========== 完成 ==========
             self._report_progress(progress_callback, "saving", 100, "分析完成")

@@ -140,6 +140,8 @@ ReportGenerator = None
 GeneratedReport = None
 ReportChapter = None
 ReportSection = None
+AnalysisService = None
+SessionLocal = None
 
 
 def _ensure_virtual_package(package_name, package_path=None):
@@ -189,6 +191,10 @@ def _init_finance_engines():
         # 创建虚拟 app 包，绕过 app/__init__.py 和 app/services/__init__.py
         _ensure_virtual_package("app", os.path.join(backend_path, "app"))
         _ensure_virtual_package("app.services", services_dir)
+        # app.models 直接加载 __init__.py（让所有 model 类可用）
+        models_init = os.path.join(backend_path, "app", "models", "__init__.py")
+        if os.path.exists(models_init):
+            _load_engine_module("app.models", models_init)
 
         # 1. 加载 finance_parser（必须先加载，其他模块依赖它）
         parser_file = os.path.join(services_dir, "finance_parser.py")
@@ -225,6 +231,21 @@ def _init_finance_engines():
             GeneratedReport = rg_module.GeneratedReport
             ReportChapter = rg_module.ReportChapter
             ReportSection = rg_module.ReportSection
+
+        # 5. 加载 database 模块（用于创建 SQLAlchemy session）
+        db_file = os.path.join(backend_path, "app", "database.py")
+        if os.path.exists(db_file):
+            # 需要先设置 DATABASE_URL 环境变量
+            from db import get_db_path
+            os.environ["DATABASE_URL"] = f"sqlite:///{get_db_path()}"
+            db_module = _load_engine_module("app.database", db_file)
+            SessionLocal = db_module.SessionLocal
+
+        # 6. 加载 analysis_service（用于生成风险报告）
+        analysis_file = os.path.join(services_dir, "analysis_service.py")
+        if os.path.exists(analysis_file):
+            as_module = _load_engine_module("app.services.analysis_service", analysis_file)
+            AnalysisService = as_module.AnalysisService
 
         _ENGINE_INITIALIZED = True
         return True
@@ -1396,6 +1417,35 @@ def _generate_real_report(task_id: int, report_type: str = "standard") -> Option
         save_result = save_report_result(task_id, report, content_md, chapters_json_str)
         if not save_result["success"]:
             logger.warning(f"保存报告到DB失败: {save_result['error']}")
+
+        # ========== 同时生成风险分析报告 ==========
+        risk_report_id = None
+        try:
+            if AnalysisService is not None and SessionLocal is not None:
+                task_info = get_task_by_id(task_id)
+                user_id = task_info.get("user_id") if task_info else None
+                industry_type = task_info.get("industry_type", "") if task_info else ""
+                
+                db_session = SessionLocal()
+                try:
+                    service = AnalysisService(db=db_session)
+                    risk_report_id = service._generate_risk_report(
+                        db=db_session,
+                        task_id=task_id,
+                        calc_result=calc_result,
+                        articulation_result=audit_result,
+                        company_name=company_name,
+                        report_period=report_period,
+                        industry_type=industry_type,
+                        user_id=user_id,
+                    )
+                    logger.info(f"[MCP] 风险报告生成成功: risk_report_id={risk_report_id}")
+                finally:
+                    db_session.close()
+        except Exception as e:
+            logger.warning(f"[MCP] 风险报告生成失败(非阻塞): {e}")
+            import traceback
+            traceback.print_exc()
 
         # 更新任务状态为完成
         update_task_status(task_id, stage="completed", progress=100.0, status="completed")

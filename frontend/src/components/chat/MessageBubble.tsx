@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useMemo } from 'react';
 import { Bot, User, FileText, BarChart3, AlertTriangle, ArrowRight, RefreshCw, Shield, ShieldAlert, ShieldCheck, Volume2, VolumeX, Pause, Play, Copy, Check, MessageSquarePlus, Trash2 } from 'lucide-react';
 import { useSpeechSynthesis } from '@/hooks/useSpeechSynthesis';
 import { formatDateTime, unescapeText, normalizeMarkdown } from '@/utils/format';
@@ -10,6 +10,7 @@ import RagReference from './RagReference';
 import CitationDetail from './CitationDetail';
 import { ToolCallList } from './ToolCallCard';
 import type { ToolCallInfo } from './ToolCallCard';
+import ArticulationResult from './ArticulationResult';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import clsx from 'clsx';
@@ -57,6 +58,8 @@ function MessageBubble({ role, content, timestamp, citations, confidence, sugges
   const displayContent = normalizeMarkdown(unescapeText(content));
   const [showCitationDetail, setShowCitationDetail] = useState(false);
   const [copied, setCopied] = useState(false);
+
+  // (articulation 检测逻辑已移至 ArticulationResult 组件内部)
 
   const { isSpeaking, isPaused, isSupported: ttsSupported, speak, pause, resume, stop } = useSpeechSynthesis({
     lang: 'zh-CN',
@@ -271,6 +274,17 @@ function MessageBubble({ role, content, timestamp, citations, confidence, sugges
             {toolCalls && toolCalls.length > 0 && (
               <div className="mb-3">
                 <ToolCallList tools={toolCalls} />
+              </div>
+            )}
+
+            {/* 勾稽校验结构化结果卡片 */}
+            {role === 'assistant' && !isError && (
+              <div className="mb-3">
+                <ArticulationResult
+                  toolCalls={toolCalls}
+                  content={content}
+                  isLast={isLastMessage}
+                />
               </div>
             )}
 

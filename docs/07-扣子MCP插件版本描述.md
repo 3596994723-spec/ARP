@@ -171,7 +171,7 @@ cpolar start sbt-mcp
 - 插件类型：MCP 插件
 - 插件 URL：`https://你的cpolar地址/mcp`
 - ⚠️ 末尾必须加 `/mcp`
-- 示例：`https://2d6e71d0.r30.cpolar.top/mcp`
+- 示例：`https://118b4cd0.r30.cpolar.top/mcp`
 
 ### 5. 更新扣子插件URL步骤
 1. 登录 [扣子平台](https://www.coze.cn/)

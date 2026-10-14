@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Upload, BarChart3, FileText, AlertTriangle, MessageSquare, Sparkles, Zap, Shield, Clock, ArrowRight, CheckCircle2, TrendingDown } from 'lucide-react';
+import { Upload, BarChart3, FileText, AlertTriangle, MessageSquare, Sparkles, Zap, Shield, Clock, ArrowRight, CheckCircle2, TrendingDown, Plus } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import UploadPanel from '@/components/upload/UploadPanel';
 import AgentProgressPanel from '@/components/upload/AgentProgressPanel';
@@ -185,6 +185,17 @@ function HomeView() {
                         查看风险分析报告
                       </Button>
                     )}
+                    <Button
+                      variant="secondary"
+                      size="md"
+                      className="md:px-6 md:py-3 md:text-base"
+                      onClick={() => {
+                        useUploadStore.getState().reset();
+                      }}
+                      leftIcon={<Plus className="w-4 h-4" />}
+                    >
+                      新建分析
+                    </Button>
                   </>
                 ) : (
                   <>

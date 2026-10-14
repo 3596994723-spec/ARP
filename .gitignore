@@ -102,6 +102,7 @@ backend/data/*.json
 
 # Docs - non-essential documents
 docs/审报通*.docx
+!docs/演示与路演/*
 docs/10-项目差距分析与改进建议.md
 
 # Empty uploads placeholder
