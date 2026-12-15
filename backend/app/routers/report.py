@@ -5,6 +5,7 @@ import urllib.parse
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db, SessionLocal
@@ -12,10 +13,69 @@ from app.models import Report, Citation, ConflictItem, MetricsResult, UploadTask
 from app.utils.response import success_response
 from app.utils.helpers import generate_report_no
 from app.routers.auth import get_current_user
+from app.exceptions import AppError
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/report", tags=["报告"])
+
+
+def _current_report_ids(db: Session, task_ids) -> dict:
+    """同一任务当前有效报告：validity_status=valid + completed 的最新 report_version，最多 1 条。"""
+    task_ids = [tid for tid in set(task_ids) if tid is not None]
+    if not task_ids:
+        return {}
+    rows = db.query(Report).filter(
+        Report.task_id.in_(task_ids),
+        Report.is_deleted == False,
+        Report.validity_status == "valid",
+        Report.generation_status == "completed",
+    ).order_by(
+        Report.task_id.asc(),
+        Report.report_version.desc(),
+        Report.id.desc(),
+    ).all()
+    current = {}
+    for row in rows:
+        current.setdefault(row.task_id, row.id)
+    return current
+
+
+def _report_counts(db: Session, report: Report, is_current: bool) -> dict:
+    """报告计数：优先生成时快照；失效报告无快照返回 null，禁止固定值兜底。"""
+    metadata = (report.report_content or {}).get("metadata") or {}
+    if "metric_count" in metadata and "conflict_count" in metadata:
+        return {
+            "metric_count": metadata["metric_count"],
+            "conflict_count": metadata["conflict_count"],
+            "counts_source": "snapshot",
+        }
+    if is_current:
+        return {
+            "metric_count": db.query(MetricsResult).filter(
+                MetricsResult.task_id == report.task_id
+            ).count(),
+            "conflict_count": db.query(ConflictItem).filter(
+                ConflictItem.task_id == report.task_id
+            ).count(),
+            "counts_source": "live",
+        }
+    return {
+        "metric_count": None,
+        "conflict_count": None,
+        "counts_source": "unavailable",
+    }
+
+
+def _validity_fields(report: Report, is_current: bool) -> dict:
+    return {
+        "validity_status": report.validity_status,
+        "invalid_reason": report.invalid_reason,
+        "invalidated_at": report.invalidated_at.isoformat() if report.invalidated_at else "",
+        "superseded_by_report_id": report.superseded_by_report_id,
+        "is_current": is_current,
+        "read_only": not is_current,
+    }
 
 
 def _file_response_with_chinese_filename(file_path: str, filename: str, media_type: str) -> FileResponse:
@@ -58,7 +118,7 @@ DEMO_REPORT_LIST = [
         "summary": "XX科技2025年度经营状况良好，营业收入同比增长25%，净利润同比增长32.5%，盈利能力突出，偿债能力稳健。",
         "file_size": 256000,
         "generated_at": "2025-01-15T10:52:00Z",
-        "preview_url": "/api/v1/report/4001/preview",
+        "preview_url": "",
         "download_url": "/api/v1/report/4001/download",
     },
     {
@@ -77,7 +137,7 @@ DEMO_REPORT_LIST = [
         "summary": "XX制造2024年度经营稳健，毛利率22%处于行业中等水平，资产负债率60%，偿债能力尚可。",
         "file_size": 312000,
         "generated_at": "2025-02-20T09:35:00Z",
-        "preview_url": "/api/v1/report/4002/preview",
+        "preview_url": "",
         "download_url": "/api/v1/report/4002/download",
     },
     {
@@ -96,7 +156,7 @@ DEMO_REPORT_LIST = [
         "summary": "XX商贸2024年度营收稳定，净利润180万元，现金流良好，整体风险可控。",
         "file_size": 198000,
         "generated_at": "2025-03-10T14:20:00Z",
-        "preview_url": "/api/v1/report/4003/preview",
+        "preview_url": "",
         "download_url": "/api/v1/report/4003/download",
     },
     {
@@ -840,10 +900,11 @@ async def list_reports(
     items = []
     type_names = {"standard": "标准报告", "detailed": "详细报告", "brief": "简版报告"}
     status_map = {"completed": "generated", "generating": "generating", "failed": "failed"}
-    
+    current_ids = _current_report_ids(db, [r.task_id for r in reports])
+
     for r in reports:
-        conflict_count = db.query(ConflictItem).filter(ConflictItem.task_id == r.task_id).count()
-        metric_count = db.query(MetricsResult).filter(MetricsResult.task_id == r.task_id).count()
+        is_current = current_ids.get(r.task_id) == r.id
+        counts = _report_counts(db, r, is_current)
         # 获取关联任务信息
         task = db.query(UploadTask).filter(UploadTask.id == r.task_id).first()
         # 获取源文件名
@@ -861,20 +922,23 @@ async def list_reports(
             "report_status": status_map.get(r.generation_status, r.generation_status),
             "llm_polished": r.is_llm_polished,
             "chapter_count": 9 if r.generation_status == "completed" else 0,
-            "metric_count": metric_count or 32,
-            "conflict_count": conflict_count or 9,
+            "metric_count": counts["metric_count"],
+            "conflict_count": counts["conflict_count"],
+            "counts_source": counts["counts_source"],
             "total_chapters": 9 if r.generation_status == "completed" else 0,
             "total_citations": r.total_citations or 0,
             "summary": r.report_summary,
             "file_size": r.file_size or 0,
             "generated_at": r.generated_at.isoformat() if r.generated_at else "",
-            "preview_url": f"/api/v1/report/{r.id}/preview",
+            # 预览路由尚未实现，不返回无效地址
+            "preview_url": "",
             "download_url": f"/api/v1/report/{r.id}/download",
             # 新增：项目关键识别信息
             "company_name": task.company_name if task else "",
             "report_period": task.report_period if task else "",
             "task_id": r.task_id,
             "source_filename": source_file.original_filename if source_file else "",
+            **_validity_fields(r, is_current),
         })
     
     return success_response({
@@ -910,9 +974,11 @@ async def get_report(report_id: int, current_user: User = Depends(get_current_us
         })
     
     task = report.task
-    conflict_count = db.query(ConflictItem).filter(ConflictItem.task_id == report.task_id).count() if task else 0
-    metric_count = db.query(MetricsResult).filter(MetricsResult.task_id == report.task_id).count() if task else 0
-    
+    current_ids = _current_report_ids(db, [report.task_id])
+    is_current = current_ids.get(report.task_id) == report.id
+    counts = _report_counts(db, report, is_current)
+    validity = _validity_fields(report, is_current)
+
     if report.generation_status == "generating":
         return success_response({
             "report_id": report.id,
@@ -922,12 +988,14 @@ async def get_report(report_id: int, current_user: User = Depends(get_current_us
             "report_type_name": "简版报告",
             "report_period": task.report_period if task else "",
             "chapter_count": 0,
-            "metric_count": 0,
-            "conflict_count": 0,
+            "metric_count": counts["metric_count"],
+            "conflict_count": counts["conflict_count"],
+            "counts_source": counts["counts_source"],
             "generated_at": "",
             "chapters": [],
             "citations": [],
-            "generating": True
+            "generating": True,
+            **validity,
         })
     
     type_names = {
@@ -949,8 +1017,9 @@ async def get_report(report_id: int, current_user: User = Depends(get_current_us
             "report_type_name": type_names.get(report.report_type, report.report_type),
             "report_period": task.report_period if task else "",
             "chapter_count": chapter_count,
-            "metric_count": metric_count,
-            "conflict_count": conflict_count,
+            "metric_count": counts["metric_count"],
+            "conflict_count": counts["conflict_count"],
+            "counts_source": counts["counts_source"],
             "generated_at": report.generated_at.isoformat() if report.generated_at else "",
             "chapters": chapters,
             "citations": citations_data,
@@ -960,6 +1029,7 @@ async def get_report(report_id: int, current_user: User = Depends(get_current_us
             "is_llm_polished": report.is_llm_polished,
             "llm_model_used": report.llm_model_used,
             "metadata": report.report_content.get("metadata", {}) if report.report_content else {},
+            **validity,
         }
         return success_response(detail)
     
@@ -972,12 +1042,14 @@ async def get_report(report_id: int, current_user: User = Depends(get_current_us
         "report_type_name": type_names.get(report.report_type, report.report_type),
         "report_period": task.report_period if task else "",
         "chapter_count": 0,
-        "metric_count": metric_count,
-        "conflict_count": conflict_count,
+        "metric_count": counts["metric_count"],
+        "conflict_count": counts["conflict_count"],
+        "counts_source": counts["counts_source"],
         "generated_at": report.generated_at.isoformat() if report.generated_at else "",
         "chapters": [],
         "citations": citations_data,
-        "message": "报告内容尚未生成，请先完成文件分析"
+        "message": "报告内容尚未生成，请先完成文件分析",
+        **validity,
     })
 
 @router.patch("/{report_id}")
@@ -1023,13 +1095,27 @@ async def generate_report(task_id: int, current_user: User = Depends(get_current
     ).first()
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
-    
-    # 检查是否已有生成完成的报告
+
+    # 冲突待确认期间拒绝生成：沿用统一错误封装（4005 -> HTTP 409）
+    unresolved_conflict = db.query(ConflictItem).filter(
+        ConflictItem.task_id == task_id,
+        ConflictItem.conflict_type == "duplicate_statement_type",
+        ConflictItem.is_resolved == False,
+    ).first()
+    if task.current_stage == "awaiting_confirmation" or unresolved_conflict:
+        raise AppError(
+            4005,
+            message="存在待确认的同类型报表冲突，请先删除重复文件并重新处理后再生成报告",
+            detail=f"task_id={task_id}, current_stage={task.current_stage}",
+        )
+
+    # 检查是否已有生成完成且仍然有效的报告
     existing_report = db.query(Report).filter(
         Report.task_id == task_id,
         Report.is_deleted == False,
-        Report.generation_status == "completed"
-    ).order_by(Report.created_at.desc()).first()
+        Report.generation_status == "completed",
+        Report.validity_status == "valid",
+    ).order_by(Report.report_version.desc(), Report.created_at.desc()).first()
     
     if existing_report:
         return success_response({
@@ -1080,14 +1166,18 @@ async def generate_report(task_id: int, current_user: User = Depends(get_current
         else:
             default_title = f"{task.company_name or '企业'}{task.report_period or ''}财务分析报告"
         
-        # 创建一个generating状态的报告记录
+        # 创建一个generating状态的报告记录（版本号接续历史）
+        max_version = db.query(func.max(Report.report_version)).filter(
+            Report.task_id == task_id
+        ).scalar() or 0
         report = Report(
             task_id=task_id,
             report_no=generate_report_no(),
             report_title=default_title,
-            report_version=1,
+            report_version=max_version + 1,
             report_type="standard",
             generation_status="generating",
+            validity_status="valid",
             is_llm_polished=False,
         )
         db.add(report)

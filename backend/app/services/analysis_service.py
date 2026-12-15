@@ -19,6 +19,7 @@ import uuid
 from datetime import datetime
 from typing import Dict, List, Optional, Any, Callable
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
@@ -132,10 +133,13 @@ def _create_generating_report(db: Session, task_id: int) -> None:
     if not task:
         return
 
-    # 检查是否已有该任务的报告记录（避免重复创建）
+    # 仅当不存在“当前有效”或“生成中”报告时才创建占位行；
+    # 待确认/已失效的历史报告不阻塞新一轮生成。
     existing = db.query(Report).filter(
         Report.task_id == task_id,
-        Report.is_deleted == False
+        Report.is_deleted == False,
+        Report.generation_status.in_(["completed", "generating"]),
+        Report.validity_status == "valid",
     ).first()
     if existing:
         return
@@ -150,18 +154,25 @@ def _create_generating_report(db: Session, task_id: int) -> None:
         base_name = source_file.original_filename.rsplit('.', 1)[0]
         report_title = f"{base_name} - 财务分析报告"
 
+    max_version = db.query(func.max(Report.report_version)).filter(
+        Report.task_id == task_id,
+        Report.generation_status != "generating",
+    ).scalar() or 0
+
     report = Report(
         task_id=task_id,
         report_no=task.task_no,
         report_title=report_title,
         report_type="standard",
+        report_version=max_version + 1,
         generation_status="generating",
+        validity_status="valid",
         report_content={"chapters": [], "citations": [], "metadata": {}},
         generated_at=datetime.now(),
     )
     db.add(report)
     db.commit()
-    logger.info(f"[Analysis] 任务 {task_id} 创建了生成中的报告记录")
+    logger.info(f"[Analysis] 任务 {task_id} 创建了生成中的报告记录（v{max_version + 1}）")
 
 
 class AnalysisService:
@@ -900,7 +911,11 @@ class AnalysisService:
     def _mark_task_awaiting_confirmation(
         self, db: Session, task_id: int, description: str
     ) -> None:
-        """任务流程结束但被冲突拦截：completed + awaiting_confirmation，等待人工确认。"""
+        """任务流程结束但被冲突拦截：completed + awaiting_confirmation，等待人工确认。
+
+        同时把该任务最新一轮“当前有效”报告标为 pending_confirmation，
+        保证任务状态、列表、详情口径一致；历史多版本不批量改写。
+        """
         try:
             task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
             if task:
@@ -909,6 +924,21 @@ class AnalysisService:
                 task.progress_percent = 30
                 task.completed_at = datetime.now()
                 task.error_message = description
+
+                candidates = db.query(Report).filter(
+                    Report.task_id == task_id,
+                    Report.is_deleted == False,
+                    Report.generation_status == "completed",
+                    Report.validity_status == "valid",
+                ).all()
+                if candidates:
+                    latest_version = max(r.report_version for r in candidates)
+                    for report in candidates:
+                        if report.report_version != latest_version:
+                            continue
+                        report.validity_status = "pending_confirmation"
+                        report.invalid_reason = description
+                        report.invalidated_at = datetime.now()
                 db.commit()
         except Exception as e:
             logger.warning(f"[Analysis] 更新任务待确认状态失败: {e}")
@@ -1439,9 +1469,23 @@ class AnalysisService:
             report_result: 报告结果
             report_type: 报告类型
         """
-        # 清除旧报告
-        db.query(Report).filter(Report.task_id == task_id).delete()
-        db.commit()
+        # 不再删除历史报告：只复用本轮 generating 占位行或新建一行
+        now = datetime.now()
+
+        # 计数快照：生成时刻的指标数与未解决冲突数，供后续失效报告只读展示
+        metric_count = db.query(MetricsResult).filter(
+            MetricsResult.task_id == task_id
+        ).count()
+        conflict_count = db.query(ConflictItem).filter(
+            ConflictItem.task_id == task_id,
+            ConflictItem.is_resolved == False,
+        ).count()
+        metadata = dict(report_result.extra or {})
+        metadata.update({
+            "metric_count": metric_count,
+            "conflict_count": conflict_count,
+            "counts_captured_at": now.isoformat(),
+        })
 
         # 构建 report_content，将 chapters 序列化为前端期望的格式
         chapters_data = []
@@ -1472,7 +1516,7 @@ class AnalysisService:
         report_content = {
             "chapters": chapters_data,
             "citations": [],  # 引用数据单独存储在 citations 表
-            "metadata": report_result.extra or {},
+            "metadata": metadata,
         }
 
         # 获取源文件名，用于生成更有意义的报告标题
@@ -1487,23 +1531,66 @@ class AnalysisService:
         else:
             report_title = report_result.report_title
 
-        report = Report(
-            task_id=task_id,
-            report_no=report_result.report_no,
-            report_title=report_title,
-            report_type=report_type,
-            total_words=report_result.total_words,
-            total_citations=report_result.total_citations,
-            generation_status="completed",
-            is_llm_polished=report_result.is_llm_polished,
-            llm_model_used=report_result.extra.get("llm_model_used", "") if report_result.extra else "",
-            quality_score=report_result.quality_score,
-            report_summary=report_result.summary,
-            report_content=report_content,
-            generated_at=datetime.now(),
-            file_format="json",
-        )
-        db.add(report)
+        # 版本递增：排除 generating 占位行，避免重复 +2
+        max_version = db.query(func.max(Report.report_version)).filter(
+            Report.task_id == task_id,
+            Report.generation_status != "generating",
+        ).scalar() or 0
+        next_version = max_version + 1
+
+        report = db.query(Report).filter(
+            Report.task_id == task_id,
+            Report.is_deleted == False,
+            Report.generation_status == "generating",
+        ).order_by(Report.id.desc()).first()
+        if report is None:
+            report = Report(task_id=task_id)
+            db.add(report)
+
+        report.report_no = report_result.report_no
+        report.report_title = report_title
+        report.report_type = report_type
+        report.report_version = next_version
+        report.total_words = report_result.total_words
+        report.total_citations = report_result.total_citations
+        report.generation_status = "completed"
+        report.validity_status = "valid"
+        report.invalid_reason = None
+        report.invalidated_at = None
+        report.superseded_by_report_id = None
+        report.is_llm_polished = report_result.is_llm_polished
+        report.llm_model_used = report_result.extra.get("llm_model_used", "") if report_result.extra else ""
+        report.quality_score = report_result.quality_score
+        report.report_summary = report_result.summary
+        report.report_content = report_content
+        report.generated_at = now
+        report.file_format = "json"
+        db.flush()
+
+        # 上一版（最新一轮 completed 且仍 valid/pending_confirmation）转 superseded，
+        # 历史多版本不批量改写，只处理最新版本号那一批。
+        previous_version = db.query(func.max(Report.report_version)).filter(
+            Report.task_id == task_id,
+            Report.is_deleted == False,
+            Report.generation_status == "completed",
+            Report.validity_status.in_(["valid", "pending_confirmation"]),
+            Report.id != report.id,
+        ).scalar()
+        if previous_version is not None:
+            previous_reports = db.query(Report).filter(
+                Report.task_id == task_id,
+                Report.is_deleted == False,
+                Report.generation_status == "completed",
+                Report.validity_status.in_(["valid", "pending_confirmation"]),
+                Report.report_version == previous_version,
+                Report.id != report.id,
+            ).all()
+            for old_report in previous_reports:
+                old_report.validity_status = "superseded"
+                old_report.invalid_reason = f"已被新版本报告替代（report_id={report.id}）"
+                old_report.invalidated_at = now
+                old_report.superseded_by_report_id = report.id
+
         db.commit()
 
     # ------------------------------------------------------------------------

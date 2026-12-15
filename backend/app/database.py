@@ -33,9 +33,13 @@ def ensure_onboarding_columns():
             conn.commit()
 
 
-def ensure_report_columns():
-    """为已存在的 reports 表自动添加新增列（SQLite 兼容）"""
-    inspector = inspect(engine)
+def ensure_report_columns(target_engine=None):
+    """为已存在的 reports 表自动添加新增列（SQLite 兼容）
+
+    target_engine 仅用于测试注入临时库；运行时默认使用全局 engine。
+    """
+    target_engine = target_engine or engine
+    inspector = inspect(target_engine)
     if not inspector.has_table("reports"):
         return
 
@@ -55,9 +59,13 @@ def ensure_report_columns():
         ("generated_at", "DATETIME"),
         ("downloaded_count", "INTEGER DEFAULT 0"),
         ("last_downloaded_at", "DATETIME"),
+        ("validity_status", "VARCHAR(20) NOT NULL DEFAULT 'valid'"),
+        ("invalid_reason", "TEXT"),
+        ("invalidated_at", "DATETIME"),
+        ("superseded_by_report_id", "INTEGER"),
     ]
 
-    with engine.connect() as conn:
+    with target_engine.connect() as conn:
         for col_name, col_def in new_columns:
             if col_name not in existing_columns:
                 conn.execute(text(f"ALTER TABLE reports ADD COLUMN {col_name} {col_def}"))

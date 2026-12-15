@@ -28,5 +28,14 @@ class Report(TimestampMixin, Base):
     generated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     downloaded_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     last_downloaded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    
+
+    # 报告有效性：valid=当前有效；pending_confirmation=冲突待确认；superseded=已被新版本替代
+    # 必须带 server_default：老代码插入报告时不写该列，也不能因子句缺失而失败
+    validity_status: Mapped[str] = mapped_column(
+        String(20), default="valid", server_default="valid", nullable=False
+    )
+    invalid_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    invalidated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    superseded_by_report_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
     task = relationship("UploadTask", back_populates="reports")
