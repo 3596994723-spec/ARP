@@ -10,9 +10,11 @@ export interface ValidityMeta {
 
 /**
  * 报告有效性展示信息
+ * 仅依据 validity_status / is_current（read_only 由调用方单独展示），
+ * 不使用 counts_source，避免当前有效报告被误标为历史/失效
  * - pending_confirmation：待确认且已失效
  * - superseded：历史版本
- * - valid + is_current=false：同样视为历史版本
+ * - is_current=false：历史版本
  */
 export function getValidityMeta(
   validity?: ReportValidityStatus,
@@ -24,7 +26,7 @@ export function getValidityMeta(
   if (validity === 'pending_confirmation') {
     return { status: 'pending_confirmation', label: '待确认（已失效）', tone: 'warning' };
   }
-  if (validity === 'valid' && isCurrent === false) {
+  if (isCurrent === false) {
     return { status: 'superseded', label: '历史版本', tone: 'neutral' };
   }
   return null;

@@ -231,7 +231,7 @@ function ReportCard({ report, onClickPath, accent = 'default' }: ReportCardProps
           </div>
         </div>
         {isSnapshotCounts(report.counts_source) && (
-          <p className="text-xs text-amber-600 mb-4 -mt-2">历史数据：指标与冲突为快照值</p>
+          <p className="text-xs text-slate-400 mb-4 -mt-2">指标来源：快照</p>
         )}
 
         {/* Footer */}

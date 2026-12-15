@@ -114,10 +114,10 @@ function ReportSummaryCard({
         </div>
 
         {isSnapshotCounts(countsSource) && (
-          <p className="mt-3 text-xs text-amber-600">历史数据：指标与冲突为报告失效前的快照值</p>
+          <p className="mt-3 text-xs text-slate-400">指标来源：快照</p>
         )}
         {countsSource === 'unavailable' && (
-          <p className="mt-3 text-xs text-slate-400">该失效报告的指标数据已不可用</p>
+          <p className="mt-3 text-xs text-slate-400">指标数据不可用</p>
         )}
 
         {generatedAt && (
