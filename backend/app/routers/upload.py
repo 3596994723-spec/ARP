@@ -1,12 +1,11 @@
 import asyncio
-import os
 import uuid
 import logging
 from datetime import datetime
 from fastapi import APIRouter, Depends, UploadFile, File, HTTPException
 from sqlalchemy.orm import Session
 from app.database import get_db
-from app.models import UploadTask, UploadFile as UploadFileModel, User, Report
+from app.models import UploadTask, UploadFile as UploadFileModel, User, Report, ConflictItem
 from app.config import settings
 from app.utils.response import success_response
 from app.utils.helpers import generate_uuid, generate_task_no
@@ -59,30 +58,22 @@ async def real_processing(task_id: int, db: Session):
         if not task:
             return
 
-        # 找到要分析的文件（优先 xlsx/xls）
+        # 任务下的全部有效文件都进入解析流程（不再只取第一个 Excel）
         files = local_db.query(UploadFileModel).filter(
             UploadFileModel.task_id == task_id,
             UploadFileModel.is_deleted == False
-        ).all()
+        ).order_by(UploadFileModel.id.asc()).all()
 
         if not files:
             _set_task_failed(task_id, local_db, "未找到上传文件")
             _emit_error_event(task_id, "未找到上传文件，请先上传财务报表")
             return
 
-        # 优先选择 Excel 文件
-        excel_files = [f for f in files if f.file_type in ("xlsx", "xls")]
-        if excel_files:
-            target_file = excel_files[0]
-        else:
-            # 没有 Excel 文件，尝试第一个文件（PDF等，解析器会自行处理失败）
-            target_file = files[0]
-
-        file_path = target_file.file_path
-        if not os.path.exists(file_path):
-            _set_task_failed(task_id, local_db, f"文件不存在: {target_file.original_filename}")
-            _emit_error_event(task_id, f"文件不存在或已被删除: {target_file.original_filename}")
-            return
+        file_entries = [{
+            "file_id": f.id,
+            "file_path": f.file_path,
+            "file_name": f.original_filename,
+        } for f in files]
 
         # 初始化任务状态
         task.task_status = "processing"
@@ -98,7 +89,7 @@ async def real_processing(task_id: int, db: Session):
         }
 
         # ========== 启动文档 RAG 索引（后台任务，与结构化分析并行） ==========
-        asyncio.create_task(_index_document_for_rag(task_id, file_path))
+        asyncio.create_task(_index_document_for_rag(task_id, file_entries[0]["file_path"]))
 
         # 记录上一个阶段，用于发送 stage_change 事件
         # 初始化为空字符串，确保第一个进度回调时也会触发 stage_change
@@ -111,13 +102,16 @@ async def real_processing(task_id: int, db: Session):
             except Exception as e:
                 logger.warning(f"[Upload] 进度回调异常: {e}")
 
-        # 在独立线程中执行 CPU 密集型分析
-        logger.info(f"[Upload] 任务 {task_id} 开始分析，文件: {file_path}")
+        # 在独立线程中执行 CPU 密集型分析（全部文件一起传入，逐个解析）
+        logger.info(
+            f"[Upload] 任务 {task_id} 开始分析，共 {len(file_entries)} 个文件: "
+            f"{[e['file_name'] for e in file_entries]}"
+        )
         try:
             result = await asyncio.to_thread(
                 _run_analysis_in_thread,
                 task_id,
-                file_path,
+                file_entries,
                 progress_callback,
             )
         except Exception as e:
@@ -137,14 +131,22 @@ async def real_processing(task_id: int, db: Session):
 
             report_id = report.id if report else None
 
-            # 更新任务为完成状态
+            # 更新任务为完成状态（被同类型冲突拦截时保留待确认阶段）
+            pending_confirmations = result.get("pending_confirmations") or []
             task.task_status = "completed"
-            task.current_stage = "complete"
-            task.progress_percent = 100
+            if pending_confirmations:
+                task.current_stage = "awaiting_confirmation"
+                task.progress_percent = 30
+            else:
+                task.current_stage = "complete"
+                task.progress_percent = 100
             task.completed_at = datetime.now()
             local_db.commit()
 
-            logger.info(f"[Upload] 任务 {task_id} 状态已更新为 completed，report_id={report_id}")
+            logger.info(
+                f"[Upload] 任务 {task_id} 状态已更新为 completed，report_id={report_id}，"
+                f"待确认项={len(pending_confirmations)}"
+            )
             # 发送完成事件
             _emit_complete_event(task_id, report_id)
         else:
@@ -160,7 +162,7 @@ async def real_processing(task_id: int, db: Session):
 
 def _run_analysis_in_thread(
     task_id: int,
-    file_path: str,
+    file_entries: list,
     progress_callback,
 ) -> dict:
     """
@@ -172,9 +174,10 @@ def _run_analysis_in_thread(
     service = AnalysisService(db=None)  # 内部自动创建 Session
     return service.start_analysis(
         task_id=task_id,
-        file_path=file_path,
+        file_path=file_entries[0]["file_path"] if file_entries else "",
         report_type="standard",
         progress_callback=progress_callback,
+        file_entries=file_entries,
     )
 
 
@@ -392,6 +395,21 @@ def _set_task_failed(task_id: int, db: Session, error_message: str):
         db.commit()
 
 
+def _release_processing_task(task_id: int):
+    """标记该任务的后台处理已结束（保留 events 供 SSE 读取，但允许再次触发处理）。"""
+    entry = processing_tasks.get(task_id)
+    if entry is not None:
+        entry["running"] = False
+
+
+async def _run_processing(process_fn, task_id: int, db: Session):
+    """后台处理包装：无论成功/失败都释放 running 标记，避免任务无法重跑。"""
+    try:
+        await process_fn(task_id, db)
+    finally:
+        _release_processing_task(task_id)
+
+
 # ============================================================================
 # 路由定义
 # ============================================================================
@@ -507,6 +525,8 @@ async def get_task_files(task_id: int, current_user: User = Depends(get_current_
             "statement_type_hint": f.statement_type_hint,
             "parse_status": f.parse_status,
             "parse_confidence": f.parse_confidence,
+            "parse_error": f.parse_error,
+            "sheet_count": f.sheet_count,
             "uploaded_at": f.uploaded_at.isoformat() if f.uploaded_at else ""
         } for f in files]
     })
@@ -533,17 +553,27 @@ async def process_task(task_id: int, current_user: User = Depends(get_current_us
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
 
-    if task_id in processing_tasks:
+    running_entry = processing_tasks.get(task_id)
+    if running_entry and running_entry.get("running"):
         return success_response({"task_id": task_id, "status": "already_processing"})
 
-    processing_tasks[task_id] = {"events": []}
+    # 同步置为处理中：保证 process 返回后状态查询不会读到上一轮的 completed
+    task.task_status = "processing"
+    task.current_stage = "parsing"
+    task.progress_percent = 0
+    task.error_message = None
+    if not task.started_at:
+        task.started_at = datetime.now()
+    db.commit()
+
+    processing_tasks[task_id] = {"events": [], "running": True}
 
     # 根据配置选择处理模式
     if settings.USE_REAL_ENGINE:
-        asyncio.create_task(real_processing(task_id, db))
+        asyncio.create_task(_run_processing(real_processing, task_id, db))
         mode = "real"
     else:
-        asyncio.create_task(simulate_processing(task_id, db))
+        asyncio.create_task(_run_processing(simulate_processing, task_id, db))
         mode = "simulate"
 
     return success_response({
@@ -595,7 +625,23 @@ async def get_task(task_id: int, current_user: User = Depends(get_current_user),
     files = db.query(UploadFileModel).filter(
         UploadFileModel.task_id == task_id,
         UploadFileModel.is_deleted == False
+    ).order_by(UploadFileModel.id.asc()).all()
+
+    # C3：存在失败文件时显式返回 has_file_errors，避免前端误判为全部成功
+    has_file_errors = any((f.parse_status or "") == "failed" for f in files)
+
+    # C4：同类型报表冲突等需人工确认的项，持久化在 conflict_items
+    conflict_rows = db.query(ConflictItem).filter(
+        ConflictItem.task_id == task_id,
+        ConflictItem.is_resolved == False,
+        ConflictItem.conflict_type == "duplicate_statement_type",
     ).all()
+    pending_confirmations = [{
+        "conflict_id": c.id,
+        "conflict_type": c.conflict_type,
+        "description": c.description,
+        "source_statements": c.source_statements,
+    } for c in conflict_rows]
 
     return success_response({
         "task_id": task.id,
@@ -608,6 +654,8 @@ async def get_task(task_id: int, current_user: User = Depends(get_current_user),
         "current_stage": task.current_stage,
         "progress_percent": task.progress_percent,
         "error_message": task.error_message,
+        "has_file_errors": has_file_errors,
+        "pending_confirmations": pending_confirmations,
         "started_at": task.started_at.isoformat() if task.started_at else "",
         "completed_at": task.completed_at.isoformat() if task.completed_at else "",
         "created_at": task.created_at.isoformat() if task.created_at else "",
@@ -619,6 +667,8 @@ async def get_task(task_id: int, current_user: User = Depends(get_current_user),
             "statement_type_hint": f.statement_type_hint,
             "parse_status": f.parse_status,
             "parse_confidence": f.parse_confidence,
+            "parse_error": f.parse_error,
+            "sheet_count": f.sheet_count,
             "uploaded_at": f.uploaded_at.isoformat() if f.uploaded_at else ""
         } for f in files]
     })

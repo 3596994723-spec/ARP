@@ -259,6 +259,7 @@ async def get_statements(task_id: int, current_user: User = Depends(get_current_
         statements_data = [{
             "statement_id": s.id,
             "task_id": s.task_id,
+            "file_id": s.file_id,
             "statement_type": s.statement_type,
             "statement_name": s.statement_name,
             "period_type": s.period_type,

@@ -79,6 +79,13 @@ STAGES = [
     {"key": "saving", "name": "保存数据", "weight": 10},
 ]
 
+# 报表类型中文名（用于同类型冲突提示）
+STATEMENT_TYPE_LABELS = {
+    "balance_sheet": "资产负债表",
+    "income_statement": "利润表",
+    "cash_flow_statement": "现金流量表",
+}
+
 
 # ============================================================================
 # 财务分析服务
@@ -194,15 +201,19 @@ class AnalysisService:
         file_path: str,
         report_type: str = "standard",
         progress_callback: Optional[ProgressCallback] = None,
+        file_entries: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """
         启动全流程财务分析
 
         Args:
             task_id: 任务ID
-        file_path: 财务报表文件路径
+            file_path: 财务报表文件路径（未传 file_entries 时的单文件兼容入口）
             report_type: 报告类型 standard/detailed/brief
             progress_callback: 进度回调函数
+            file_entries: 多文件入口，元素形如
+                {"file_id": int, "file_path": str, "file_name": str}；
+                传入时按文件逐个解析，失败文件互相隔离。
 
         Returns:
             分析结果字典，包含各阶段状态
@@ -217,6 +228,7 @@ class AnalysisService:
 
         db = self._get_db()
         own_db = self._db is None
+        entries = self._normalize_file_entries(file_entries, file_path)
 
         import time
         t_total_start = time.time()
@@ -226,45 +238,77 @@ class AnalysisService:
             # 更新任务状态为处理中
             self._update_task_status(db, task_id, "parsing", 5, "正在解析财务报表...")
 
-            # 创建 "生成中" 状态的报告记录，使报告列表可以实时显示分析进度
-            _create_generating_report(db, task_id)
-
-            # ========== 阶段1：解析报表 ==========
+            # ========== 阶段1：逐文件解析（单文件失败隔离） ==========
             t_parse_start = time.time()
             self._report_progress(progress_callback, "parsing", 5, "开始解析财务报表...")
-            parse_result = self._parser.parse_file(file_path)
-            result["stage_results"]["parsing"] = {
-                "success": parse_result.success,
-                "statements_count": len(parse_result.statements),
-                "error": parse_result.error_message,
-            }
 
-            if not parse_result.success:
-                self._update_task_status(
-                    db, task_id, "failed", 0,
-                    f"报表解析失败: {parse_result.error_message}"
-                )
-                result["error_message"] = parse_result.error_message
-                # 传递诊断报告和额外信息
-                if parse_result.diagnostic:
-                    result["diagnostic"] = parse_result.diagnostic
-                if parse_result.extra:
-                    result["parse_extra"] = parse_result.extra
-                return result
+            # 整任务重跑：本轮开始前按任务清理一次旧结果
+            # （含历史遗留的 file_id 为 NULL 的旧语句，避免新旧重复混入报告）
+            self._clear_task_results(db, task_id)
+
+            parsed_statements, parsed_files, file_errors = self._parse_all_files(
+                db, task_id, entries, progress_callback
+            )
 
             t_parse_cost = time.time() - t_parse_start
             stage_timings["parsing"] = round(t_parse_cost, 3)
-            logger.info(f"[Analysis] 任务 {task_id} 阶段1-报表解析完成，耗时 {t_parse_cost:.3f}s，{len(parse_result.statements)} 张报表")
+            result["stage_results"]["parsing"] = {
+                "success": bool(parsed_statements),
+                "statements_count": len(parsed_statements),
+                "files_total": len(entries),
+                "files_failed": len(file_errors),
+                "errors": [e["error"] for e in file_errors],
+            }
+            logger.info(
+                f"[Analysis] 任务 {task_id} 阶段1-报表解析完成，耗时 {t_parse_cost:.3f}s，"
+                f"文件 {len(entries)} 个（失败 {len(file_errors)}），报表 {len(parsed_statements)} 张"
+            )
+
+            if not parsed_statements:
+                message = "所有文件均解析失败"
+                if file_errors:
+                    message += "：" + "; ".join(
+                        f"{e['file_name']}: {e['error']}" for e in file_errors[:3]
+                    )
+                self._update_task_status(db, task_id, "failed", 0, message)
+                result["error_message"] = message
+                return result
 
             self._report_progress(progress_callback, "parsing", 20, "报表解析完成")
             self._update_task_status(db, task_id, "parsing", 20, "报表解析完成")
 
-            # 保存解析结果到数据库
-            t_save_parse_start = time.time()
-            self._save_parse_result(db, task_id, parse_result)
-            t_save_parse_cost = time.time() - t_save_parse_start
-            stage_timings["save_parsing"] = round(t_save_parse_cost, 3)
-            logger.info(f"[Analysis] 任务 {task_id} 解析数据保存完成，耗时 {t_save_parse_cost:.3f}s")
+            # ========== 汇总前拦截：同类型报表重复，无法判断主版本 ==========
+            duplicate_conflicts = self._detect_duplicate_statement_types(
+                db, task_id, parsed_files
+            )
+            if duplicate_conflicts:
+                description = duplicate_conflicts[0]["description"]
+                self._mark_task_awaiting_confirmation(db, task_id, description)
+                self._report_progress(
+                    progress_callback, "parsing", 30,
+                    "检测到同类型报表，已暂缓指标汇总与报告生成，待人工确认"
+                )
+                logger.warning(
+                    f"[Analysis] 任务 {task_id} 检测到同类型报表冲突，已拦截汇总：{description}"
+                )
+                result["success"] = True
+                result["pending_confirmations"] = duplicate_conflicts
+                result["stage_results"]["conflict"] = {
+                    "success": True,
+                    "conflicts_count": len(duplicate_conflicts),
+                    "description": description,
+                }
+                result["summary"] = {"metrics_count": 0, "report_words": 0}
+                return result
+
+            # 合并各文件解析结果，供后续计算/校验/报告使用
+            parse_result = ParseResult(
+                statements=parsed_statements,
+                success=True,
+                file_path=entries[0]["file_path"] if entries else "",
+            )
+            stage_timings["save_parsing"] = 0
+            logger.info(f"[Analysis] 任务 {task_id} 解析数据已按文件落库")
             self._report_progress(progress_callback, "parsing", 25, "解析数据已保存")
 
             # P2-7 从解析报表识别报告期并回填，避免沿用创建任务时的默认值(如"2025年度")
@@ -427,6 +471,9 @@ class AnalysisService:
                 self._report_progress(progress_callback, "articulation", 75, "校验数据已保存")
 
             # ========== 阶段4：生成报告 ==========
+            # 通过同类型冲突拦截后才创建 "生成中" 报告记录，
+            # 避免被拦截的任务在报告列表中出现静默生成的占位报告。
+            _create_generating_report(db, task_id)
             self._report_progress(progress_callback, "report", 80, "生成财务分析报告...")
             self._update_task_status(db, task_id, "generating", 80, "正在生成财务分析报告...")
 
@@ -639,11 +686,243 @@ class AnalysisService:
             logger.warning(f"[Analysis] 更新任务状态失败: {e}")
 
     # ------------------------------------------------------------------------
+    # 多文件解析 / 文件级状态 / 同类型冲突拦截
+    # ------------------------------------------------------------------------
+
+    @staticmethod
+    def _normalize_file_entries(
+        file_entries: Optional[List[Dict[str, Any]]],
+        file_path: Optional[str],
+    ) -> List[Dict[str, Any]]:
+        """统一多文件入口；未传 file_entries 时退化为单文件（向后兼容）。"""
+        if file_entries:
+            entries = []
+            for entry in file_entries:
+                path = entry.get("file_path")
+                if not path:
+                    continue
+                entries.append({
+                    "file_id": entry.get("file_id"),
+                    "file_path": path,
+                    "file_name": entry.get("file_name") or os.path.basename(path),
+                })
+            if entries:
+                return entries
+        if file_path:
+            return [{
+                "file_id": None,
+                "file_path": file_path,
+                "file_name": os.path.basename(file_path),
+            }]
+        return []
+
+    def _parse_all_files(
+        self,
+        db: Session,
+        task_id: int,
+        entries: List[Dict[str, Any]],
+        progress_callback: Optional[ProgressCallback],
+    ):
+        """逐文件解析：单个文件失败只记录该文件状态，不阻断其他文件。"""
+        parsed_statements: List[ParsedStatement] = []
+        parsed_files: List[Any] = []
+        file_errors: List[Dict[str, Any]] = []
+        total = max(len(entries), 1)
+
+        for idx, entry in enumerate(entries):
+            self._report_progress(
+                progress_callback,
+                "parsing",
+                5 + int(15 * (idx + 1) / total),
+                f"正在解析文件 {idx + 1}/{total}：{entry['file_name']}",
+            )
+
+            try:
+                parse_result = self._parser.parse_file(entry["file_path"])
+            except Exception as e:  # 解析器异常同样按文件隔离
+                logger.error(
+                    f"[Analysis] 任务 {task_id} 文件解析异常: {entry['file_path']}, {e}",
+                    exc_info=True,
+                )
+                parse_result = None
+                error_message = f"解析异常: {e}"
+            else:
+                error_message = parse_result.error_message or "未识别到财务报表结构"
+
+            if parse_result is not None and parse_result.success and parse_result.statements:
+                self._save_parse_result(
+                    db, task_id, parse_result, file_id=entry["file_id"]
+                )
+                self._update_file_parse_state(
+                    db, entry["file_id"], "parsed", parse_result=parse_result
+                )
+                parsed_statements.extend(parse_result.statements)
+                parsed_files.append((entry, parse_result))
+            else:
+                self._update_file_parse_state(
+                    db, entry["file_id"], "failed", error=error_message
+                )
+                file_errors.append({
+                    "file_id": entry["file_id"],
+                    "file_name": entry["file_name"],
+                    "error": error_message,
+                })
+                logger.warning(
+                    f"[Analysis] 任务 {task_id} 文件解析失败（已隔离）: "
+                    f"{entry['file_name']}: {error_message}"
+                )
+
+        return parsed_statements, parsed_files, file_errors
+
+    def _update_file_parse_state(
+        self,
+        db: Session,
+        file_id: Optional[int],
+        status: str,
+        parse_result: Optional[ParseResult] = None,
+        error: Optional[str] = None,
+    ) -> None:
+        """回写单个上传文件的解析状态 / 置信度 / sheet 数 / 错误信息。"""
+        if file_id is None:
+            return
+        file_obj = db.query(UploadFile).filter(UploadFile.id == file_id).first()
+        if not file_obj:
+            logger.warning(f"[Analysis] 未找到上传文件记录: file_id={file_id}")
+            return
+        try:
+            file_obj.parse_status = status
+            if parse_result is not None:
+                confidence = parse_result.parse_confidence or 0.0
+                file_obj.parse_confidence = (
+                    round(confidence * 100, 2) if 0 < confidence <= 1 else confidence
+                )
+                file_obj.sheet_count = len(
+                    {s.sheet_name for s in parse_result.statements if s.sheet_name}
+                ) or None
+                file_obj.parse_error = None
+            if error:
+                file_obj.parse_error = str(error)[:2000]
+            db.commit()
+        except Exception as e:
+            db.rollback()
+            logger.warning(f"[Analysis] 回写文件解析状态失败 file_id={file_id}: {e}")
+
+    def _clear_task_results(self, db: Session, task_id: int) -> None:
+        """整任务重跑：本轮开始前按任务清理一次旧结果（不触碰 Report 历史）。"""
+        db.query(ConflictItem).filter(ConflictItem.task_id == task_id).delete(
+            synchronize_session=False
+        )
+        db.query(FinancialItem).filter(FinancialItem.task_id == task_id).delete(
+            synchronize_session=False
+        )
+        db.query(Statement).filter(Statement.task_id == task_id).delete(
+            synchronize_session=False
+        )
+        db.query(MetricsResult).filter(MetricsResult.task_id == task_id).delete(
+            synchronize_session=False
+        )
+        db.query(AuditResult).filter(AuditResult.task_id == task_id).delete(
+            synchronize_session=False
+        )
+        db.commit()
+
+    def _detect_duplicate_statement_types(
+        self,
+        db: Session,
+        task_id: int,
+        parsed_files: List[Any],
+    ) -> List[Dict[str, Any]]:
+        """汇总前拦截：同类型报表来自多个文件时，不猜主版本，落 ConflictItem 待确认。"""
+        per_type: Dict[str, List[Any]] = {}
+        for entry, parse_result in parsed_files:
+            for stmt in parse_result.statements:
+                per_type.setdefault(stmt.statement_type, []).append((entry, stmt))
+
+        conflicts: List[Dict[str, Any]] = []
+        for statement_type, items in per_type.items():
+            file_ids = {
+                entry.get("file_id")
+                for entry, _ in items
+                if entry.get("file_id") is not None
+            }
+            # 同一文件内的多张同类型报表（续表等）不视为重复文件
+            if len(file_ids) < 2:
+                continue
+
+            label = STATEMENT_TYPE_LABELS.get(statement_type, statement_type)
+            sources: List[Dict[str, Any]] = []
+            seen_files = set()
+            for entry, stmt in items:
+                fid = entry.get("file_id")
+                if fid in seen_files:
+                    continue
+                seen_files.add(fid)
+                sources.append({
+                    "file_id": fid,
+                    "file_name": entry.get("file_name"),
+                    "statement_type": statement_type,
+                    "sheet_name": stmt.sheet_name,
+                })
+
+            description = (
+                f"检测到 {len(sources)} 份同类型报表（{label}），无法自动判断主版本，"
+                f"已暂缓指标汇总与报告生成，待确认文件 id："
+                + "、".join(str(s["file_id"]) for s in sources)
+            )
+            db.add(ConflictItem(
+                task_id=task_id,
+                conflict_type="duplicate_statement_type",
+                severity_level="high",
+                subject_name=label,
+                description=description,
+                is_resolved=False,
+                source_statements=sources,
+                data_source_info={
+                    "statement_type": statement_type,
+                    "file_ids": [s["file_id"] for s in sources],
+                },
+                detection_method="同类型报表重复检测（汇总前拦截）",
+                data_quality_level="warning",
+                verification_status="needs_review",
+            ))
+            conflicts.append({
+                "conflict_type": "duplicate_statement_type",
+                "statement_type": statement_type,
+                "statement_name": label,
+                "description": description,
+                "source_statements": sources,
+            })
+
+        if conflicts:
+            db.commit()
+        return conflicts
+
+    def _mark_task_awaiting_confirmation(
+        self, db: Session, task_id: int, description: str
+    ) -> None:
+        """任务流程结束但被冲突拦截：completed + awaiting_confirmation，等待人工确认。"""
+        try:
+            task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
+            if task:
+                task.task_status = "completed"
+                task.current_stage = "awaiting_confirmation"
+                task.progress_percent = 30
+                task.completed_at = datetime.now()
+                task.error_message = description
+                db.commit()
+        except Exception as e:
+            logger.warning(f"[Analysis] 更新任务待确认状态失败: {e}")
+
+    # ------------------------------------------------------------------------
     # 数据保存
     # ------------------------------------------------------------------------
 
     def _save_parse_result(
-        self, db: Session, task_id: int, parse_result: ParseResult
+        self,
+        db: Session,
+        task_id: int,
+        parse_result: ParseResult,
+        file_id: Optional[int] = None,
     ) -> None:
         """
         保存解析结果到数据库
@@ -652,16 +931,37 @@ class AnalysisService:
             db: 数据库会话
             task_id: 任务ID
             parse_result: 解析结果
+            file_id: 来源文件ID，回填到 Statement.file_id 以便结论溯源
         """
-        # 先清除该任务旧的解析数据
-        db.query(FinancialItem).filter(FinancialItem.task_id == task_id).delete()
-        db.query(Statement).filter(Statement.task_id == task_id).delete()
+        # 只清理该文件相关的旧解析数据；整任务级清理由 _clear_task_results 在流程开始完成
+        if file_id is None:
+            stmt_ids = [
+                row[0] for row in db.query(Statement.id).filter(
+                    Statement.task_id == task_id,
+                    Statement.file_id.is_(None),
+                ).all()
+            ]
+        else:
+            stmt_ids = [
+                row[0] for row in db.query(Statement.id).filter(
+                    Statement.task_id == task_id,
+                    Statement.file_id == file_id,
+                ).all()
+            ]
+        if stmt_ids:
+            db.query(FinancialItem).filter(
+                FinancialItem.statement_id.in_(stmt_ids)
+            ).delete(synchronize_session=False)
+            db.query(Statement).filter(
+                Statement.id.in_(stmt_ids)
+            ).delete(synchronize_session=False)
         db.commit()
 
         for parsed_stmt in parse_result.statements:
             # 创建Statement记录
             stmt = Statement(
                 task_id=task_id,
+                file_id=file_id,
                 statement_type=parsed_stmt.statement_type,
                 statement_name=parsed_stmt.statement_name,
                 sheet_name=parsed_stmt.sheet_name,

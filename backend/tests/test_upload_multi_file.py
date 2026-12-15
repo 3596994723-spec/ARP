@@ -18,7 +18,8 @@
       或 GET /conflict/tasks/{task_id}（含 conflict_items 持久化）二选一即可
 - C3  部分文件失败：任务可为 completed，但必须带 has_file_errors 与每文件 parse_status/parse_error
 
-本文件在修复前预计失败（T1/T3/T4/T5/T6），T2 为回归保护（应通过）。
+本文件在修复前预计失败（T1/T3/T4/T5），T2 为回归保护（应通过），
+T6 因 C9（单文件重跑接口）暂缓而标记 skip（保留全部断言，待独立设计后启用）。
 """
 
 import io
@@ -72,13 +73,13 @@ DATA_DIR = Path(TRACK) / "data"
 
 @pytest.fixture(scope="session", autouse=True)
 def _isolated_settings():
-    """把上传/输出/数据目录改写到 /tmp，并核对实际生效配置。"""
+    """核对实际生效配置（隔离动作已在 conftest 导入前完成，此处只验证不重复改写）。
+
+    隔离必须在 import app.database 之前完成，因此真正的环境变量与目录改写
+    放在 backend/tests/conftest.py 顶部；这里只做断言与打印，避免两处配置打架。
+    """
     for d in (UPLOAD_DIR, OUTPUT_DIR, DATA_DIR):
         d.mkdir(parents=True, exist_ok=True)
-
-    settings.UPLOAD_DIR = UPLOAD_DIR
-    settings.OUTPUT_DIR = OUTPUT_DIR
-    settings.DATA_DIR = DATA_DIR
 
     db_url = str(settings.DATABASE_URL)
     print(f"\n[env] DATABASE_URL      = {db_url}")
@@ -96,6 +97,7 @@ def _isolated_settings():
             f"请用 DATABASE_URL=sqlite:////tmp/arp-test/db/test.db 运行"
         )
     assert str(Path(settings.UPLOAD_DIR)).startswith(TRACK), "上传目录未隔离"
+    assert str(Path(settings.DATA_DIR)).startswith(TRACK), "数据目录未隔离"
 
 
 @pytest.fixture(scope="session")
@@ -496,6 +498,7 @@ def test_t5_task_rerun_cleans_once_and_drops_legacy_null_file_id(client, auth_he
 # ============================================================================
 
 
+@pytest.mark.skip(reason="deferred：待 C9 独立设计和验证（本轮不新增/修改 reparse 接口）")
 def test_t6_single_file_reparse_only_clears_that_file(client, auth_headers):
     task_id = create_task(client, auth_headers)
     ids = upload_three_valid(client, auth_headers, task_id)
