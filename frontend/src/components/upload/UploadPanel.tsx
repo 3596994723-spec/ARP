@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
-import { Upload, FileText, X, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
+import { Upload, FileText, X, CheckCircle2, AlertCircle, Loader2, AlertTriangle, RefreshCw } from 'lucide-react';
 import { useUploadStore } from '@/stores/useUploadStore';
 import clsx from 'clsx';
 import { formatFileSize } from '@/utils/format';
@@ -14,7 +14,16 @@ const isValidFileType = (file: File): boolean => {
 };
 
 function UploadPanel() {
-  const { files, addFile, removeFile, startProcessing, taskStatus } = useUploadStore();
+  const {
+    files,
+    addFile,
+    removeFile,
+    startProcessing,
+    taskStatus,
+    hasFileErrors,
+    pendingConfirmations,
+    refreshTaskState,
+  } = useUploadStore();
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -94,9 +103,69 @@ function UploadPanel() {
   };
 
   const canStartProcessing = files.length > 0 && taskStatus !== 'parsing' && taskStatus !== 'analyzing' && taskStatus !== 'generating';
+  const hasPendingConfirmations = pendingConfirmations.length > 0;
+
+  const parsedCount = files.filter((f) => f.parse_status === 'parsed').length;
+  const failedCount = files.filter((f) => f.parse_status === 'failed').length;
+  const hasFailures = failedCount > 0 || hasFileErrors;
+  const parseSummary = hasFailures
+    ? failedCount > 0 && parsedCount > 0
+      ? { text: `部分文件失败（${failedCount}/${files.length}）`, tone: 'warning' as const }
+      : failedCount > 0
+        ? { text: `全部文件解析失败（${failedCount}/${files.length}）`, tone: 'danger' as const }
+        : { text: '部分文件解析异常', tone: 'warning' as const }
+    : { text: '全部解析成功', tone: 'success' as const };
 
   return (
     <div className="space-y-4">
+      {/* 待确认冲突：暂停生成并引导处理 */}
+      {hasPendingConfirmations && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-semibold text-amber-800">检测到待确认冲突，报告生成已暂停</p>
+              <p className="text-xs text-amber-700 mt-1">请先确认或处理以下冲突，再重新生成报告。</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => refreshTaskState()}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-amber-700 bg-white border border-amber-200 rounded-lg hover:bg-amber-50 transition-colors flex-shrink-0"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              刷新状态
+            </button>
+          </div>
+          <ul className="mt-3 space-y-2">
+            {pendingConfirmations.map((item, idx) => (
+              <li key={`${item.conflict_type}-${idx}`} className="rounded-lg bg-white/80 border border-amber-100 p-3">
+                <p className="text-sm font-medium text-slate-800">{item.conflict_type || '待确认冲突'}</p>
+                {item.description && (
+                  <p className="text-xs text-slate-600 mt-0.5">{item.description}</p>
+                )}
+                {item.source_statements?.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                    <span className="text-xs text-slate-400">涉及文件</span>
+                    {item.source_statements.map((source) => (
+                      <span
+                        key={`${source.file_id}-${source.statement_type}`}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-50 border border-slate-200 text-xs text-slate-600"
+                      >
+                        <FileText className="w-3 h-3 text-slate-400" />
+                        {source.file_name}
+                        {source.statement_type && (
+                          <span className="text-slate-400">· {source.statement_type}</span>
+                        )}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {/* 上传区域 */}
       <div
         onClick={handleClick}
@@ -138,14 +207,34 @@ function UploadPanel() {
       {/* 文件列表 */}
       {files.length > 0 && (
         <div className="space-y-2">
-          <div className="flex items-center justify-between px-1">
-            <span className="text-sm font-medium text-slate-600">
-              已上传 {files.length} 个文件
-            </span>
+          <div className="flex items-center justify-between px-1 gap-2">
+            <div className="flex items-center gap-2 flex-wrap min-w-0">
+              <span className="text-sm font-medium text-slate-600">
+                已上传 {files.length} 个文件
+              </span>
+              <span
+                className={clsx(
+                  'inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-xs font-medium',
+                  parseSummary.tone === 'success' && 'bg-emerald-50 text-emerald-700 border-emerald-200',
+                  parseSummary.tone === 'warning' && 'bg-amber-50 text-amber-700 border-amber-200',
+                  parseSummary.tone === 'danger' && 'bg-red-50 text-red-700 border-red-200'
+                )}
+              >
+                {parseSummary.tone !== 'success' && <AlertCircle className="w-3 h-3" />}
+                {parseSummary.text}
+              </span>
+            </div>
             {canStartProcessing && (
               <button
                 onClick={() => startProcessing()}
-                className="px-4 py-1.5 text-sm font-medium text-white bg-primary-500 rounded-lg hover:bg-primary-600 transition-colors"
+                disabled={hasPendingConfirmations}
+                title={hasPendingConfirmations ? '请先处理待确认冲突' : undefined}
+                className={clsx(
+                  'px-4 py-1.5 text-sm font-medium text-white rounded-lg transition-colors',
+                  hasPendingConfirmations
+                    ? 'bg-slate-300 cursor-not-allowed'
+                    : 'bg-primary-500 hover:bg-primary-600'
+                )}
               >
                 开始生成报告
               </button>
@@ -164,12 +253,29 @@ function UploadPanel() {
                   <p className="text-sm font-medium text-slate-700 truncate">
                     {file.original_filename}
                   </p>
-                  <div className="flex items-center gap-2 mt-0.5">
+                  <div className="flex items-center gap-2 mt-0.5 flex-wrap">
                     <span className="text-xs text-slate-400">
                       {formatFileSize(file.file_size)}
                     </span>
                     <span className="text-xs text-slate-300">•</span>
-                    <span className="text-xs text-slate-500">{getStatusText(file.parse_status)}</span>
+                    <span
+                      className={clsx(
+                        'text-xs',
+                        file.parse_status === 'failed'
+                          ? 'text-red-500 font-medium'
+                          : file.parse_status === 'parsed'
+                            ? 'text-emerald-600'
+                            : 'text-slate-500'
+                      )}
+                    >
+                      {getStatusText(file.parse_status)}
+                    </span>
+                    {file.sheet_count !== null && file.sheet_count !== undefined && (
+                      <>
+                        <span className="text-xs text-slate-300">•</span>
+                        <span className="text-xs text-slate-500">{file.sheet_count} 个工作表</span>
+                      </>
+                    )}
                     {file.parse_confidence !== null && file.parse_confidence !== undefined && (
                       <>
                         <span className="text-xs text-slate-300">•</span>
@@ -179,6 +285,11 @@ function UploadPanel() {
                       </>
                     )}
                   </div>
+                  {file.parse_status === 'failed' && file.parse_error && (
+                    <p className="text-xs text-red-500 mt-1 break-words" title={file.parse_error}>
+                      {file.parse_error}
+                    </p>
+                  )}
                 </div>
                 <button
                   onClick={(e) => {

@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Download, Share2, X, Menu, List, Pencil, Check, FileText, ChevronDown, FileDown, FileType } from 'lucide-react';
+import { ArrowLeft, Download, Share2, X, Menu, List, Pencil, Check, FileText, ChevronDown, FileDown, FileType, AlertTriangle } from 'lucide-react';
 import { useReportStore } from '@/stores/useReportStore';
 import CitationDrawer from '@/components/report/CitationDrawer';
 import ReportTocTree from '@/components/report/ReportTocTree';
@@ -15,6 +15,7 @@ import { exportReportAsHtml, shareReport } from '@/utils/export';
 import { useUIStore } from '@/stores/useUIStore';
 import { exportReport as exportReportApi } from '@/api/report';
 import clsx from 'clsx';
+import { getValidityMeta } from '@/utils/reportValidity';
 
 /**
  * 清洗文本中的 Markdown 标记、乱码和占位符
@@ -302,6 +303,8 @@ function ReportDetailView() {
   };
 
   const chapters = currentReport?.chapters || [];
+  const validity = getValidityMeta(currentReport?.validity_status, currentReport?.is_current);
+  const isReadOnly = !!currentReport?.read_only;
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
@@ -360,13 +363,15 @@ function ReportDetailView() {
                       <span className="truncate">
                         {unescapeText(currentReport?.report_title || currentReport?.title || '加载中...')}
                       </span>
-                      <button
-                        onClick={handleStartEditTitle}
-                        className="p-1 text-slate-400 hover:text-primary-500 hover:bg-slate-100 rounded transition-colors flex-shrink-0"
-                        title="编辑报告名称"
-                      >
-                        <Pencil className="w-4 h-4" />
-                      </button>
+                      {!isReadOnly && (
+                        <button
+                          onClick={handleStartEditTitle}
+                          className="p-1 text-slate-400 hover:text-primary-500 hover:bg-slate-100 rounded transition-colors flex-shrink-0"
+                          title="编辑报告名称"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                      )}
                     </span>
                   )}
                 </h1>
@@ -390,9 +395,16 @@ function ReportDetailView() {
                       </span>
                     </>
                   )}
-                  <Badge variant="success" dot>
-                    已生成
-                  </Badge>
+                  {validity ? (
+                    <Badge variant={validity.tone === 'warning' ? 'warning' : 'default'} dot>
+                      {validity.label}
+                    </Badge>
+                  ) : (
+                    <Badge variant="success" dot>
+                      已生成
+                    </Badge>
+                  )}
+                  {isReadOnly && <Badge variant="default">只读</Badge>}
                 </div>
               </div>
             </div>
@@ -467,6 +479,7 @@ function ReportDetailView() {
             chapterCount={currentReport?.chapter_count}
             metricCount={currentReport?.metric_count}
             conflictCount={currentReport?.conflict_count}
+            countsSource={currentReport?.counts_source}
             onChapterClick={handleChapterClick}
             onSectionClick={handleSectionClick}
             onToggleExpand={toggleChapterExpand}
@@ -497,6 +510,7 @@ function ReportDetailView() {
               chapterCount={currentReport?.chapter_count}
               metricCount={currentReport?.metric_count}
               conflictCount={currentReport?.conflict_count}
+            countsSource={currentReport?.counts_source}
               onChapterClick={handleChapterClick}
               onSectionClick={handleSectionClick}
               onToggleExpand={toggleChapterExpand}
@@ -534,6 +548,20 @@ function ReportDetailView() {
               </div>
             ) : chapters.length > 0 ? (
               <div className="space-y-6 md:space-y-8">
+                {/* 失效报告提示 */}
+                {currentReport?.invalid_reason && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 flex items-start gap-3">
+                    <AlertTriangle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-amber-800">
+                        {validity?.status === 'superseded' ? '该报告为历史版本，仅可查看' : '该报告已失效，仅可查看'}
+                      </p>
+                      <p className="text-xs text-amber-700 mt-1">
+                        失效原因：{currentReport.invalid_reason}
+                      </p>
+                    </div>
+                  </div>
+                )}
                 {/* Report summary card */}
                 <ReportSummaryCard
                   companyName={currentReport?.company_name}
@@ -542,6 +570,7 @@ function ReportDetailView() {
                   chapterCount={currentReport?.chapter_count || chapters.length}
                   metricCount={currentReport?.metric_count}
                   conflictCount={currentReport?.conflict_count}
+                  countsSource={currentReport?.counts_source}
                   generatedAt={currentReport?.generated_at}
                 />
 

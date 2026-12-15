@@ -1,6 +1,7 @@
 import { ChevronDown, ChevronRight, BookOpen, FileText, BarChart3, AlertTriangle, X } from 'lucide-react';
-import type { ReportChapter } from '@/types';
+import type { ReportChapter, CountsSource } from '@/types';
 import { unescapeText } from '@/utils/format';
+import { formatCountValue } from '@/utils/reportValidity';
 import clsx from 'clsx';
 
 interface ReportTocTreeProps {
@@ -10,8 +11,9 @@ interface ReportTocTreeProps {
   expandedChapters: Set<string>;
   loading?: boolean;
   chapterCount?: number;
-  metricCount?: number;
-  conflictCount?: number;
+  metricCount?: number | null;
+  conflictCount?: number | null;
+  countsSource?: CountsSource;
   onChapterClick: (chapterNo: string) => void;
   onSectionClick: (chapterNo: string, sectionNo: string) => void;
   onToggleExpand: (chapterNo: string) => void;
@@ -28,6 +30,7 @@ function ReportTocTree({
   chapterCount,
   metricCount,
   conflictCount,
+  countsSource,
   onChapterClick,
   onSectionClick,
   onToggleExpand,
@@ -185,14 +188,14 @@ function ReportTocTree({
                   <BarChart3 className="w-3.5 h-3.5" />
                   指标
                 </span>
-                <span className="font-medium text-slate-700">{metricCount ?? 0}</span>
+                <span className="font-medium text-slate-700">{formatCountValue(metricCount, countsSource)}</span>
               </div>
               <div className="flex items-center justify-between text-sm">
                 <span className="text-slate-500 flex items-center gap-1.5">
                   <AlertTriangle className="w-3.5 h-3.5" />
                   冲突
                 </span>
-                <span className="font-medium text-slate-700">{conflictCount ?? 0}</span>
+                <span className="font-medium text-slate-700">{formatCountValue(conflictCount, countsSource)}</span>
               </div>
             </div>
           </div>
