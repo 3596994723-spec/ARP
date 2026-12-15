@@ -59,7 +59,7 @@ const stats = [
 
 function HomeView() {
   const navigate = useNavigate();
-  const { showProgress, taskStatus, currentTaskId, currentReportId, initDemoTask } = useUploadStore();
+  const { showProgress, taskStatus, currentTaskId, currentReportId, initDemoTask, pendingConfirmations } = useUploadStore();
   const { fetchReportList } = useReportStore();
   const { riskReportList, fetchRiskReportList } = useRiskReportStore();
   const { isAuthenticated } = useAuthStore();
@@ -102,7 +102,7 @@ function HomeView() {
         )}
 
         {/* Hero / 上传区域（未处理或已完成时显示） */}
-        {(!showProgress || taskStatus === 'completed') && (
+        {(!showProgress || taskStatus === 'completed' || pendingConfirmations.length > 0) && (
           <section className="grid gap-6 md:gap-8 items-start lg:grid-cols-5">
             {/* Left - 介绍 + 使用流程 */}
             <div className="lg:col-span-2 space-y-4 md:space-y-6">

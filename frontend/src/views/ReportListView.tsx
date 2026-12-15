@@ -12,10 +12,11 @@ import { useRiskReportStore } from '@/stores/useRiskReportStore';
 import { useUIStore } from '@/stores/useUIStore';
 import EmptyState from '@/components/common/EmptyState';
 import Skeleton from '@/components/common/Skeleton';
-import type { RiskLevel } from '@/types';
+import type { RiskLevel, ReportValidityStatus } from '@/types';
 import clsx from 'clsx';
 import ReportComparePanel from '@/components/report/ReportComparePanel';
 import { formatDate } from '@/utils/format';
+import { getValidityMeta, formatCountValue } from '@/utils/reportValidity';
 
 type ReportType = 'financial' | 'risk';
 
@@ -152,9 +153,11 @@ function ReportListView() {
     };
     window.addEventListener('analysis-complete', handler);
     window.addEventListener('analysis-started', handler);
+    window.addEventListener('report-states-changed', handler);
     return () => {
       window.removeEventListener('analysis-complete', handler);
       window.removeEventListener('analysis-started', handler);
+      window.removeEventListener('report-states-changed', handler);
     };
   }, [isRisk, riskKeyword, riskStatus, financialKeyword, financialStatus, fetchRiskReportList, fetchReportList]);
 
@@ -177,6 +180,37 @@ function ReportListView() {
 
     return () => clearInterval(interval);
   }, [reportList, isRisk, riskKeyword, riskStatus, financialKeyword, financialStatus, statusFilter, listLoading, fetchRiskReportList, fetchReportList]);
+
+  // 报告有效性标识（待确认已失效 / 历史版本 / 只读）
+  const renderValidityBadge = (
+    validityStatus?: ReportValidityStatus,
+    isCurrent?: boolean,
+    readOnly?: boolean
+  ) => {
+    const meta = getValidityMeta(validityStatus, isCurrent);
+    if (!meta && !readOnly) return null;
+    return (
+      <>
+        {meta && (
+          <span
+            className={clsx(
+              'inline-flex items-center px-2 py-0.5 rounded-full border text-xs font-medium',
+              meta.tone === 'warning'
+                ? 'bg-amber-50 text-amber-700 border-amber-200'
+                : 'bg-slate-50 text-slate-600 border-slate-200'
+            )}
+          >
+            {meta.label}
+          </span>
+        )}
+        {readOnly && (
+          <span className="inline-flex items-center px-2 py-0.5 rounded-full border border-slate-200 bg-white text-xs font-medium text-slate-500">
+            只读
+          </span>
+        )}
+      </>
+    );
+  };
 
   // 点击卡片跳转
   const handleCardClick = (reportId: number) => {
@@ -520,19 +554,25 @@ function ReportListView() {
                       <FileText className="w-4 h-4 md:w-5 md:h-5 text-primary-500" />
                     </div>
                     <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <h3 className="font-medium text-slate-900 truncate text-sm md:text-base">
                           {report.report_title}
                         </h3>
                         <span className="text-xs text-slate-400 hidden sm:inline">
                           {report.report_type_name}
                         </span>
+                        {renderValidityBadge(report.validity_status, report.is_current, report.read_only)}
                       </div>
                       <p className="text-xs md:text-sm text-slate-500 truncate mt-0.5">
                         {(report as any).company_name ? `${(report as any).company_name} · ` : ''}
                         {(report as any).report_period ? `${(report as any).report_period} · ` : ''}
                         {(report as any).source_filename || report.summary || ''}
                       </p>
+                      {report.invalid_reason && (
+                        <p className="text-xs text-amber-600 truncate mt-0.5" title={report.invalid_reason}>
+                          失效原因：{report.invalid_reason}
+                        </p>
+                      )}
                     </div>
                     <div className="hidden md:flex items-center gap-6 flex-shrink-0">
                       <div className="text-center">
@@ -540,11 +580,15 @@ function ReportListView() {
                         <p className="text-xs text-slate-400">章节</p>
                       </div>
                       <div className="text-center">
-                        <p className="text-sm font-semibold text-slate-700">{report.metric_count}</p>
+                        <p className="text-sm font-semibold text-slate-700">
+                          {formatCountValue(report.metric_count, report.counts_source)}
+                        </p>
                         <p className="text-xs text-slate-400">指标</p>
                       </div>
                       <div className="text-center">
-                        <p className="text-sm font-semibold text-slate-700">{report.conflict_count}</p>
+                        <p className="text-sm font-semibold text-slate-700">
+                          {formatCountValue(report.conflict_count, report.counts_source)}
+                        </p>
                         <p className="text-xs text-slate-400">冲突</p>
                       </div>
                       <div className="text-right w-24">

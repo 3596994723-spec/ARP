@@ -30,10 +30,15 @@ export const updateReportTitle = (reportId: number, reportTitle: string) => {
   );
 };
 
+export interface GenerateReportResult {
+  task_id: number;
+  report_id?: number | null;
+  status: string;
+  message: string;
+}
+
 export const generateReport = (taskId: number) => {
-  return post<{ task_id: number; report_id: number; status: string; message: string }>(
-    `/report/tasks/${taskId}/generate`
-  );
+  return post<GenerateReportResult>(`/report/tasks/${taskId}/generate`);
 };
 
 // 溯源引用相关接口

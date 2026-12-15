@@ -1,13 +1,16 @@
 import { FileText, BarChart3, AlertTriangle, Building2, Calendar, FileBarChart } from 'lucide-react';
 import { formatDateTime } from '@/utils/format';
+import type { CountsSource } from '@/types';
+import { formatCountValue, isSnapshotCounts } from '@/utils/reportValidity';
 
 interface ReportSummaryCardProps {
   companyName?: string;
   reportPeriod?: string;
   reportTypeName?: string;
   chapterCount?: number;
-  metricCount?: number;
-  conflictCount?: number;
+  metricCount?: number | null;
+  conflictCount?: number | null;
+  countsSource?: CountsSource;
   generatedAt?: string;
 }
 
@@ -16,8 +19,9 @@ function ReportSummaryCard({
   reportPeriod,
   reportTypeName,
   chapterCount = 0,
-  metricCount = 0,
-  conflictCount = 0,
+  metricCount,
+  conflictCount,
+  countsSource,
   generatedAt,
 }: ReportSummaryCardProps) {
   return (
@@ -94,7 +98,7 @@ function ReportSummaryCard({
               <BarChart3 className="w-5 h-5 text-violet-600" />
             </div>
             <div className="text-xl md:text-2xl font-bold text-slate-900 mb-0.5">
-              {metricCount}
+              {formatCountValue(metricCount, countsSource)}
             </div>
             <div className="text-xs text-slate-500">指标</div>
           </div>
@@ -103,11 +107,18 @@ function ReportSummaryCard({
               <AlertTriangle className="w-5 h-5 text-amber-600" />
             </div>
             <div className="text-xl md:text-2xl font-bold text-slate-900 mb-0.5">
-              {conflictCount}
+              {formatCountValue(conflictCount, countsSource)}
             </div>
             <div className="text-xs text-slate-500">冲突</div>
           </div>
         </div>
+
+        {isSnapshotCounts(countsSource) && (
+          <p className="mt-3 text-xs text-amber-600">历史数据：指标与冲突为报告失效前的快照值</p>
+        )}
+        {countsSource === 'unavailable' && (
+          <p className="mt-3 text-xs text-slate-400">该失效报告的指标数据已不可用</p>
+        )}
 
         {generatedAt && (
           <div className="mt-4 pt-4 border-t border-slate-100 text-center">

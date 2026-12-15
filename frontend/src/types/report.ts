@@ -3,6 +3,12 @@ import type { TaskStatus } from './api';
 // 报告类型
 export type ReportType = 'brief' | 'standard' | 'detailed';
 
+// 报告有效性状态
+export type ReportValidityStatus = 'valid' | 'pending_confirmation' | 'superseded';
+
+// 失效报告的指标来源
+export type CountsSource = 'snapshot' | 'unavailable';
+
 // 报告列表项
 export interface ReportItem {
   report_id: number;
@@ -13,8 +19,8 @@ export interface ReportItem {
   report_status: TaskStatus;
   llm_polished: boolean;
   chapter_count: number;
-  metric_count: number;
-  conflict_count: number;
+  metric_count: number | null;
+  conflict_count: number | null;
   total_chapters: number;
   total_citations: number;
   summary: string;
@@ -22,6 +28,16 @@ export interface ReportItem {
   generated_at: string;
   preview_url: string;
   download_url: string;
+  /** 报告有效性：有效 / 待确认 / 历史版本 */
+  validity_status?: ReportValidityStatus;
+  /** 是否为当前有效版本 */
+  is_current?: boolean;
+  /** 是否只读（失效报告） */
+  read_only?: boolean;
+  /** 失效原因 */
+  invalid_reason?: string | null;
+  /** 指标与冲突数的数据来源 */
+  counts_source?: CountsSource;
   /** 关键识别信息 */
   company_name?: string;
   report_period?: string;
@@ -79,11 +95,23 @@ export interface ReportDetail {
   generation_status?: string;
   status?: string;
   chapter_count: number;
-  metric_count: number;
-  conflict_count: number;
+  metric_count: number | null;
+  conflict_count: number | null;
   generated_at: string;
   chapters: ReportChapter[];
   citations: Citation[];
+  /** 报告有效性：有效 / 待确认 / 历史版本 */
+  validity_status?: ReportValidityStatus;
+  /** 是否为当前有效版本 */
+  is_current?: boolean;
+  /** 是否只读（失效报告） */
+  read_only?: boolean;
+  /** 失效原因 */
+  invalid_reason?: string | null;
+  /** 指标与冲突数的数据来源 */
+  counts_source?: CountsSource;
+  /** 报告预览地址（未实现预览时为空） */
+  preview_url?: string;
 }
 
 // 溯源详情 - 来源链路

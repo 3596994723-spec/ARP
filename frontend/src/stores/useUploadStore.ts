@@ -1,8 +1,11 @@
 import { create } from 'zustand';
-import type { UploadedFile, TaskStatus, ProcessStage, ParseDiagnosticReport } from '@/types';
+import type { UploadedFile, TaskStatus, ProcessStage, ParseDiagnosticReport, PendingConfirmation } from '@/types';
 import * as uploadApi from '@/api/upload';
 import * as parseApi from '@/api/parse';
+import * as reportApi from '@/api/report';
 import { createEventSource } from '@/api/source';
+import { useUIStore } from '@/stores/useUIStore';
+import { useReportStore } from '@/stores/useReportStore';
 
 interface ProgressLog {
   text: string;
@@ -26,11 +29,17 @@ interface UploadState {
   initialized: boolean;
   eventSourceClose: (() => void) | null;
   estimatedTimeRemaining: number | null;
+  /** 是否存在解析失败的文件 */
+  hasFileErrors: boolean;
+  /** 待确认冲突（存在时暂停生成报告） */
+  pendingConfirmations: PendingConfirmation[];
 
   initDemoTask: () => Promise<void>;
   addFile: (file: File) => Promise<void>;
   removeFile: (fileId: number) => Promise<void>;
   startProcessing: () => Promise<void>;
+  refreshTaskState: () => Promise<void>;
+  generateReport: () => Promise<void>;
   fetchDiagnostic: () => Promise<void>;
   reset: () => void;
   clearFiles: () => void;
@@ -55,6 +64,8 @@ export const useUploadStore = create<UploadState>((set, get) => ({
   initialized: false,
   eventSourceClose: null,
   estimatedTimeRemaining: null,
+  hasFileErrors: false,
+  pendingConfirmations: [],
 
   initDemoTask: async () => {
     if (get().initialized) return;
@@ -68,12 +79,19 @@ export const useUploadStore = create<UploadState>((set, get) => ({
       const processingTask = items.find((t: any) => t.task_status === 'processing');
       const targetTask = completedTask || processingTask || items[0];
       if (targetTask) {
-        const filesResult = await uploadApi.getFiles(targetTask.task_id);
-        const files = Array.isArray(filesResult) ? filesResult : (filesResult as any)?.files || [];
+        const [detail, filesResult] = await Promise.all([
+          uploadApi.getTaskDetail(targetTask.task_id).catch(() => null),
+          uploadApi.getFiles(targetTask.task_id),
+        ]);
+        const files: UploadedFile[] = Array.isArray(filesResult)
+          ? filesResult
+          : (filesResult as any)?.files || [];
         set({
           currentTaskId: targetTask.task_id,
           taskStatus: targetTask.task_status,
           files,
+          hasFileErrors: detail?.has_file_errors ?? files.some((f) => f.parse_status === 'failed'),
+          pendingConfirmations: detail?.pending_confirmations ?? [],
           initialized: true,
           loading: false,
         });
@@ -98,13 +116,25 @@ export const useUploadStore = create<UploadState>((set, get) => ({
     const state = get();
     set({ loading: true, error: null });
     try {
-      // 每次上传新文件都创建新任务，避免复用旧任务导致数据被覆盖
-      const newTask = await uploadApi.createTask({
-        task_name: file.name,
-      });
-      const taskId = newTask.task_id;
-      set({ currentTaskId: taskId });
-      const uploadedFile = await uploadApi.uploadFile(taskId, file);
+      // 未开始处理前复用当前任务，支持一次任务上传多个文件；
+      // 已处理/已完成的任务则新建任务，避免覆盖已有分析结果
+      const canReuseTask =
+        !!state.currentTaskId &&
+        !['parsing', 'analyzing', 'generating', 'completed'].includes(state.taskStatus);
+      let taskId = state.currentTaskId;
+      if (!canReuseTask) {
+        const newTask = await uploadApi.createTask({
+          task_name: file.name,
+        });
+        taskId = newTask.task_id;
+        set({
+          currentTaskId: taskId,
+          files: [],
+          hasFileErrors: false,
+          pendingConfirmations: [],
+        });
+      }
+      const uploadedFile = await uploadApi.uploadFile(taskId as number, file);
       set((state) => ({
         files: [...state.files, uploadedFile],
         taskStatus: 'uploading',
@@ -127,12 +157,71 @@ export const useUploadStore = create<UploadState>((set, get) => ({
         files: state.files.filter((f) => f.file_id !== fileId),
         loading: false,
       }));
+      // 删除文件后刷新任务状态（待确认冲突/文件失败标记可能已变化）
+      await get().refreshTaskState();
     } catch (error: any) {
       console.error('删除文件失败:', error);
       set({
         error: error.message || '删除文件失败',
         loading: false,
       });
+    }
+  },
+
+  refreshTaskState: async () => {
+    const taskId = get().currentTaskId;
+    if (!taskId) return;
+    try {
+      const [detail, filesResult] = await Promise.all([
+        uploadApi.getTaskDetail(taskId),
+        uploadApi.getFiles(taskId),
+      ]);
+      const files: UploadedFile[] = Array.isArray(filesResult)
+        ? filesResult
+        : (filesResult as any)?.files || [];
+      set({
+        files,
+        taskStatus: detail?.task_status ?? get().taskStatus,
+        hasFileErrors: detail?.has_file_errors ?? files.some((f) => f.parse_status === 'failed'),
+        pendingConfirmations: detail?.pending_confirmations ?? [],
+      });
+    } catch (error: any) {
+      console.error('刷新任务状态失败:', error);
+    }
+  },
+
+  generateReport: async () => {
+    const taskId = get().currentTaskId;
+    if (!taskId) return;
+    try {
+      const result = await reportApi.generateReport(taskId);
+      set({
+        currentReportId: result.report_id ?? get().currentReportId,
+        taskStatus: 'completed',
+        progressMessage: result.message || '报告已生成',
+      });
+      get().addProgressLog(result.message || '报告已生成');
+      window.dispatchEvent(new CustomEvent('analysis-complete', {
+        detail: { taskId, reportId: result.report_id }
+      }));
+    } catch (error: any) {
+      // 待确认冲突：后端返回 409 + 业务码 4005
+      const isPendingConflict = error?.bizCode === 4005 || error?.response?.status === 409;
+      if (isPendingConflict) {
+        useUIStore.getState().showToast('请先处理待确认冲突', 'warning');
+        set({
+          taskStatus: 'pending',
+          progressMessage: '存在待确认冲突，报告生成已暂停',
+        });
+        get().addProgressLog('报告生成已暂停：请先处理待确认冲突');
+        // 刷新任务与报告状态，避免继续展示"报告已生成"
+        await get().refreshTaskState();
+        void useReportStore.getState().fetchReportList();
+        window.dispatchEvent(new CustomEvent('report-states-changed', { detail: { taskId } }));
+        return;
+      }
+      console.error('生成报告失败:', error);
+      set({ error: error?.message || '报告生成失败' });
     }
   },
 
@@ -152,6 +241,17 @@ export const useUploadStore = create<UploadState>((set, get) => ({
     const state = get();
     const taskId = state.currentTaskId;
     if (!taskId) return;
+
+    // 存在待确认冲突时暂停生成，引导用户先处理冲突
+    if (state.pendingConfirmations.length > 0) {
+      useUIStore.getState().showToast('请先处理待确认冲突', 'warning');
+      set({
+        showProgress: true,
+        progressMessage: '存在待确认冲突，报告生成已暂停',
+        taskStatus: 'pending',
+      });
+      return;
+    }
 
     if (state.eventSourceClose) {
       state.eventSourceClose();
@@ -303,16 +403,28 @@ export const useUploadStore = create<UploadState>((set, get) => ({
             taskStatus: 'completed',
             currentStage: 'generate',
             stageProgress: 100,
-            progressMessage: '处理完成',
+            progressMessage: '处理完成，正在确认报告状态',
             showProgress: true,
-            currentReportId: (event as any).report_id || null,
             estimatedTimeRemaining: 0,
           });
-          get().addProgressLog('分析完成，报告已生成');
-          // 通知其他视图刷新数据
-          window.dispatchEvent(new CustomEvent('analysis-complete', {
-            detail: { taskId: get().currentTaskId, reportId: (event as any).report_id }
-          }));
+          get().addProgressLog('分析完成');
+          // 先刷新任务状态（含待确认冲突），再决定是否可以生成报告
+          void (async () => {
+            await get().refreshTaskState();
+            if (get().pendingConfirmations.length > 0) {
+              set({
+                taskStatus: 'pending',
+                progressMessage: '存在待确认冲突，报告生成已暂停',
+              });
+              get().addProgressLog('存在待确认冲突，报告生成已暂停');
+              useUIStore.getState().showToast('检测到待确认冲突，请先处理后再生成报告', 'warning');
+              window.dispatchEvent(new CustomEvent('report-states-changed', {
+                detail: { taskId: get().currentTaskId }
+              }));
+              return;
+            }
+            await get().generateReport();
+          })();
         },
         onError: (error) => {
           if (completed) return;
@@ -386,6 +498,8 @@ export const useUploadStore = create<UploadState>((set, get) => ({
       initialized: false,
       eventSourceClose: null,
       estimatedTimeRemaining: null,
+      hasFileErrors: false,
+      pendingConfirmations: [],
     });
   },
 

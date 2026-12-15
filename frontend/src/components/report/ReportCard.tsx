@@ -4,6 +4,7 @@ import type { ReportItem } from '@/types';
 import clsx from 'clsx';
 import { useUIStore } from '@/stores/useUIStore';
 import { formatDate } from '@/utils/format';
+import { getValidityMeta, formatCountValue, isSnapshotCounts } from '@/utils/reportValidity';
 
 interface ReportCardProps {
   report: ReportItem;
@@ -94,6 +95,7 @@ function ReportCard({ report, onClickPath, accent = 'default' }: ReportCardProps
 
   const status = statusConfig[report.report_status] || statusConfig.draft;
   const StatusIcon = status.icon;
+  const validity = getValidityMeta(report.validity_status, report.is_current);
 
   // accent 配色
   const accentConfig = accent === 'risk'
@@ -145,7 +147,7 @@ function ReportCard({ report, onClickPath, accent = 'default' }: ReportCardProps
         </div>
 
         {/* Status Badge */}
-        <div className="mb-4">
+        <div className="mb-4 flex flex-wrap items-center gap-2">
           <div className={clsx(
             'inline-flex items-center gap-2 px-3 py-1.5 rounded-full border text-xs font-medium',
             status.bg,
@@ -163,7 +165,32 @@ function ReportCard({ report, onClickPath, accent = 'default' }: ReportCardProps
             {report.report_status !== 'generating' && <StatusIcon className="w-3.5 h-3.5" />}
             {status.label}
           </div>
+          {validity && (
+            <span
+              className={clsx(
+                'inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-xs font-medium',
+                validity.tone === 'warning'
+                  ? 'bg-amber-50 text-amber-700 border-amber-200'
+                  : 'bg-slate-50 text-slate-600 border-slate-200'
+              )}
+            >
+              <AlertTriangle className="w-3 h-3" />
+              {validity.label}
+            </span>
+          )}
+          {report.read_only && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-slate-200 bg-white text-xs font-medium text-slate-500">
+              只读
+            </span>
+          )}
         </div>
+
+        {/* 失效原因 */}
+        {report.invalid_reason && (
+          <p className="text-xs text-amber-600 mb-2 line-clamp-2" title={report.invalid_reason}>
+            失效原因：{report.invalid_reason}
+          </p>
+        )}
 
         {/* Summary */}
         <p className="text-sm text-slate-600 line-clamp-2 mb-2 leading-relaxed">
@@ -183,24 +210,29 @@ function ReportCard({ report, onClickPath, accent = 'default' }: ReportCardProps
             <p className="text-xs text-slate-500 mt-0.5">{accentConfig.statLabels[0]}</p>
           </div>
           <div className="text-center py-3 bg-gradient-to-b from-slate-50 to-white rounded-lg border border-slate-100">
-            <p className="text-xl font-bold text-slate-800">{report.metric_count}</p>
+            <p className="text-xl font-bold text-slate-800">
+              {formatCountValue(report.metric_count, report.counts_source)}
+            </p>
             <p className="text-xs text-slate-500 mt-0.5">{accentConfig.statLabels[1]}</p>
           </div>
           <div className={clsx(
             'text-center py-3 rounded-lg border',
-            report.conflict_count > 0
+            (report.conflict_count ?? 0) > 0
               ? 'bg-gradient-to-b from-amber-50 to-white border-amber-100'
               : 'bg-gradient-to-b from-slate-50 to-white border-slate-100'
           )}>
             <p className={clsx(
               'text-xl font-bold',
-              report.conflict_count > 0 ? 'text-amber-600' : 'text-slate-800'
+              (report.conflict_count ?? 0) > 0 ? 'text-amber-600' : 'text-slate-800'
             )}>
-              {report.conflict_count}
+              {formatCountValue(report.conflict_count, report.counts_source)}
             </p>
             <p className="text-xs text-slate-500 mt-0.5">{accentConfig.statLabels[2]}</p>
           </div>
         </div>
+        {isSnapshotCounts(report.counts_source) && (
+          <p className="text-xs text-amber-600 mb-4 -mt-2">历史数据：指标与冲突为快照值</p>
+        )}
 
         {/* Footer */}
         <div className="flex items-center justify-between pt-3 border-t border-slate-100">
