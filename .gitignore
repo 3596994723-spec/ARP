@@ -107,3 +107,23 @@ docs/10-项目差距分析与改进建议.md
 
 # Empty uploads placeholder
 .uploads/
+
+# Doc generation temp scripts (root level)
+/analyze.py
+/dump_paras.py
+/extract_text.py
+/rewrite_xml.py
+/spotcheck.py
+/verify.py
+
+# Doc generation temp working directories
+/tmp_deai*/
+/work21/
+/work22/
+
+# Qoder input cache
+.qoder-input-files/
+
+# Legacy backups / intermediate outputs (archive to _archive_to_review instead)
+/backup/
+/outputs/

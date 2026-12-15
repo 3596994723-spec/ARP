@@ -1,0 +1,29 @@
+{
+  "status": "healthy",
+  "timestamp": "2026-11-05 11:51:12",
+  "version": "1.0.0",
+  "components": {
+    "database": {
+      "status": "healthy"
+    },
+    "storage": {
+      "status": "healthy"
+    },
+    "mcp": {
+      "status": "degraded",
+      "optional": true,
+      "message": "MCP健康检查失败（非关键组件）"
+    },
+    "agent_engine": {
+      "status": "healthy",
+      "optional": true,
+      "cache_stats": {
+        "cached_count": 0,
+        "max_cached": 100,
+        "tools_cached": false,
+        "tools_cache_age_seconds": 0,
+        "http_client_initialized": false
+      }
+    }
+  }
+}
