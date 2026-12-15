@@ -16,13 +16,14 @@ const isValidFileType = (file: File): boolean => {
 function UploadPanel() {
   const {
     files,
-    addFile,
+    addFiles,
     removeFile,
     startProcessing,
     taskStatus,
     hasFileErrors,
     pendingConfirmations,
     refreshTaskState,
+    error,
   } = useUploadStore();
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -54,9 +55,12 @@ function UploadPanel() {
       if (validFiles.length < droppedFiles.length) {
         console.warn(`${droppedFiles.length - validFiles.length} 个文件格式不支持，已跳过`);
       }
-      validFiles.forEach((file) => addFile(file));
+      if (validFiles.length > 0) {
+        // 一次批次只建一个任务，批次内串行上传
+        addFiles(validFiles);
+      }
     },
-    [addFile]
+    [addFiles]
   );
 
   const handleFileChange = useCallback(
@@ -66,10 +70,12 @@ function UploadPanel() {
       if (validFiles.length < selectedFiles.length) {
         console.warn(`${selectedFiles.length - validFiles.length} 个文件格式不支持，已跳过`);
       }
-      validFiles.forEach((file) => addFile(file));
+      if (validFiles.length > 0) {
+        addFiles(validFiles);
+      }
       e.target.value = '';
     },
-    [addFile]
+    [addFiles]
   );
 
   const handleClick = () => {
@@ -203,6 +209,14 @@ function UploadPanel() {
           </div>
         </div>
       </div>
+
+      {/* 上传失败提示（不静默丢文件） */}
+      {error && (
+        <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2">
+          <AlertCircle className="w-4 h-4 text-red-500 flex-shrink-0 mt-0.5" />
+          <p className="text-xs text-red-600 break-words">{error}</p>
+        </div>
+      )}
 
       {/* 文件列表 */}
       {files.length > 0 && (

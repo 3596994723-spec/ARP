@@ -12,6 +12,26 @@ interface ProgressLog {
   timestamp: string;
 }
 
+/**
+ * 按当前文件列表过滤待确认冲突：
+ * 只在 source_statements 中仍有至少 2 个文件存在时保留；
+ * 源文件全部（或仅剩 1 个）被删除的冲突视为已消失。
+ */
+function filterActiveConfirmations(
+  pending: PendingConfirmation[] | undefined,
+  files: UploadedFile[]
+): PendingConfirmation[] {
+  if (!pending?.length) return [];
+  const fileIds = new Set(files.map((f) => f.file_id));
+  return pending.filter((item) => {
+    const sources = item.source_statements || [];
+    // 无来源信息时无法判断，保持原样
+    if (sources.length === 0) return true;
+    const aliveCount = sources.filter((s) => fileIds.has(s.file_id)).length;
+    return sources.length === 1 ? aliveCount === 1 : aliveCount >= 2;
+  });
+}
+
 interface UploadState {
   currentTaskId: number | null;
   currentReportId: number | null;
@@ -36,6 +56,7 @@ interface UploadState {
 
   initDemoTask: () => Promise<void>;
   addFile: (file: File) => Promise<void>;
+  addFiles: (files: File[]) => Promise<void>;
   removeFile: (fileId: number) => Promise<void>;
   startProcessing: () => Promise<void>;
   refreshTaskState: () => Promise<void>;
@@ -91,7 +112,7 @@ export const useUploadStore = create<UploadState>((set, get) => ({
           taskStatus: targetTask.task_status,
           files,
           hasFileErrors: detail?.has_file_errors ?? files.some((f) => f.parse_status === 'failed'),
-          pendingConfirmations: detail?.pending_confirmations ?? [],
+          pendingConfirmations: filterActiveConfirmations(detail?.pending_confirmations, files),
           initialized: true,
           loading: false,
         });
@@ -113,40 +134,61 @@ export const useUploadStore = create<UploadState>((set, get) => ({
   },
 
   addFile: async (file: File) => {
+    await get().addFiles([file]);
+  },
+
+  addFiles: async (selectedFiles: File[]) => {
+    if (!selectedFiles.length) return;
     const state = get();
     set({ loading: true, error: null });
-    try {
-      // 未开始处理前复用当前任务，支持一次任务上传多个文件；
-      // 已处理/已完成的任务则新建任务，避免覆盖已有分析结果
-      const canReuseTask =
-        !!state.currentTaskId &&
-        !['parsing', 'analyzing', 'generating', 'completed'].includes(state.taskStatus);
-      let taskId = state.currentTaskId;
-      if (!canReuseTask) {
-        const newTask = await uploadApi.createTask({
-          task_name: file.name,
-        });
+
+    // 一次批次只创建一个任务（先 await），避免并发创建触发 task_no 唯一约束
+    const canReuseTask =
+      !!state.currentTaskId &&
+      !['parsing', 'analyzing', 'generating', 'completed'].includes(state.taskStatus);
+    let taskId = state.currentTaskId;
+    if (!canReuseTask) {
+      try {
+        const newTask = await uploadApi.createTask({ task_name: selectedFiles[0].name });
         taskId = newTask.task_id;
+        // currentTaskId 只在建任务时设置一次
         set({
           currentTaskId: taskId,
           files: [],
           hasFileErrors: false,
           pendingConfirmations: [],
         });
+      } catch (error: any) {
+        console.error('创建任务失败:', error);
+        set({
+          error: error?.message || '创建任务失败，请重试',
+          loading: false,
+        });
+        return;
       }
-      const uploadedFile = await uploadApi.uploadFile(taskId as number, file);
-      set((state) => ({
-        files: [...state.files, uploadedFile],
-        taskStatus: 'uploading',
-        loading: false,
-      }));
-    } catch (error: any) {
-      console.error('上传文件失败:', error);
-      set({
-        error: error.message || '上传文件失败',
-        loading: false,
-      });
     }
+
+    // 串行上传同一批次的全部文件，单个失败不静默丢弃
+    const failedNames: string[] = [];
+    for (const file of selectedFiles) {
+      try {
+        const uploadedFile = await uploadApi.uploadFile(taskId as number, file);
+        set((prev) => ({
+          files: [...prev.files, uploadedFile],
+          taskStatus: 'uploading',
+        }));
+      } catch (error: any) {
+        console.error(`上传文件失败: ${file.name}`, error);
+        failedNames.push(file.name);
+      }
+    }
+
+    set({
+      loading: false,
+      error: failedNames.length
+        ? `${failedNames.length} 个文件上传失败：${failedNames.join('、')}，请重新上传`
+        : null,
+    });
   },
 
   removeFile: async (fileId: number) => {
@@ -183,7 +225,7 @@ export const useUploadStore = create<UploadState>((set, get) => ({
         files,
         taskStatus: detail?.task_status ?? get().taskStatus,
         hasFileErrors: detail?.has_file_errors ?? files.some((f) => f.parse_status === 'failed'),
-        pendingConfirmations: detail?.pending_confirmations ?? [],
+        pendingConfirmations: filterActiveConfirmations(detail?.pending_confirmations, files),
       });
     } catch (error: any) {
       console.error('刷新任务状态失败:', error);
