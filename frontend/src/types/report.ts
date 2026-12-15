@@ -6,8 +6,8 @@ export type ReportType = 'brief' | 'standard' | 'detailed';
 // 报告有效性状态
 export type ReportValidityStatus = 'valid' | 'pending_confirmation' | 'superseded';
 
-// 失效报告的指标来源
-export type CountsSource = 'snapshot' | 'unavailable';
+// 失效报告的指标来源：快照 / 不可用 / 实时
+export type CountsSource = 'snapshot' | 'unavailable' | 'live';
 
 // 报告列表项
 export interface ReportItem {
