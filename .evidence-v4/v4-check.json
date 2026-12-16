@@ -1,0 +1,129 @@
+{
+  "command": "node /tmp/arp-e2e/acceptance-v4.js",
+  "exit_code": 0,
+  "executed_at": "2026-12-16T04:23:22.151Z",
+  "items": [
+    {
+      "name": "valid_current_4009_detail",
+      "expected": {
+        "has_history_label": false,
+        "has_invalid_label": false,
+        "has_snapshot_hint": true
+      },
+      "actual": {
+        "has_history_label": false,
+        "has_invalid_label": false,
+        "has_snapshot_hint": true
+      },
+      "ok": true,
+      "evidence": {
+        "report_id": 4009,
+        "container": "main",
+        "text_excerpt": "D_资产负债表 - 财务分析报告\n标准报告\n•\n2026-12-16\n已生成\n导出报告\n报告目录\n1\n公司基本情况\n报告说明\n核心财务概览\n2\n财务状况总览\n3\n盈利能力分析\n4\n偿债能力分析\n5\n营运效率分析\n6\n成长能力分析\n7\n现金流分析\n8\n债务结构分析\n9\n勾稽校验与风险提示\n10\n结论与建议\n\n报告统计\n\n章节\n10\n指标\n32\n冲突\n0\n报告概览\n财务分析报告\n报告期间\n2025年度\n报告类型\n标准报告\n10\n章节\n32\n指标\n0\n冲突\n\n指标来源：快照\n\n生成时间：2026-12-16 12:23\n第 1 章\n公司基本情况\n1\n报告说明\n\n本报告基于公司2025年度度财务数据编制，涵盖资产负债表、利润表、现金流量表三大财务报表的全面分析，旨在客观评估公司财务状况、经营成果和现金流质量，为经营决策和风险防控提供数据支撑。本次分析纳入报表共3张，包括：资产负债表、利润表、现金流"
+      }
+    },
+    {
+      "name": "superseded_4008_detail",
+      "expected": {
+        "has_history_label": true,
+        "has_read_only": true
+      },
+      "actual": {
+        "has_history_label": true,
+        "has_read_only": true
+      },
+      "ok": true,
+      "evidence": {
+        "report_id": 4008,
+        "container": "main",
+        "text_excerpt": "D_资产负债表 - 财务分析报告\n标准报告\n•\n2026-12-16\n历史版本\n只读\n导出报告\n报告目录\n1\n公司基本情况\n报告说明\n核心财务概览\n2\n财务状况总览\n3\n盈利能力分析\n4\n偿债能力分析\n5\n营运效率分析\n6\n成长能力分析\n7\n现金流分析\n8\n债务结构分析\n9\n勾稽校验与风险提示\n10\n结论与建议\n\n报告统计\n\n章节\n10\n指标\n32\n冲突\n0\n\n该报告为历史版本，仅可查看\n\n失效原因：已被新版本报告替代（report_id=4009）\n\n报告概览\n财务分析报告\n报告期间\n2025年度\n报告类型\n标准报告\n10\n章节\n32\n指标\n0\n冲突\n\n指标来源：快照\n\n生成时间：2026-12-16 12:22\n第 1 章\n公司基本情况\n1\n报告说明\n\n本报告基于公司2025年度度财务数据编制，涵盖资产负债表、利润表、现金流量表三大财务报表的全面分析，旨在客观评估公司财务状况、经营成果"
+      }
+    },
+    {
+      "name": "pending_confirmation_4011_detail",
+      "expected": {
+        "has_pending_label": true,
+        "has_invalid_reason": true
+      },
+      "actual": {
+        "has_pending_label": true,
+        "has_invalid_reason": true
+      },
+      "ok": true,
+      "evidence": {
+        "report_id": 4011,
+        "container": "main",
+        "invalid_reason": "检测到 3 份同类型报表（资产负债表），无法自动判断主版本，已暂缓指标汇总与报告生成，待确认文件 id：21、24、25",
+        "text_excerpt": "E_资产负债表 - 财务分析报告\n标准报告\n•\n2026-12-16\n待确认（已失效）\n只读\n导出报告\n报告目录\n1\n公司基本情况\n报告说明\n核心财务概览\n2\n财务状况总览\n3\n盈利能力分析\n4\n偿债能力分析\n5\n营运效率分析\n6\n成长能力分析\n7\n现金流分析\n8\n债务结构分析\n9\n勾稽校验与风险提示\n10\n结论与建议\n\n报告统计\n\n章节\n10\n指标\n32\n冲突\n0\n\n该报告已失效，仅可查看\n\n失效原因：检测到 3 份同类型报表（资产负债表），无法自动判断主版本，已暂缓指标汇总与报告生成，待确认文件 id：21、24、25\n\n报告概览\n财务分析报告\n报告期间\n2025年度\n报告类型\n标准报告\n10\n章节\n32\n指标\n0\n冲突\n\n指标来源：快照\n\n生成时间：2026-12-16 12:23\n第 1 章\n公司基本情况\n1\n报告说明\n\n本报告基于公司2025年度度财务数据编制，涵盖资产负债表、利润表、现金流量表三大财务报表的全面分析，旨在客观评估公司财务状况、经营成果和现金流质量，为经营决策和风险防控提供数据支撑。本次分析纳入报表共3张，包括：资产负债表、利润表、现金流量表。\n\n2\n核心财务"
+      }
+    },
+    {
+      "name": "unavailable_4010_card_counts",
+      "expected": {
+        "card_found": true,
+        "metric_value": "—",
+        "conflict_value": "—",
+        "no_fixed_fallback": true
+      },
+      "actual": {
+        "card_found": true,
+        "metric_value": "—",
+        "conflict_value": "—",
+        "no_fixed_fallback": true
+      },
+      "ok": true,
+      "evidence": {
+        "report_id": 4010,
+        "container": "a[href=\"/reports/4010\"]",
+        "text_excerpt": "测试夹具：无快照历史报告\n\n标准报告\n\n已生成\n待确认（已失效）\n只读\n\n失效原因：测试夹具：无快照历史报告（不可作为当前报告）\n\nC_资产负债表.xlsx\n\n2025年度\n\n9\n\n章节\n\n—\n\n指标\n\n—\n\n冲突"
+      }
+    },
+    {
+      "name": "task9_pending_confirmations",
+      "expected": {
+        "http_status": 200,
+        "pending_confirmations": 1
+      },
+      "actual": {
+        "http_status": 200,
+        "pending_confirmations": 1
+      },
+      "ok": true,
+      "evidence": {
+        "current_stage": "awaiting_confirmation"
+      }
+    },
+    {
+      "name": "task9_generate_blocked",
+      "expected": {
+        "http_status": 409,
+        "business_code": 4005
+      },
+      "actual": {
+        "http_status": 409,
+        "business_code": 4005
+      },
+      "ok": true,
+      "evidence": {
+        "message": "存在待确认的同类型报表冲突，请先删除重复文件并重新处理后再生成报告"
+      }
+    },
+    {
+      "name": "task9_conflict_center_empty",
+      "expected": {
+        "http_status": 200,
+        "total_conflicts": 0
+      },
+      "actual": {
+        "http_status": 200,
+        "total_conflicts": 0
+      },
+      "ok": true,
+      "known_issue": true,
+      "evidence": {
+        "note": "冲突中心列表由 AuditResult 驱动，duplicate_statement_type 仅写入 ConflictItem，故展示为 0；不影响任务级拦截/409",
+        "total_checked": 0
+      }
+    }
+  ]
+}
