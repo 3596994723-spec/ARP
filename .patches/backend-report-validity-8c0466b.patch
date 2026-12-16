@@ -1,0 +1,2320 @@
+diff --git a/backend/app/database.py b/backend/app/database.py
+index 67c2101..3b3e288 100644
+--- a/backend/app/database.py
++++ b/backend/app/database.py
+@@ -33,9 +33,13 @@ def ensure_onboarding_columns():
+             conn.commit()
+ 
+ 
+-def ensure_report_columns():
+-    """为已存在的 reports 表自动添加新增列（SQLite 兼容）"""
+-    inspector = inspect(engine)
++def ensure_report_columns(target_engine=None):
++    """为已存在的 reports 表自动添加新增列（SQLite 兼容）
++
++    target_engine 仅用于测试注入临时库；运行时默认使用全局 engine。
++    """
++    target_engine = target_engine or engine
++    inspector = inspect(target_engine)
+     if not inspector.has_table("reports"):
+         return
+ 
+@@ -55,9 +59,13 @@ def ensure_report_columns():
+         ("generated_at", "DATETIME"),
+         ("downloaded_count", "INTEGER DEFAULT 0"),
+         ("last_downloaded_at", "DATETIME"),
++        ("validity_status", "VARCHAR(20) NOT NULL DEFAULT 'valid'"),
++        ("invalid_reason", "TEXT"),
++        ("invalidated_at", "DATETIME"),
++        ("superseded_by_report_id", "INTEGER"),
+     ]
+ 
+-    with engine.connect() as conn:
++    with target_engine.connect() as conn:
+         for col_name, col_def in new_columns:
+             if col_name not in existing_columns:
+                 conn.execute(text(f"ALTER TABLE reports ADD COLUMN {col_name} {col_def}"))
+diff --git a/backend/app/models/report.py b/backend/app/models/report.py
+index b4d0100..33a70b6 100644
+--- a/backend/app/models/report.py
++++ b/backend/app/models/report.py
+@@ -28,5 +28,14 @@ class Report(TimestampMixin, Base):
+     generated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+     downloaded_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+     last_downloaded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+-    
++
++    # 报告有效性：valid=当前有效；pending_confirmation=冲突待确认；superseded=已被新版本替代
++    # 必须带 server_default：老代码插入报告时不写该列，也不能因子句缺失而失败
++    validity_status: Mapped[str] = mapped_column(
++        String(20), default="valid", server_default="valid", nullable=False
++    )
++    invalid_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
++    invalidated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
++    superseded_by_report_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
++
+     task = relationship("UploadTask", back_populates="reports")
+diff --git a/backend/app/routers/parse.py b/backend/app/routers/parse.py
+index df1a2ec..1994492 100644
+--- a/backend/app/routers/parse.py
++++ b/backend/app/routers/parse.py
+@@ -259,6 +259,7 @@ async def get_statements(task_id: int, current_user: User = Depends(get_current_
+         statements_data = [{
+             "statement_id": s.id,
+             "task_id": s.task_id,
++            "file_id": s.file_id,
+             "statement_type": s.statement_type,
+             "statement_name": s.statement_name,
+             "period_type": s.period_type,
+diff --git a/backend/app/routers/report.py b/backend/app/routers/report.py
+index 2b7af87..aae1e31 100644
+--- a/backend/app/routers/report.py
++++ b/backend/app/routers/report.py
+@@ -5,6 +5,7 @@ import urllib.parse
+ from datetime import datetime
+ from fastapi import APIRouter, Depends, HTTPException
+ from fastapi.responses import FileResponse
++from sqlalchemy import func
+ from sqlalchemy.orm import Session
+ from app.config import settings
+ from app.database import get_db, SessionLocal
+@@ -12,12 +13,71 @@ from app.models import Report, Citation, ConflictItem, MetricsResult, UploadTask
+ from app.utils.response import success_response
+ from app.utils.helpers import generate_report_no
+ from app.routers.auth import get_current_user
++from app.exceptions import AppError
+ 
+ logger = logging.getLogger(__name__)
+ 
+ router = APIRouter(prefix="/report", tags=["报告"])
+ 
+ 
++def _current_report_ids(db: Session, task_ids) -> dict:
++    """同一任务当前有效报告：validity_status=valid + completed 的最新 report_version，最多 1 条。"""
++    task_ids = [tid for tid in set(task_ids) if tid is not None]
++    if not task_ids:
++        return {}
++    rows = db.query(Report).filter(
++        Report.task_id.in_(task_ids),
++        Report.is_deleted == False,
++        Report.validity_status == "valid",
++        Report.generation_status == "completed",
++    ).order_by(
++        Report.task_id.asc(),
++        Report.report_version.desc(),
++        Report.id.desc(),
++    ).all()
++    current = {}
++    for row in rows:
++        current.setdefault(row.task_id, row.id)
++    return current
++
++
++def _report_counts(db: Session, report: Report, is_current: bool) -> dict:
++    """报告计数：优先生成时快照；失效报告无快照返回 null，禁止固定值兜底。"""
++    metadata = (report.report_content or {}).get("metadata") or {}
++    if "metric_count" in metadata and "conflict_count" in metadata:
++        return {
++            "metric_count": metadata["metric_count"],
++            "conflict_count": metadata["conflict_count"],
++            "counts_source": "snapshot",
++        }
++    if is_current:
++        return {
++            "metric_count": db.query(MetricsResult).filter(
++                MetricsResult.task_id == report.task_id
++            ).count(),
++            "conflict_count": db.query(ConflictItem).filter(
++                ConflictItem.task_id == report.task_id
++            ).count(),
++            "counts_source": "live",
++        }
++    return {
++        "metric_count": None,
++        "conflict_count": None,
++        "counts_source": "unavailable",
++    }
++
++
++def _validity_fields(report: Report, is_current: bool) -> dict:
++    return {
++        "validity_status": report.validity_status,
++        "invalid_reason": report.invalid_reason,
++        "invalidated_at": report.invalidated_at.isoformat() if report.invalidated_at else "",
++        "superseded_by_report_id": report.superseded_by_report_id,
++        "is_current": is_current,
++        "read_only": not is_current,
++    }
++
++
+ def _file_response_with_chinese_filename(file_path: str, filename: str, media_type: str) -> FileResponse:
+     """
+     返回支持中文文件名的 FileResponse。
+@@ -58,7 +118,7 @@ DEMO_REPORT_LIST = [
+         "summary": "XX科技2025年度经营状况良好，营业收入同比增长25%，净利润同比增长32.5%，盈利能力突出，偿债能力稳健。",
+         "file_size": 256000,
+         "generated_at": "2025-01-15T10:52:00Z",
+-        "preview_url": "/api/v1/report/4001/preview",
++        "preview_url": "",
+         "download_url": "/api/v1/report/4001/download",
+     },
+     {
+@@ -77,7 +137,7 @@ DEMO_REPORT_LIST = [
+         "summary": "XX制造2024年度经营稳健，毛利率22%处于行业中等水平，资产负债率60%，偿债能力尚可。",
+         "file_size": 312000,
+         "generated_at": "2025-02-20T09:35:00Z",
+-        "preview_url": "/api/v1/report/4002/preview",
++        "preview_url": "",
+         "download_url": "/api/v1/report/4002/download",
+     },
+     {
+@@ -96,7 +156,7 @@ DEMO_REPORT_LIST = [
+         "summary": "XX商贸2024年度营收稳定，净利润180万元，现金流良好，整体风险可控。",
+         "file_size": 198000,
+         "generated_at": "2025-03-10T14:20:00Z",
+-        "preview_url": "/api/v1/report/4003/preview",
++        "preview_url": "",
+         "download_url": "/api/v1/report/4003/download",
+     },
+     {
+@@ -840,10 +900,11 @@ async def list_reports(
+     items = []
+     type_names = {"standard": "标准报告", "detailed": "详细报告", "brief": "简版报告"}
+     status_map = {"completed": "generated", "generating": "generating", "failed": "failed"}
+-    
++    current_ids = _current_report_ids(db, [r.task_id for r in reports])
++
+     for r in reports:
+-        conflict_count = db.query(ConflictItem).filter(ConflictItem.task_id == r.task_id).count()
+-        metric_count = db.query(MetricsResult).filter(MetricsResult.task_id == r.task_id).count()
++        is_current = current_ids.get(r.task_id) == r.id
++        counts = _report_counts(db, r, is_current)
+         # 获取关联任务信息
+         task = db.query(UploadTask).filter(UploadTask.id == r.task_id).first()
+         # 获取源文件名
+@@ -861,20 +922,23 @@ async def list_reports(
+             "report_status": status_map.get(r.generation_status, r.generation_status),
+             "llm_polished": r.is_llm_polished,
+             "chapter_count": 9 if r.generation_status == "completed" else 0,
+-            "metric_count": metric_count or 32,
+-            "conflict_count": conflict_count or 9,
++            "metric_count": counts["metric_count"],
++            "conflict_count": counts["conflict_count"],
++            "counts_source": counts["counts_source"],
+             "total_chapters": 9 if r.generation_status == "completed" else 0,
+             "total_citations": r.total_citations or 0,
+             "summary": r.report_summary,
+             "file_size": r.file_size or 0,
+             "generated_at": r.generated_at.isoformat() if r.generated_at else "",
+-            "preview_url": f"/api/v1/report/{r.id}/preview",
++            # 预览路由尚未实现，不返回无效地址
++            "preview_url": "",
+             "download_url": f"/api/v1/report/{r.id}/download",
+             # 新增：项目关键识别信息
+             "company_name": task.company_name if task else "",
+             "report_period": task.report_period if task else "",
+             "task_id": r.task_id,
+             "source_filename": source_file.original_filename if source_file else "",
++            **_validity_fields(r, is_current),
+         })
+     
+     return success_response({
+@@ -910,9 +974,11 @@ async def get_report(report_id: int, current_user: User = Depends(get_current_us
+         })
+     
+     task = report.task
+-    conflict_count = db.query(ConflictItem).filter(ConflictItem.task_id == report.task_id).count() if task else 0
+-    metric_count = db.query(MetricsResult).filter(MetricsResult.task_id == report.task_id).count() if task else 0
+-    
++    current_ids = _current_report_ids(db, [report.task_id])
++    is_current = current_ids.get(report.task_id) == report.id
++    counts = _report_counts(db, report, is_current)
++    validity = _validity_fields(report, is_current)
++
+     if report.generation_status == "generating":
+         return success_response({
+             "report_id": report.id,
+@@ -922,12 +988,14 @@ async def get_report(report_id: int, current_user: User = Depends(get_current_us
+             "report_type_name": "简版报告",
+             "report_period": task.report_period if task else "",
+             "chapter_count": 0,
+-            "metric_count": 0,
+-            "conflict_count": 0,
++            "metric_count": counts["metric_count"],
++            "conflict_count": counts["conflict_count"],
++            "counts_source": counts["counts_source"],
+             "generated_at": "",
+             "chapters": [],
+             "citations": [],
+-            "generating": True
++            "generating": True,
++            **validity,
+         })
+     
+     type_names = {
+@@ -949,8 +1017,9 @@ async def get_report(report_id: int, current_user: User = Depends(get_current_us
+             "report_type_name": type_names.get(report.report_type, report.report_type),
+             "report_period": task.report_period if task else "",
+             "chapter_count": chapter_count,
+-            "metric_count": metric_count,
+-            "conflict_count": conflict_count,
++            "metric_count": counts["metric_count"],
++            "conflict_count": counts["conflict_count"],
++            "counts_source": counts["counts_source"],
+             "generated_at": report.generated_at.isoformat() if report.generated_at else "",
+             "chapters": chapters,
+             "citations": citations_data,
+@@ -960,6 +1029,7 @@ async def get_report(report_id: int, current_user: User = Depends(get_current_us
+             "is_llm_polished": report.is_llm_polished,
+             "llm_model_used": report.llm_model_used,
+             "metadata": report.report_content.get("metadata", {}) if report.report_content else {},
++            **validity,
+         }
+         return success_response(detail)
+     
+@@ -972,12 +1042,14 @@ async def get_report(report_id: int, current_user: User = Depends(get_current_us
+         "report_type_name": type_names.get(report.report_type, report.report_type),
+         "report_period": task.report_period if task else "",
+         "chapter_count": 0,
+-        "metric_count": metric_count,
+-        "conflict_count": conflict_count,
++        "metric_count": counts["metric_count"],
++        "conflict_count": counts["conflict_count"],
++        "counts_source": counts["counts_source"],
+         "generated_at": report.generated_at.isoformat() if report.generated_at else "",
+         "chapters": [],
+         "citations": citations_data,
+-        "message": "报告内容尚未生成，请先完成文件分析"
++        "message": "报告内容尚未生成，请先完成文件分析",
++        **validity,
+     })
+ 
+ @router.patch("/{report_id}")
+@@ -1023,13 +1095,27 @@ async def generate_report(task_id: int, current_user: User = Depends(get_current
+     ).first()
+     if not task:
+         raise HTTPException(status_code=404, detail="任务不存在")
+-    
+-    # 检查是否已有生成完成的报告
++
++    # 冲突待确认期间拒绝生成：沿用统一错误封装（4005 -> HTTP 409）
++    unresolved_conflict = db.query(ConflictItem).filter(
++        ConflictItem.task_id == task_id,
++        ConflictItem.conflict_type == "duplicate_statement_type",
++        ConflictItem.is_resolved == False,
++    ).first()
++    if task.current_stage == "awaiting_confirmation" or unresolved_conflict:
++        raise AppError(
++            4005,
++            message="存在待确认的同类型报表冲突，请先删除重复文件并重新处理后再生成报告",
++            detail=f"task_id={task_id}, current_stage={task.current_stage}",
++        )
++
++    # 检查是否已有生成完成且仍然有效的报告
+     existing_report = db.query(Report).filter(
+         Report.task_id == task_id,
+         Report.is_deleted == False,
+-        Report.generation_status == "completed"
+-    ).order_by(Report.created_at.desc()).first()
++        Report.generation_status == "completed",
++        Report.validity_status == "valid",
++    ).order_by(Report.report_version.desc(), Report.created_at.desc()).first()
+     
+     if existing_report:
+         return success_response({
+@@ -1080,14 +1166,18 @@ async def generate_report(task_id: int, current_user: User = Depends(get_current
+         else:
+             default_title = f"{task.company_name or '企业'}{task.report_period or ''}财务分析报告"
+         
+-        # 创建一个generating状态的报告记录
++        # 创建一个generating状态的报告记录（版本号接续历史）
++        max_version = db.query(func.max(Report.report_version)).filter(
++            Report.task_id == task_id
++        ).scalar() or 0
+         report = Report(
+             task_id=task_id,
+             report_no=generate_report_no(),
+             report_title=default_title,
+-            report_version=1,
++            report_version=max_version + 1,
+             report_type="standard",
+             generation_status="generating",
++            validity_status="valid",
+             is_llm_polished=False,
+         )
+         db.add(report)
+diff --git a/backend/app/routers/upload.py b/backend/app/routers/upload.py
+index 88c7dcc..7e996a3 100644
+--- a/backend/app/routers/upload.py
++++ b/backend/app/routers/upload.py
+@@ -1,12 +1,11 @@
+ import asyncio
+-import os
+ import uuid
+ import logging
+ from datetime import datetime
+ from fastapi import APIRouter, Depends, UploadFile, File, HTTPException
+ from sqlalchemy.orm import Session
+ from app.database import get_db
+-from app.models import UploadTask, UploadFile as UploadFileModel, User, Report
++from app.models import UploadTask, UploadFile as UploadFileModel, User, Report, ConflictItem
+ from app.config import settings
+ from app.utils.response import success_response
+ from app.utils.helpers import generate_uuid, generate_task_no
+@@ -59,30 +58,22 @@ async def real_processing(task_id: int, db: Session):
+         if not task:
+             return
+ 
+-        # 找到要分析的文件（优先 xlsx/xls）
++        # 任务下的全部有效文件都进入解析流程（不再只取第一个 Excel）
+         files = local_db.query(UploadFileModel).filter(
+             UploadFileModel.task_id == task_id,
+             UploadFileModel.is_deleted == False
+-        ).all()
++        ).order_by(UploadFileModel.id.asc()).all()
+ 
+         if not files:
+             _set_task_failed(task_id, local_db, "未找到上传文件")
+             _emit_error_event(task_id, "未找到上传文件，请先上传财务报表")
+             return
+ 
+-        # 优先选择 Excel 文件
+-        excel_files = [f for f in files if f.file_type in ("xlsx", "xls")]
+-        if excel_files:
+-            target_file = excel_files[0]
+-        else:
+-            # 没有 Excel 文件，尝试第一个文件（PDF等，解析器会自行处理失败）
+-            target_file = files[0]
+-
+-        file_path = target_file.file_path
+-        if not os.path.exists(file_path):
+-            _set_task_failed(task_id, local_db, f"文件不存在: {target_file.original_filename}")
+-            _emit_error_event(task_id, f"文件不存在或已被删除: {target_file.original_filename}")
+-            return
++        file_entries = [{
++            "file_id": f.id,
++            "file_path": f.file_path,
++            "file_name": f.original_filename,
++        } for f in files]
+ 
+         # 初始化任务状态
+         task.task_status = "processing"
+@@ -98,7 +89,7 @@ async def real_processing(task_id: int, db: Session):
+         }
+ 
+         # ========== 启动文档 RAG 索引（后台任务，与结构化分析并行） ==========
+-        asyncio.create_task(_index_document_for_rag(task_id, file_path))
++        asyncio.create_task(_index_document_for_rag(task_id, file_entries[0]["file_path"]))
+ 
+         # 记录上一个阶段，用于发送 stage_change 事件
+         # 初始化为空字符串，确保第一个进度回调时也会触发 stage_change
+@@ -111,13 +102,16 @@ async def real_processing(task_id: int, db: Session):
+             except Exception as e:
+                 logger.warning(f"[Upload] 进度回调异常: {e}")
+ 
+-        # 在独立线程中执行 CPU 密集型分析
+-        logger.info(f"[Upload] 任务 {task_id} 开始分析，文件: {file_path}")
++        # 在独立线程中执行 CPU 密集型分析（全部文件一起传入，逐个解析）
++        logger.info(
++            f"[Upload] 任务 {task_id} 开始分析，共 {len(file_entries)} 个文件: "
++            f"{[e['file_name'] for e in file_entries]}"
++        )
+         try:
+             result = await asyncio.to_thread(
+                 _run_analysis_in_thread,
+                 task_id,
+-                file_path,
++                file_entries,
+                 progress_callback,
+             )
+         except Exception as e:
+@@ -137,14 +131,22 @@ async def real_processing(task_id: int, db: Session):
+ 
+             report_id = report.id if report else None
+ 
+-            # 更新任务为完成状态
++            # 更新任务为完成状态（被同类型冲突拦截时保留待确认阶段）
++            pending_confirmations = result.get("pending_confirmations") or []
+             task.task_status = "completed"
+-            task.current_stage = "complete"
+-            task.progress_percent = 100
++            if pending_confirmations:
++                task.current_stage = "awaiting_confirmation"
++                task.progress_percent = 30
++            else:
++                task.current_stage = "complete"
++                task.progress_percent = 100
+             task.completed_at = datetime.now()
+             local_db.commit()
+ 
+-            logger.info(f"[Upload] 任务 {task_id} 状态已更新为 completed，report_id={report_id}")
++            logger.info(
++                f"[Upload] 任务 {task_id} 状态已更新为 completed，report_id={report_id}，"
++                f"待确认项={len(pending_confirmations)}"
++            )
+             # 发送完成事件
+             _emit_complete_event(task_id, report_id)
+         else:
+@@ -160,7 +162,7 @@ async def real_processing(task_id: int, db: Session):
+ 
+ def _run_analysis_in_thread(
+     task_id: int,
+-    file_path: str,
++    file_entries: list,
+     progress_callback,
+ ) -> dict:
+     """
+@@ -172,9 +174,10 @@ def _run_analysis_in_thread(
+     service = AnalysisService(db=None)  # 内部自动创建 Session
+     return service.start_analysis(
+         task_id=task_id,
+-        file_path=file_path,
++        file_path=file_entries[0]["file_path"] if file_entries else "",
+         report_type="standard",
+         progress_callback=progress_callback,
++        file_entries=file_entries,
+     )
+ 
+ 
+@@ -392,6 +395,21 @@ def _set_task_failed(task_id: int, db: Session, error_message: str):
+         db.commit()
+ 
+ 
++def _release_processing_task(task_id: int):
++    """标记该任务的后台处理已结束（保留 events 供 SSE 读取，但允许再次触发处理）。"""
++    entry = processing_tasks.get(task_id)
++    if entry is not None:
++        entry["running"] = False
++
++
++async def _run_processing(process_fn, task_id: int, db: Session):
++    """后台处理包装：无论成功/失败都释放 running 标记，避免任务无法重跑。"""
++    try:
++        await process_fn(task_id, db)
++    finally:
++        _release_processing_task(task_id)
++
++
+ # ============================================================================
+ # 路由定义
+ # ============================================================================
+@@ -507,6 +525,8 @@ async def get_task_files(task_id: int, current_user: User = Depends(get_current_
+             "statement_type_hint": f.statement_type_hint,
+             "parse_status": f.parse_status,
+             "parse_confidence": f.parse_confidence,
++            "parse_error": f.parse_error,
++            "sheet_count": f.sheet_count,
+             "uploaded_at": f.uploaded_at.isoformat() if f.uploaded_at else ""
+         } for f in files]
+     })
+@@ -533,17 +553,27 @@ async def process_task(task_id: int, current_user: User = Depends(get_current_us
+     if not task:
+         raise HTTPException(status_code=404, detail="任务不存在")
+ 
+-    if task_id in processing_tasks:
++    running_entry = processing_tasks.get(task_id)
++    if running_entry and running_entry.get("running"):
+         return success_response({"task_id": task_id, "status": "already_processing"})
+ 
+-    processing_tasks[task_id] = {"events": []}
++    # 同步置为处理中：保证 process 返回后状态查询不会读到上一轮的 completed
++    task.task_status = "processing"
++    task.current_stage = "parsing"
++    task.progress_percent = 0
++    task.error_message = None
++    if not task.started_at:
++        task.started_at = datetime.now()
++    db.commit()
++
++    processing_tasks[task_id] = {"events": [], "running": True}
+ 
+     # 根据配置选择处理模式
+     if settings.USE_REAL_ENGINE:
+-        asyncio.create_task(real_processing(task_id, db))
++        asyncio.create_task(_run_processing(real_processing, task_id, db))
+         mode = "real"
+     else:
+-        asyncio.create_task(simulate_processing(task_id, db))
++        asyncio.create_task(_run_processing(simulate_processing, task_id, db))
+         mode = "simulate"
+ 
+     return success_response({
+@@ -595,7 +625,23 @@ async def get_task(task_id: int, current_user: User = Depends(get_current_user),
+     files = db.query(UploadFileModel).filter(
+         UploadFileModel.task_id == task_id,
+         UploadFileModel.is_deleted == False
++    ).order_by(UploadFileModel.id.asc()).all()
++
++    # C3：存在失败文件时显式返回 has_file_errors，避免前端误判为全部成功
++    has_file_errors = any((f.parse_status or "") == "failed" for f in files)
++
++    # C4：同类型报表冲突等需人工确认的项，持久化在 conflict_items
++    conflict_rows = db.query(ConflictItem).filter(
++        ConflictItem.task_id == task_id,
++        ConflictItem.is_resolved == False,
++        ConflictItem.conflict_type == "duplicate_statement_type",
+     ).all()
++    pending_confirmations = [{
++        "conflict_id": c.id,
++        "conflict_type": c.conflict_type,
++        "description": c.description,
++        "source_statements": c.source_statements,
++    } for c in conflict_rows]
+ 
+     return success_response({
+         "task_id": task.id,
+@@ -608,6 +654,8 @@ async def get_task(task_id: int, current_user: User = Depends(get_current_user),
+         "current_stage": task.current_stage,
+         "progress_percent": task.progress_percent,
+         "error_message": task.error_message,
++        "has_file_errors": has_file_errors,
++        "pending_confirmations": pending_confirmations,
+         "started_at": task.started_at.isoformat() if task.started_at else "",
+         "completed_at": task.completed_at.isoformat() if task.completed_at else "",
+         "created_at": task.created_at.isoformat() if task.created_at else "",
+@@ -619,6 +667,8 @@ async def get_task(task_id: int, current_user: User = Depends(get_current_user),
+             "statement_type_hint": f.statement_type_hint,
+             "parse_status": f.parse_status,
+             "parse_confidence": f.parse_confidence,
++            "parse_error": f.parse_error,
++            "sheet_count": f.sheet_count,
+             "uploaded_at": f.uploaded_at.isoformat() if f.uploaded_at else ""
+         } for f in files]
+     })
+diff --git a/backend/app/services/analysis_service.py b/backend/app/services/analysis_service.py
+index 147f602..fd4329c 100644
+--- a/backend/app/services/analysis_service.py
++++ b/backend/app/services/analysis_service.py
+@@ -19,6 +19,7 @@ import uuid
+ from datetime import datetime
+ from typing import Dict, List, Optional, Any, Callable
+ 
++from sqlalchemy import func
+ from sqlalchemy.orm import Session
+ 
+ from app.database import SessionLocal
+@@ -79,6 +80,13 @@ STAGES = [
+     {"key": "saving", "name": "保存数据", "weight": 10},
+ ]
+ 
++# 报表类型中文名（用于同类型冲突提示）
++STATEMENT_TYPE_LABELS = {
++    "balance_sheet": "资产负债表",
++    "income_statement": "利润表",
++    "cash_flow_statement": "现金流量表",
++}
++
+ 
+ # ============================================================================
+ # 财务分析服务
+@@ -125,10 +133,13 @@ def _create_generating_report(db: Session, task_id: int) -> None:
+     if not task:
+         return
+ 
+-    # 检查是否已有该任务的报告记录（避免重复创建）
++    # 仅当不存在“当前有效”或“生成中”报告时才创建占位行；
++    # 待确认/已失效的历史报告不阻塞新一轮生成。
+     existing = db.query(Report).filter(
+         Report.task_id == task_id,
+-        Report.is_deleted == False
++        Report.is_deleted == False,
++        Report.generation_status.in_(["completed", "generating"]),
++        Report.validity_status == "valid",
+     ).first()
+     if existing:
+         return
+@@ -143,18 +154,25 @@ def _create_generating_report(db: Session, task_id: int) -> None:
+         base_name = source_file.original_filename.rsplit('.', 1)[0]
+         report_title = f"{base_name} - 财务分析报告"
+ 
++    max_version = db.query(func.max(Report.report_version)).filter(
++        Report.task_id == task_id,
++        Report.generation_status != "generating",
++    ).scalar() or 0
++
+     report = Report(
+         task_id=task_id,
+         report_no=task.task_no,
+         report_title=report_title,
+         report_type="standard",
++        report_version=max_version + 1,
+         generation_status="generating",
++        validity_status="valid",
+         report_content={"chapters": [], "citations": [], "metadata": {}},
+         generated_at=datetime.now(),
+     )
+     db.add(report)
+     db.commit()
+-    logger.info(f"[Analysis] 任务 {task_id} 创建了生成中的报告记录")
++    logger.info(f"[Analysis] 任务 {task_id} 创建了生成中的报告记录（v{max_version + 1}）")
+ 
+ 
+ class AnalysisService:
+@@ -194,15 +212,19 @@ class AnalysisService:
+         file_path: str,
+         report_type: str = "standard",
+         progress_callback: Optional[ProgressCallback] = None,
++        file_entries: Optional[List[Dict[str, Any]]] = None,
+     ) -> Dict[str, Any]:
+         """
+         启动全流程财务分析
+ 
+         Args:
+             task_id: 任务ID
+-        file_path: 财务报表文件路径
++            file_path: 财务报表文件路径（未传 file_entries 时的单文件兼容入口）
+             report_type: 报告类型 standard/detailed/brief
+             progress_callback: 进度回调函数
++            file_entries: 多文件入口，元素形如
++                {"file_id": int, "file_path": str, "file_name": str}；
++                传入时按文件逐个解析，失败文件互相隔离。
+ 
+         Returns:
+             分析结果字典，包含各阶段状态
+@@ -217,6 +239,7 @@ class AnalysisService:
+ 
+         db = self._get_db()
+         own_db = self._db is None
++        entries = self._normalize_file_entries(file_entries, file_path)
+ 
+         import time
+         t_total_start = time.time()
+@@ -226,45 +249,77 @@ class AnalysisService:
+             # 更新任务状态为处理中
+             self._update_task_status(db, task_id, "parsing", 5, "正在解析财务报表...")
+ 
+-            # 创建 "生成中" 状态的报告记录，使报告列表可以实时显示分析进度
+-            _create_generating_report(db, task_id)
+-
+-            # ========== 阶段1：解析报表 ==========
++            # ========== 阶段1：逐文件解析（单文件失败隔离） ==========
+             t_parse_start = time.time()
+             self._report_progress(progress_callback, "parsing", 5, "开始解析财务报表...")
+-            parse_result = self._parser.parse_file(file_path)
+-            result["stage_results"]["parsing"] = {
+-                "success": parse_result.success,
+-                "statements_count": len(parse_result.statements),
+-                "error": parse_result.error_message,
+-            }
+ 
+-            if not parse_result.success:
+-                self._update_task_status(
+-                    db, task_id, "failed", 0,
+-                    f"报表解析失败: {parse_result.error_message}"
+-                )
+-                result["error_message"] = parse_result.error_message
+-                # 传递诊断报告和额外信息
+-                if parse_result.diagnostic:
+-                    result["diagnostic"] = parse_result.diagnostic
+-                if parse_result.extra:
+-                    result["parse_extra"] = parse_result.extra
+-                return result
++            # 整任务重跑：本轮开始前按任务清理一次旧结果
++            # （含历史遗留的 file_id 为 NULL 的旧语句，避免新旧重复混入报告）
++            self._clear_task_results(db, task_id)
++
++            parsed_statements, parsed_files, file_errors = self._parse_all_files(
++                db, task_id, entries, progress_callback
++            )
+ 
+             t_parse_cost = time.time() - t_parse_start
+             stage_timings["parsing"] = round(t_parse_cost, 3)
+-            logger.info(f"[Analysis] 任务 {task_id} 阶段1-报表解析完成，耗时 {t_parse_cost:.3f}s，{len(parse_result.statements)} 张报表")
++            result["stage_results"]["parsing"] = {
++                "success": bool(parsed_statements),
++                "statements_count": len(parsed_statements),
++                "files_total": len(entries),
++                "files_failed": len(file_errors),
++                "errors": [e["error"] for e in file_errors],
++            }
++            logger.info(
++                f"[Analysis] 任务 {task_id} 阶段1-报表解析完成，耗时 {t_parse_cost:.3f}s，"
++                f"文件 {len(entries)} 个（失败 {len(file_errors)}），报表 {len(parsed_statements)} 张"
++            )
++
++            if not parsed_statements:
++                message = "所有文件均解析失败"
++                if file_errors:
++                    message += "：" + "; ".join(
++                        f"{e['file_name']}: {e['error']}" for e in file_errors[:3]
++                    )
++                self._update_task_status(db, task_id, "failed", 0, message)
++                result["error_message"] = message
++                return result
+ 
+             self._report_progress(progress_callback, "parsing", 20, "报表解析完成")
+             self._update_task_status(db, task_id, "parsing", 20, "报表解析完成")
+ 
+-            # 保存解析结果到数据库
+-            t_save_parse_start = time.time()
+-            self._save_parse_result(db, task_id, parse_result)
+-            t_save_parse_cost = time.time() - t_save_parse_start
+-            stage_timings["save_parsing"] = round(t_save_parse_cost, 3)
+-            logger.info(f"[Analysis] 任务 {task_id} 解析数据保存完成，耗时 {t_save_parse_cost:.3f}s")
++            # ========== 汇总前拦截：同类型报表重复，无法判断主版本 ==========
++            duplicate_conflicts = self._detect_duplicate_statement_types(
++                db, task_id, parsed_files
++            )
++            if duplicate_conflicts:
++                description = duplicate_conflicts[0]["description"]
++                self._mark_task_awaiting_confirmation(db, task_id, description)
++                self._report_progress(
++                    progress_callback, "parsing", 30,
++                    "检测到同类型报表，已暂缓指标汇总与报告生成，待人工确认"
++                )
++                logger.warning(
++                    f"[Analysis] 任务 {task_id} 检测到同类型报表冲突，已拦截汇总：{description}"
++                )
++                result["success"] = True
++                result["pending_confirmations"] = duplicate_conflicts
++                result["stage_results"]["conflict"] = {
++                    "success": True,
++                    "conflicts_count": len(duplicate_conflicts),
++                    "description": description,
++                }
++                result["summary"] = {"metrics_count": 0, "report_words": 0}
++                return result
++
++            # 合并各文件解析结果，供后续计算/校验/报告使用
++            parse_result = ParseResult(
++                statements=parsed_statements,
++                success=True,
++                file_path=entries[0]["file_path"] if entries else "",
++            )
++            stage_timings["save_parsing"] = 0
++            logger.info(f"[Analysis] 任务 {task_id} 解析数据已按文件落库")
+             self._report_progress(progress_callback, "parsing", 25, "解析数据已保存")
+ 
+             # P2-7 从解析报表识别报告期并回填，避免沿用创建任务时的默认值(如"2025年度")
+@@ -427,6 +482,9 @@ class AnalysisService:
+                 self._report_progress(progress_callback, "articulation", 75, "校验数据已保存")
+ 
+             # ========== 阶段4：生成报告 ==========
++            # 通过同类型冲突拦截后才创建 "生成中" 报告记录，
++            # 避免被拦截的任务在报告列表中出现静默生成的占位报告。
++            _create_generating_report(db, task_id)
+             self._report_progress(progress_callback, "report", 80, "生成财务分析报告...")
+             self._update_task_status(db, task_id, "generating", 80, "正在生成财务分析报告...")
+ 
+@@ -638,12 +696,263 @@ class AnalysisService:
+         except Exception as e:
+             logger.warning(f"[Analysis] 更新任务状态失败: {e}")
+ 
++    # ------------------------------------------------------------------------
++    # 多文件解析 / 文件级状态 / 同类型冲突拦截
++    # ------------------------------------------------------------------------
++
++    @staticmethod
++    def _normalize_file_entries(
++        file_entries: Optional[List[Dict[str, Any]]],
++        file_path: Optional[str],
++    ) -> List[Dict[str, Any]]:
++        """统一多文件入口；未传 file_entries 时退化为单文件（向后兼容）。"""
++        if file_entries:
++            entries = []
++            for entry in file_entries:
++                path = entry.get("file_path")
++                if not path:
++                    continue
++                entries.append({
++                    "file_id": entry.get("file_id"),
++                    "file_path": path,
++                    "file_name": entry.get("file_name") or os.path.basename(path),
++                })
++            if entries:
++                return entries
++        if file_path:
++            return [{
++                "file_id": None,
++                "file_path": file_path,
++                "file_name": os.path.basename(file_path),
++            }]
++        return []
++
++    def _parse_all_files(
++        self,
++        db: Session,
++        task_id: int,
++        entries: List[Dict[str, Any]],
++        progress_callback: Optional[ProgressCallback],
++    ):
++        """逐文件解析：单个文件失败只记录该文件状态，不阻断其他文件。"""
++        parsed_statements: List[ParsedStatement] = []
++        parsed_files: List[Any] = []
++        file_errors: List[Dict[str, Any]] = []
++        total = max(len(entries), 1)
++
++        for idx, entry in enumerate(entries):
++            self._report_progress(
++                progress_callback,
++                "parsing",
++                5 + int(15 * (idx + 1) / total),
++                f"正在解析文件 {idx + 1}/{total}：{entry['file_name']}",
++            )
++
++            try:
++                parse_result = self._parser.parse_file(entry["file_path"])
++            except Exception as e:  # 解析器异常同样按文件隔离
++                logger.error(
++                    f"[Analysis] 任务 {task_id} 文件解析异常: {entry['file_path']}, {e}",
++                    exc_info=True,
++                )
++                parse_result = None
++                error_message = f"解析异常: {e}"
++            else:
++                error_message = parse_result.error_message or "未识别到财务报表结构"
++
++            if parse_result is not None and parse_result.success and parse_result.statements:
++                self._save_parse_result(
++                    db, task_id, parse_result, file_id=entry["file_id"]
++                )
++                self._update_file_parse_state(
++                    db, entry["file_id"], "parsed", parse_result=parse_result
++                )
++                parsed_statements.extend(parse_result.statements)
++                parsed_files.append((entry, parse_result))
++            else:
++                self._update_file_parse_state(
++                    db, entry["file_id"], "failed", error=error_message
++                )
++                file_errors.append({
++                    "file_id": entry["file_id"],
++                    "file_name": entry["file_name"],
++                    "error": error_message,
++                })
++                logger.warning(
++                    f"[Analysis] 任务 {task_id} 文件解析失败（已隔离）: "
++                    f"{entry['file_name']}: {error_message}"
++                )
++
++        return parsed_statements, parsed_files, file_errors
++
++    def _update_file_parse_state(
++        self,
++        db: Session,
++        file_id: Optional[int],
++        status: str,
++        parse_result: Optional[ParseResult] = None,
++        error: Optional[str] = None,
++    ) -> None:
++        """回写单个上传文件的解析状态 / 置信度 / sheet 数 / 错误信息。"""
++        if file_id is None:
++            return
++        file_obj = db.query(UploadFile).filter(UploadFile.id == file_id).first()
++        if not file_obj:
++            logger.warning(f"[Analysis] 未找到上传文件记录: file_id={file_id}")
++            return
++        try:
++            file_obj.parse_status = status
++            if parse_result is not None:
++                confidence = parse_result.parse_confidence or 0.0
++                file_obj.parse_confidence = (
++                    round(confidence * 100, 2) if 0 < confidence <= 1 else confidence
++                )
++                file_obj.sheet_count = len(
++                    {s.sheet_name for s in parse_result.statements if s.sheet_name}
++                ) or None
++                file_obj.parse_error = None
++            if error:
++                file_obj.parse_error = str(error)[:2000]
++            db.commit()
++        except Exception as e:
++            db.rollback()
++            logger.warning(f"[Analysis] 回写文件解析状态失败 file_id={file_id}: {e}")
++
++    def _clear_task_results(self, db: Session, task_id: int) -> None:
++        """整任务重跑：本轮开始前按任务清理一次旧结果（不触碰 Report 历史）。"""
++        db.query(ConflictItem).filter(ConflictItem.task_id == task_id).delete(
++            synchronize_session=False
++        )
++        db.query(FinancialItem).filter(FinancialItem.task_id == task_id).delete(
++            synchronize_session=False
++        )
++        db.query(Statement).filter(Statement.task_id == task_id).delete(
++            synchronize_session=False
++        )
++        db.query(MetricsResult).filter(MetricsResult.task_id == task_id).delete(
++            synchronize_session=False
++        )
++        db.query(AuditResult).filter(AuditResult.task_id == task_id).delete(
++            synchronize_session=False
++        )
++        db.commit()
++
++    def _detect_duplicate_statement_types(
++        self,
++        db: Session,
++        task_id: int,
++        parsed_files: List[Any],
++    ) -> List[Dict[str, Any]]:
++        """汇总前拦截：同类型报表来自多个文件时，不猜主版本，落 ConflictItem 待确认。"""
++        per_type: Dict[str, List[Any]] = {}
++        for entry, parse_result in parsed_files:
++            for stmt in parse_result.statements:
++                per_type.setdefault(stmt.statement_type, []).append((entry, stmt))
++
++        conflicts: List[Dict[str, Any]] = []
++        for statement_type, items in per_type.items():
++            file_ids = {
++                entry.get("file_id")
++                for entry, _ in items
++                if entry.get("file_id") is not None
++            }
++            # 同一文件内的多张同类型报表（续表等）不视为重复文件
++            if len(file_ids) < 2:
++                continue
++
++            label = STATEMENT_TYPE_LABELS.get(statement_type, statement_type)
++            sources: List[Dict[str, Any]] = []
++            seen_files = set()
++            for entry, stmt in items:
++                fid = entry.get("file_id")
++                if fid in seen_files:
++                    continue
++                seen_files.add(fid)
++                sources.append({
++                    "file_id": fid,
++                    "file_name": entry.get("file_name"),
++                    "statement_type": statement_type,
++                    "sheet_name": stmt.sheet_name,
++                })
++
++            description = (
++                f"检测到 {len(sources)} 份同类型报表（{label}），无法自动判断主版本，"
++                f"已暂缓指标汇总与报告生成，待确认文件 id："
++                + "、".join(str(s["file_id"]) for s in sources)
++            )
++            db.add(ConflictItem(
++                task_id=task_id,
++                conflict_type="duplicate_statement_type",
++                severity_level="high",
++                subject_name=label,
++                description=description,
++                is_resolved=False,
++                source_statements=sources,
++                data_source_info={
++                    "statement_type": statement_type,
++                    "file_ids": [s["file_id"] for s in sources],
++                },
++                detection_method="同类型报表重复检测（汇总前拦截）",
++                data_quality_level="warning",
++                verification_status="needs_review",
++            ))
++            conflicts.append({
++                "conflict_type": "duplicate_statement_type",
++                "statement_type": statement_type,
++                "statement_name": label,
++                "description": description,
++                "source_statements": sources,
++            })
++
++        if conflicts:
++            db.commit()
++        return conflicts
++
++    def _mark_task_awaiting_confirmation(
++        self, db: Session, task_id: int, description: str
++    ) -> None:
++        """任务流程结束但被冲突拦截：completed + awaiting_confirmation，等待人工确认。
++
++        同时把该任务最新一轮“当前有效”报告标为 pending_confirmation，
++        保证任务状态、列表、详情口径一致；历史多版本不批量改写。
++        """
++        try:
++            task = db.query(UploadTask).filter(UploadTask.id == task_id).first()
++            if task:
++                task.task_status = "completed"
++                task.current_stage = "awaiting_confirmation"
++                task.progress_percent = 30
++                task.completed_at = datetime.now()
++                task.error_message = description
++
++                candidates = db.query(Report).filter(
++                    Report.task_id == task_id,
++                    Report.is_deleted == False,
++                    Report.generation_status == "completed",
++                    Report.validity_status == "valid",
++                ).all()
++                if candidates:
++                    latest_version = max(r.report_version for r in candidates)
++                    for report in candidates:
++                        if report.report_version != latest_version:
++                            continue
++                        report.validity_status = "pending_confirmation"
++                        report.invalid_reason = description
++                        report.invalidated_at = datetime.now()
++                db.commit()
++        except Exception as e:
++            logger.warning(f"[Analysis] 更新任务待确认状态失败: {e}")
++
+     # ------------------------------------------------------------------------
+     # 数据保存
+     # ------------------------------------------------------------------------
+ 
+     def _save_parse_result(
+-        self, db: Session, task_id: int, parse_result: ParseResult
++        self,
++        db: Session,
++        task_id: int,
++        parse_result: ParseResult,
++        file_id: Optional[int] = None,
+     ) -> None:
+         """
+         保存解析结果到数据库
+@@ -652,16 +961,37 @@ class AnalysisService:
+             db: 数据库会话
+             task_id: 任务ID
+             parse_result: 解析结果
++            file_id: 来源文件ID，回填到 Statement.file_id 以便结论溯源
+         """
+-        # 先清除该任务旧的解析数据
+-        db.query(FinancialItem).filter(FinancialItem.task_id == task_id).delete()
+-        db.query(Statement).filter(Statement.task_id == task_id).delete()
++        # 只清理该文件相关的旧解析数据；整任务级清理由 _clear_task_results 在流程开始完成
++        if file_id is None:
++            stmt_ids = [
++                row[0] for row in db.query(Statement.id).filter(
++                    Statement.task_id == task_id,
++                    Statement.file_id.is_(None),
++                ).all()
++            ]
++        else:
++            stmt_ids = [
++                row[0] for row in db.query(Statement.id).filter(
++                    Statement.task_id == task_id,
++                    Statement.file_id == file_id,
++                ).all()
++            ]
++        if stmt_ids:
++            db.query(FinancialItem).filter(
++                FinancialItem.statement_id.in_(stmt_ids)
++            ).delete(synchronize_session=False)
++            db.query(Statement).filter(
++                Statement.id.in_(stmt_ids)
++            ).delete(synchronize_session=False)
+         db.commit()
+ 
+         for parsed_stmt in parse_result.statements:
+             # 创建Statement记录
+             stmt = Statement(
+                 task_id=task_id,
++                file_id=file_id,
+                 statement_type=parsed_stmt.statement_type,
+                 statement_name=parsed_stmt.statement_name,
+                 sheet_name=parsed_stmt.sheet_name,
+@@ -1139,9 +1469,23 @@ class AnalysisService:
+             report_result: 报告结果
+             report_type: 报告类型
+         """
+-        # 清除旧报告
+-        db.query(Report).filter(Report.task_id == task_id).delete()
+-        db.commit()
++        # 不再删除历史报告：只复用本轮 generating 占位行或新建一行
++        now = datetime.now()
++
++        # 计数快照：生成时刻的指标数与未解决冲突数，供后续失效报告只读展示
++        metric_count = db.query(MetricsResult).filter(
++            MetricsResult.task_id == task_id
++        ).count()
++        conflict_count = db.query(ConflictItem).filter(
++            ConflictItem.task_id == task_id,
++            ConflictItem.is_resolved == False,
++        ).count()
++        metadata = dict(report_result.extra or {})
++        metadata.update({
++            "metric_count": metric_count,
++            "conflict_count": conflict_count,
++            "counts_captured_at": now.isoformat(),
++        })
+ 
+         # 构建 report_content，将 chapters 序列化为前端期望的格式
+         chapters_data = []
+@@ -1172,7 +1516,7 @@ class AnalysisService:
+         report_content = {
+             "chapters": chapters_data,
+             "citations": [],  # 引用数据单独存储在 citations 表
+-            "metadata": report_result.extra or {},
++            "metadata": metadata,
+         }
+ 
+         # 获取源文件名，用于生成更有意义的报告标题
+@@ -1187,23 +1531,66 @@ class AnalysisService:
+         else:
+             report_title = report_result.report_title
+ 
+-        report = Report(
+-            task_id=task_id,
+-            report_no=report_result.report_no,
+-            report_title=report_title,
+-            report_type=report_type,
+-            total_words=report_result.total_words,
+-            total_citations=report_result.total_citations,
+-            generation_status="completed",
+-            is_llm_polished=report_result.is_llm_polished,
+-            llm_model_used=report_result.extra.get("llm_model_used", "") if report_result.extra else "",
+-            quality_score=report_result.quality_score,
+-            report_summary=report_result.summary,
+-            report_content=report_content,
+-            generated_at=datetime.now(),
+-            file_format="json",
+-        )
+-        db.add(report)
++        # 版本递增：排除 generating 占位行，避免重复 +2
++        max_version = db.query(func.max(Report.report_version)).filter(
++            Report.task_id == task_id,
++            Report.generation_status != "generating",
++        ).scalar() or 0
++        next_version = max_version + 1
++
++        report = db.query(Report).filter(
++            Report.task_id == task_id,
++            Report.is_deleted == False,
++            Report.generation_status == "generating",
++        ).order_by(Report.id.desc()).first()
++        if report is None:
++            report = Report(task_id=task_id)
++            db.add(report)
++
++        report.report_no = report_result.report_no
++        report.report_title = report_title
++        report.report_type = report_type
++        report.report_version = next_version
++        report.total_words = report_result.total_words
++        report.total_citations = report_result.total_citations
++        report.generation_status = "completed"
++        report.validity_status = "valid"
++        report.invalid_reason = None
++        report.invalidated_at = None
++        report.superseded_by_report_id = None
++        report.is_llm_polished = report_result.is_llm_polished
++        report.llm_model_used = report_result.extra.get("llm_model_used", "") if report_result.extra else ""
++        report.quality_score = report_result.quality_score
++        report.report_summary = report_result.summary
++        report.report_content = report_content
++        report.generated_at = now
++        report.file_format = "json"
++        db.flush()
++
++        # 上一版（最新一轮 completed 且仍 valid/pending_confirmation）转 superseded，
++        # 历史多版本不批量改写，只处理最新版本号那一批。
++        previous_version = db.query(func.max(Report.report_version)).filter(
++            Report.task_id == task_id,
++            Report.is_deleted == False,
++            Report.generation_status == "completed",
++            Report.validity_status.in_(["valid", "pending_confirmation"]),
++            Report.id != report.id,
++        ).scalar()
++        if previous_version is not None:
++            previous_reports = db.query(Report).filter(
++                Report.task_id == task_id,
++                Report.is_deleted == False,
++                Report.generation_status == "completed",
++                Report.validity_status.in_(["valid", "pending_confirmation"]),
++                Report.report_version == previous_version,
++                Report.id != report.id,
++            ).all()
++            for old_report in previous_reports:
++                old_report.validity_status = "superseded"
++                old_report.invalid_reason = f"已被新版本报告替代（report_id={report.id}）"
++                old_report.invalidated_at = now
++                old_report.superseded_by_report_id = report.id
++
+         db.commit()
+ 
+     # ------------------------------------------------------------------------
+diff --git a/backend/tests/conftest.py b/backend/tests/conftest.py
+index bcd9f04..cbcd6b6 100644
+--- a/backend/tests/conftest.py
++++ b/backend/tests/conftest.py
+@@ -1,15 +1,67 @@
+-import sys
+ import os
++import sys
+ from pathlib import Path
+ 
+ BASE_DIR = Path(__file__).resolve().parent.parent
+ sys.path.insert(0, str(BASE_DIR))
+ 
+-import pytest
+-from sqlalchemy import create_engine
+-from sqlalchemy.orm import sessionmaker
+-from app.database import Base
+-from app.models import *
++# ============================================================================
++# 测试环境隔离（必须在导入 app.config / app.database 之前完成）
++#
++# 顺序约束：
++#   1) Settings 在类定义时读取 DATABASE_URL / KNOWLEDGE_BASE_PATH / FAISS_INDEX_PATH，
++#      因此这些环境变量必须先于 app.config 导入设置；
++#   2) app.database 导入时会执行 settings.init_dirs()，因此目录类属性必须先改写；
++#   3) 工作目录切到 /tmp，避免相对路径落到仓库。
++# 目标：测试全流程不读不写 backend/data、backend/uploads、backend/output。
++# ============================================================================
++_TEST_ROOT = Path("/tmp/arp-test")
++for _sub in ("db", "upload", "output", "data", "faiss"):
++    (_TEST_ROOT / _sub).mkdir(parents=True, exist_ok=True)
++
++_DEFAULT_DB = _TEST_ROOT / "db" / "pytest.db"
++# 外部未显式指定时就强制落到 /tmp 测试库，绝不使用仓库真实库
++if not os.getenv("DATABASE_URL"):
++    os.environ["DATABASE_URL"] = f"sqlite:///{_DEFAULT_DB}"
++os.environ["KNOWLEDGE_BASE_PATH"] = str(_TEST_ROOT / "data" / "knowledge_base.json")
++os.environ["FAISS_INDEX_PATH"] = str(_TEST_ROOT / "faiss" / "index.faiss")
++
++os.chdir(str(_TEST_ROOT))
++
++import pytest  # noqa: E402
++from sqlalchemy import create_engine  # noqa: E402
++from sqlalchemy.orm import sessionmaker  # noqa: E402
++
++from app.config import Settings, settings  # noqa: E402
++
++# UPLOAD_DIR/OUTPUT_DIR/DATA_DIR 是类属性：
++# settings.init_dirs() 是 classmethod 读类属性，业务代码读实例属性，两处都要改写。
++Settings.UPLOAD_DIR = _TEST_ROOT / "upload"
++Settings.OUTPUT_DIR = _TEST_ROOT / "output"
++Settings.DATA_DIR = _TEST_ROOT / "data"
++settings.UPLOAD_DIR = Settings.UPLOAD_DIR
++settings.OUTPUT_DIR = Settings.OUTPUT_DIR
++settings.DATA_DIR = Settings.DATA_DIR
++
++from app.database import Base  # noqa: E402
++from app.models import *  # noqa: E402,F401,F403
++
++# 保留启动日志：实际生效的四个关键路径
++print(f"[conftest] DATABASE_URL = {settings.DATABASE_URL}")
++print(f"[conftest] UPLOAD_DIR   = {settings.UPLOAD_DIR}")
++print(f"[conftest] OUTPUT_DIR   = {settings.OUTPUT_DIR}")
++print(f"[conftest] DATA_DIR     = {settings.DATA_DIR}")
++print(f"[conftest] CWD          = {os.getcwd()}")
++
++_REAL_DB = (BASE_DIR / "data" / "shenbaotong.db").resolve()
++if str(settings.DATABASE_URL).startswith("sqlite"):
++    _db_file = Path(
++        str(settings.DATABASE_URL).replace("sqlite:///", "").replace("sqlite://", "")
++    ).resolve()
++    assert _db_file != _REAL_DB, f"拒绝在仓库真实库上运行测试: {_db_file}"
++    assert str(_db_file).startswith(str(_TEST_ROOT)), (
++        f"DATABASE_URL 必须位于 {_TEST_ROOT} 下，实际为 {_db_file}"
++    )
+ 
+ 
+ @pytest.fixture(scope="function")
+diff --git a/backend/tests/test_report_validity.py b/backend/tests/test_report_validity.py
+new file mode 100644
+index 0000000..c5cc228
+--- /dev/null
++++ b/backend/tests/test_report_validity.py
+@@ -0,0 +1,458 @@
++"""报告失效 / 待确认（方案 A）验收用例：R1-R6 + 迁移幂等 + 任务隔离。
++
++前置：backend/tests/conftest.py 已在 import app.* 之前完成数据库/上传目录隔离。
++本文件只使用临时库，不读写真实库。
++"""
++
++import sys
++import time
++import uuid
++from pathlib import Path
++
++import pytest
++
++BASE_DIR = Path(__file__).resolve().parent.parent
++TESTS_DIR = Path(__file__).resolve().parent
++for p in (str(BASE_DIR), str(TESTS_DIR)):
++    if p not in sys.path:
++        sys.path.insert(0, p)
++
++from fastapi.testclient import TestClient  # noqa: E402
++from sqlalchemy import inspect  # noqa: E402
++
++from app.database import SessionLocal  # noqa: E402
++from app.main import app  # noqa: E402
++from app.models import (  # noqa: E402
++    AuditResult,
++    ConflictItem,
++    FinancialItem,
++    MetricsResult,
++    Report,
++    Statement,
++    UploadFile,
++    UploadTask,
++    User,
++)
++from app.routers.auth import create_access_token, get_password_hash  # noqa: E402
++
++from test_upload_multi_file import (  # noqa: E402
++    build_statement_file,
++    create_task,
++    get_task,
++    process_and_wait,
++    upload,
++    upload_three_valid,
++)
++
++REQUIRED_COLUMNS = (
++    "validity_status",
++    "invalid_reason",
++    "invalidated_at",
++    "superseded_by_report_id",
++)
++
++
++# ============================================================================
++# 夹具（本文件独立，不改动既有测试）
++# ============================================================================
++
++
++@pytest.fixture(scope="session")
++def client():
++    with TestClient(app) as c:  # 触发 startup（隔离库上建表）
++        yield c
++
++
++@pytest.fixture()
++def clean_db(client):
++    from app.routers import upload as upload_router
++
++    upload_router.processing_tasks.clear()
++    yield
++    upload_router.processing_tasks.clear()
++    with SessionLocal() as db:
++        for model in (
++            ConflictItem,
++            FinancialItem,
++            Statement,
++            MetricsResult,
++            Report,
++            AuditResult,
++            UploadFile,
++            UploadTask,
++            User,
++        ):
++            db.query(model).delete()
++        db.commit()
++
++
++@pytest.fixture()
++def auth_headers(clean_db):
++    import time
++
++    with SessionLocal() as db:
++        username = f"report_validity_{time.time_ns()}"
++        user = User(
++            username=username,
++            email=f"{username}@example.com",
++            password_hash=get_password_hash("Test@12345"),
++            nickname="report-validity",
++            is_active=True,
++        )
++        db.add(user)
++        db.commit()
++        db.refresh(user)
++        token = create_access_token({"sub": str(user.id)})
++    return {"Authorization": f"Bearer {token}"}
++
++
++# ============================================================================
++# 查询辅助
++# ============================================================================
++
++
++def report_rows(task_id: int) -> list:
++    with SessionLocal() as db:
++        rows = db.query(Report).filter(Report.task_id == task_id).order_by(Report.id).all()
++        return [
++            {
++                "id": r.id,
++                "report_no": r.report_no,
++                "report_version": r.report_version,
++                "generation_status": r.generation_status,
++                "validity_status": getattr(r, "validity_status", None),
++                "invalid_reason": getattr(r, "invalid_reason", None),
++                "invalidated_at": getattr(r, "invalidated_at", None),
++                "superseded_by_report_id": getattr(r, "superseded_by_report_id", None),
++                "created_at": str(r.created_at),
++            }
++            for r in rows
++        ]
++
++
++def report_items(client, headers) -> list:
++    resp = client.get("/api/v1/report", params={"page": 1, "page_size": 100}, headers=headers)
++    assert resp.status_code == 200, resp.text
++    return resp.json()["data"]["items"]
++
++
++def items_for(client, headers, task_id: int) -> list:
++    return [i for i in report_items(client, headers) if i.get("task_id") == task_id]
++
++
++def report_detail(client, headers, report_id: int):
++    return client.get(f"/api/v1/report/{report_id}", headers=headers)
++
++
++def current_items(items: list) -> list:
++    return [i for i in items if i.get("is_current")]
++
++
++def upload_duplicate_balance_sheets(client, headers, task_id: int) -> list:
++    ids = []
++    for filename, offset in (
++        ("资产负债表_A.xlsx", 0),
++        ("资产负债表_B.xlsx", 10_000_000),
++    ):
++        resp = upload(
++            client, headers, task_id, filename,
++            build_statement_file("balance_sheet", offset),
++        )
++        assert resp.status_code == 200, resp.text
++        ids.append(resp.json()["data"]["file_id"])
++    return ids
++
++
++# ============================================================================
++# R1 成功重跑：新 report_id、旧报告保留并标 superseded、版本递增
++# ============================================================================
++
++
++def test_r1_successful_rerun_supersedes_old_report(client, auth_headers):
++    task_id = create_task(client, auth_headers, "R1 成功重跑")
++    upload_three_valid(client, auth_headers, task_id)
++    process_and_wait(client, auth_headers, task_id)
++
++    first = report_rows(task_id)
++    assert len(first) == 1, f"首轮应只有 1 份报告，实际 {first}"
++    old = first[0]
++    assert old["validity_status"] == "valid", f"首轮报告应为 valid，实际 {old}"
++    old_id, old_version = old["id"], old["report_version"]
++
++    process_and_wait(client, auth_headers, task_id)
++    rows = report_rows(task_id)
++    assert len(rows) == 2, f"重跑后应保留旧报告并新增 1 份（共 2 份），实际 {rows}"
++
++    old_row = next(r for r in rows if r["id"] == old_id)
++    new_row = next(r for r in rows if r["id"] != old_id)
++    assert old_row["validity_status"] == "superseded", (
++        f"旧当前报告应标记 superseded，实际 {old_row}"
++    )
++    assert old_row["invalid_reason"], f"旧报告必须写失效原因，实际 {old_row}"
++    assert old_row["superseded_by_report_id"] == new_row["id"], (
++        f"superseded_by_report_id 应指向新报告，实际 {old_row}"
++    )
++    assert new_row["validity_status"] == "valid", f"新报告应为 valid，实际 {new_row}"
++    assert new_row["id"] != old_id, "新报告必须使用新的 report_id，不得复用旧 id"
++    assert new_row["report_version"] == old_version + 1, (
++        f"新报告版本应递增，旧={old_version}，实际 {new_row['report_version']}"
++    )
++
++    items = items_for(client, auth_headers, task_id)
++    current = current_items(items)
++    assert len(current) == 1, f"同一任务只能有 1 份 is_current 报告，实际 {current}"
++    assert current[0]["report_id"] == new_row["id"]
++
++    old_item = next(i for i in items if i["report_id"] == old_id)
++    assert old_item.get("validity_status") == "superseded"
++    assert old_item.get("is_current") is False
++    assert old_item.get("read_only") is True
++
++    detail = report_detail(client, auth_headers, old_id)
++    assert detail.status_code == 200, f"旧报告必须保留审计访问，实际 {detail.status_code}"
++    data = detail.json()["data"]
++    assert data.get("is_current") is False
++    assert data.get("read_only") is True
++    assert data.get("counts_source") == "snapshot", (
++        f"旧报告计数应来自生成时快照，实际 {data.get('counts_source')}"
++    )
++
++
++# ============================================================================
++# R2 冲突重跑：旧报告 pending_confirmation、generate 拒绝、计数一致
++# ============================================================================
++
++
++def test_r2_conflict_marks_pending_and_generate_rejected(client, auth_headers):
++    task_id = create_task(client, auth_headers, "R2 冲突重跑")
++    upload_three_valid(client, auth_headers, task_id)
++    process_and_wait(client, auth_headers, task_id)
++
++    first = report_rows(task_id)
++    assert len(first) == 1
++    old_id = first[0]["id"]
++
++    upload_duplicate_balance_sheets(client, auth_headers, task_id)
++    detail = process_and_wait(client, auth_headers, task_id)
++
++    rows = report_rows(task_id)
++    assert len(rows) == 1, f"冲突拦截不得新增报告，实际 {rows}"
++    row = rows[0]
++    assert row["validity_status"] == "pending_confirmation", (
++        f"冲突后旧报告应为 pending_confirmation，实际 {row}"
++    )
++    assert row["invalid_reason"], f"必须记录待确认原因，实际 {row}"
++
++    assert detail.get("task_status") == "completed", detail
++    assert detail.get("current_stage") == "awaiting_confirmation", (
++        f"任务应处于待确认阶段，实际 {detail.get('current_stage')}"
++    )
++    assert detail.get("pending_confirmations"), "任务详情必须返回待确认冲突"
++
++    items = items_for(client, auth_headers, task_id)
++    assert len(items) == 1, f"同一任务不应出现多份报告，实际 {items}"
++    item = items[0]
++    assert item.get("validity_status") == "pending_confirmation"
++    assert item.get("is_current") is False
++    assert item.get("read_only") is True
++    assert item.get("counts_source") == "snapshot", (
++        f"待确认报告计数应来自快照，实际 {item.get('counts_source')}"
++    )
++    assert item.get("metric_count") == 32, (
++        f"快照指标应为生成时的 32，实际 {item.get('metric_count')}"
++    )
++
++    data = report_detail(client, auth_headers, old_id).json()["data"]
++    assert data.get("counts_source") == "snapshot"
++    assert data.get("metric_count") == item.get("metric_count"), "列表与详情计数必须一致"
++    assert data.get("conflict_count") == item.get("conflict_count")
++
++    with SessionLocal() as db:
++        assert db.query(MetricsResult).filter(MetricsResult.task_id == task_id).count() == 0
++        assert db.query(ConflictItem).filter(ConflictItem.task_id == task_id).count() == 1
++
++    resp = client.post(f"/api/v1/report/tasks/{task_id}/generate", headers=auth_headers)
++    assert resp.status_code == 409, (
++        f"待确认期间 generate 必须被拒绝（409），实际 {resp.status_code}: {resp.text[:300]}"
++    )
++    body = resp.json()
++    assert body.get("code") == 4005, f"应沿用统一错误码 4005，实际 {body}"
++
++
++# ============================================================================
++# R2b 失效报告无快照：返回 null + counts_source=unavailable，禁止 32/9 兜底
++# ============================================================================
++
++
++def test_r2b_invalid_report_without_snapshot_returns_unavailable(client, auth_headers):
++    task_id = create_task(client, auth_headers, "R2b 无快照")
++    upload_three_valid(client, auth_headers, task_id)
++    process_and_wait(client, auth_headers, task_id)
++    report_id = report_rows(task_id)[0]["id"]
++
++    # 模拟历史报告：清空快照并标记待确认（仅测试库数据）
++    with SessionLocal() as db:
++        report = db.query(Report).filter(Report.id == report_id).first()
++        report.report_content = {"chapters": [], "citations": [], "metadata": {}}
++        report.validity_status = "pending_confirmation"
++        report.invalid_reason = "历史数据无快照"
++        db.commit()
++
++    item = next(i for i in items_for(client, auth_headers, task_id) if i["report_id"] == report_id)
++    assert item.get("metric_count") is None, f"无快照时不得用固定值兜底，实际 {item}"
++    assert item.get("conflict_count") is None, f"无快照时不得用固定值兜底，实际 {item}"
++    assert item.get("counts_source") == "unavailable"
++
++    data = report_detail(client, auth_headers, report_id).json()["data"]
++    assert data.get("metric_count") is None
++    assert data.get("conflict_count") is None
++    assert data.get("counts_source") == "unavailable"
++
++
++# ============================================================================
++# R3 任务隔离：一个任务重跑/冲突不影响另一个任务
++# ============================================================================
++
++
++def test_r3_other_task_reports_unaffected(client, auth_headers):
++    task_a = create_task(client, auth_headers, "R3 任务A")
++    upload_three_valid(client, auth_headers, task_a)
++    process_and_wait(client, auth_headers, task_a)
++    time.sleep(1.05)  # task_no 精确到秒，避免两个任务同秒创建触发唯一约束
++    task_b = create_task(client, auth_headers, "R3 任务B")
++    upload_three_valid(client, auth_headers, task_b)
++    process_and_wait(client, auth_headers, task_b)
++
++    b_before = report_rows(task_b)
++
++    upload_duplicate_balance_sheets(client, auth_headers, task_a)
++    process_and_wait(client, auth_headers, task_a)
++
++    assert report_rows(task_b) == b_before, "任务 B 的报告不得被任务 A 的冲突/重跑影响"
++
++
++# ============================================================================
++# R4 preview_url 不再返回无效地址
++# ============================================================================
++
++
++def test_r4_preview_url_is_not_invalid(client, auth_headers):
++    task_id = create_task(client, auth_headers, "R4 preview")
++    upload_three_valid(client, auth_headers, task_id)
++    process_and_wait(client, auth_headers, task_id)
++
++    items = items_for(client, auth_headers, task_id)
++    assert items, "应至少返回 1 份报告"
++    for item in items:
++        assert item.get("preview_url") in ("", None), (
++            f"未实现预览前不得返回无效 preview_url，实际 {item.get('preview_url')}"
++        )
++
++
++# ============================================================================
++# R5 恢复路径：删除重复文件 → 重新处理（真实接口，不做直连 DB 状态机）
++# ============================================================================
++
++
++def test_r5_remove_duplicates_and_reprocess_recovers(client, auth_headers):
++    task_id = create_task(client, auth_headers, "R5 冲突恢复")
++    upload_three_valid(client, auth_headers, task_id)
++    process_and_wait(client, auth_headers, task_id)
++    old = report_rows(task_id)[0]
++
++    duplicate_ids = upload_duplicate_balance_sheets(client, auth_headers, task_id)
++    process_and_wait(client, auth_headers, task_id)
++    pending = report_rows(task_id)[0]
++    assert pending["validity_status"] == "pending_confirmation"
++    assert pending["id"] == old["id"]
++
++    # 真实接口删除两份重复资产负债表
++    for file_id in duplicate_ids:
++        resp = client.delete(f"/api/v1/upload/files/{file_id}", headers=auth_headers)
++        assert resp.status_code == 200, resp.text
++
++    detail = process_and_wait(client, auth_headers, task_id)
++    assert detail.get("task_status") == "completed", detail
++    assert detail.get("current_stage") == "complete", (
++        f"恢复后任务应回到完成阶段，实际 {detail.get('current_stage')}"
++    )
++    assert not detail.get("pending_confirmations"), detail
++
++    rows = report_rows(task_id)
++    assert len(rows) == 2, f"恢复后应保留冲突前报告并新增成功报告，实际 {rows}"
++    old_row = next(r for r in rows if r["id"] == old["id"])
++    new_row = next(r for r in rows if r["id"] != old["id"])
++    assert old_row["validity_status"] == "superseded", (
++        f"恢复成功后旧待确认报告应转为 superseded，实际 {old_row}"
++    )
++    assert old_row["superseded_by_report_id"] == new_row["id"]
++    assert new_row["validity_status"] == "valid"
++    assert new_row["report_version"] == old["report_version"] + 1
++
++    items = items_for(client, auth_headers, task_id)
++    current = current_items(items)
++    assert len(current) == 1, f"恢复后只能有 1 份当前报告，实际 {current}"
++    assert current[0]["report_id"] == new_row["id"]
++
++
++# ============================================================================
++# R6 迁移幂等 + 历史多份 valid 只认最新为 current
++# ============================================================================
++
++
++def test_r6_migration_is_idempotent(client, tmp_path):
++    from sqlalchemy import create_engine, text
++
++    from app.database import ensure_report_columns
++
++    migrate_engine = create_engine(f"sqlite:///{tmp_path / 'migrate.db'}")
++    with migrate_engine.begin() as conn:
++        conn.execute(text("CREATE TABLE reports (id INTEGER PRIMARY KEY, task_id INTEGER)"))
++        conn.execute(text("INSERT INTO reports (id, task_id) VALUES (1, 1)"))
++
++    # 连续执行两次，验证幂等
++    ensure_report_columns(migrate_engine)
++    ensure_report_columns(migrate_engine)
++
++    columns = {col["name"] for col in inspect(migrate_engine).get_columns("reports")}
++    for name in REQUIRED_COLUMNS:
++        assert name in columns, f"reports 表缺少列 {name}，实际列={sorted(columns)}"
++
++    # 历史行不执行 UPDATE，仅靠列默认值读为 valid
++    with migrate_engine.connect() as conn:
++        legacy = conn.execute(
++            text("SELECT validity_status FROM reports WHERE id=1")
++        ).scalar()
++    assert legacy == "valid", f"历史行应按默认值读为 valid，实际 {legacy}"
++    migrate_engine.dispose()
++
++
++def test_r6_multiple_valid_rows_only_latest_is_current(client, auth_headers):
++    task_id = create_task(client, auth_headers, "R6 历史多版本")
++    upload_three_valid(client, auth_headers, task_id)
++    process_and_wait(client, auth_headers, task_id)
++
++    with SessionLocal() as db:
++        for version in (3, 5):
++            db.add(Report(
++                task_id=task_id,
++                report_no=f"RPT-LEGACY-{uuid.uuid4().hex[:8]}",
++                report_title=f"历史报告 v{version}",
++                report_version=version,
++                generation_status="completed",
++                validity_status="valid",
++                report_content={"chapters": [], "citations": [], "metadata": {
++                    "metric_count": version, "conflict_count": 0,
++                }},
++            ))
++        db.commit()
++
++    items = items_for(client, auth_headers, task_id)
++    current = current_items(items)
++    assert len(current) == 1, f"历史多份 valid 时也只能有 1 份 current，实际 {current}"
++    assert current[0]["version"] == 5
++
++    rows = report_rows(task_id)
++    assert all(r["validity_status"] == "valid" for r in rows), (
++        "仅查询不得批量改写历史 valid 状态"
++    )
+diff --git a/backend/tests/test_upload_multi_file.py b/backend/tests/test_upload_multi_file.py
+new file mode 100644
+index 0000000..ebccb1b
+--- /dev/null
++++ b/backend/tests/test_upload_multi_file.py
+@@ -0,0 +1,548 @@
++"""多文件上传 / 独立解析 / file_id 回填 —— 修复前复现用例（TDD 红）
++
++适用范围（本阶段口径）：
++- 同一任务、同一主体、同一报告期、多个报表文件；分别解析、合并汇总。
++- 本阶段只验收：多文件上传、独立解析、文件级状态、Statement.file_id 来源回填、
++  同类型冲突在汇总/报告前拦截。不含 report.py 多文件取数（C6，第二阶段）。
++
++隔离要求（重要）：
++- 必须通过环境变量指向临时库，例如：
++    DATABASE_URL=sqlite:////tmp/arp-test/db/test.db \
++    /tmp/arp-test/venv/bin/python -m pytest tests/test_upload_multi_file.py -v
++- 上传目录 / 输出目录 / 数据目录由 _isolated_settings 夹具改写到 /tmp/arp-test/ 下，
++  不读写真实 backend/uploads 与 backend/data。
++
++已知契约缺口（用例中显式标注，需产品/后端确认后再作为验收依据）：
++- C9  单文件重跑接口：POST /api/v1/upload/tasks/{task_id}/files/{file_id}/reparse
++- C10 待确认信息返回位置：GET /upload/tasks/{task_id} 的 pending_confirmations
++      或 GET /conflict/tasks/{task_id}（含 conflict_items 持久化）二选一即可
++- C3  部分文件失败：任务可为 completed，但必须带 has_file_errors 与每文件 parse_status/parse_error
++
++本文件在修复前预计失败（T1/T3/T4/T5），T2 为回归保护（应通过），
++T6 因 C9（单文件重跑接口）暂缓而标记 skip（保留全部断言，待独立设计后启用）。
++"""
++
++import io
++import json
++import os
++import sys
++import time
++from pathlib import Path
++
++import pytest
++from openpyxl import Workbook
++
++BASE_DIR = Path(__file__).resolve().parent.parent
++TESTS_DIR = Path(__file__).resolve().parent
++for p in (str(BASE_DIR), str(TESTS_DIR)):
++    if p not in sys.path:
++        sys.path.insert(0, p)
++
++from fastapi.testclient import TestClient  # noqa: E402
++from app.config import settings  # noqa: E402
++from app.database import Base, SessionLocal, engine  # noqa: E402
++from app.main import app  # noqa: E402
++from app.models import (  # noqa: E402
++    ConflictItem,
++    MetricsResult,
++    Report,
++    Statement,
++    UploadFile,
++    User,
++)
++from app.routers.auth import create_access_token, get_password_hash  # noqa: E402
++
++# 复用既有数据集构造器（仅函数定义，导入不会写文件）
++from generate_upload_dataset import (  # noqa: E402
++    _write_sheet,
++    build_balance_sheet,
++    build_cash_flow_statement,
++    build_income_statement,
++)
++
++TRACK = "/tmp/arp-test"
++UPLOAD_DIR = Path(TRACK) / "upload"
++OUTPUT_DIR = Path(TRACK) / "output"
++DATA_DIR = Path(TRACK) / "data"
++
++
++# ============================================================================
++# 夹具
++# ============================================================================
++
++
++@pytest.fixture(scope="session", autouse=True)
++def _isolated_settings():
++    """核对实际生效配置（隔离动作已在 conftest 导入前完成，此处只验证不重复改写）。
++
++    隔离必须在 import app.database 之前完成，因此真正的环境变量与目录改写
++    放在 backend/tests/conftest.py 顶部；这里只做断言与打印，避免两处配置打架。
++    """
++    for d in (UPLOAD_DIR, OUTPUT_DIR, DATA_DIR):
++        d.mkdir(parents=True, exist_ok=True)
++
++    db_url = str(settings.DATABASE_URL)
++    print(f"\n[env] DATABASE_URL      = {db_url}")
++    print(f"[env] UPLOAD_DIR        = {settings.UPLOAD_DIR}")
++    print(f"[env] OUTPUT_DIR        = {settings.OUTPUT_DIR}")
++    print(f"[env] DATA_DIR          = {settings.DATA_DIR}")
++
++    # 硬保护：绝不允许指向仓库真实库
++    real_db = (BASE_DIR / "data" / "shenbaotong.db").resolve()
++    if db_url.startswith("sqlite"):
++        db_file = Path(db_url.replace("sqlite:///", "").replace("sqlite://", "")).resolve()
++        assert db_file != real_db, f"拒绝在真实库上运行测试: {db_file}"
++        assert str(db_file).startswith(TRACK), (
++            f"DATABASE_URL 必须位于 {TRACK} 下，实际为 {db_file}；"
++            f"请用 DATABASE_URL=sqlite:////tmp/arp-test/db/test.db 运行"
++        )
++    assert str(Path(settings.UPLOAD_DIR)).startswith(TRACK), "上传目录未隔离"
++    assert str(Path(settings.DATA_DIR)).startswith(TRACK), "数据目录未隔离"
++
++
++@pytest.fixture(scope="session")
++def client(_isolated_settings):
++    with TestClient(app) as c:  # 触发 startup（在隔离库上建表）
++        yield c
++
++
++@pytest.fixture()
++def clean_db(client):
++    """每个用例前后清空业务表，保证用例独立。
++
++    额外清理 upload.processing_tasks：该模块级 dict 是进程内单例，
++    清理后 SQLite 自增 id 可能复用，会让下一个用例误判 already_processing，
++    属于测试隔离措施，不改变业务代码。
++    """
++    from app.routers import upload as upload_router
++
++    upload_router.processing_tasks.clear()
++    yield
++    upload_router.processing_tasks.clear()
++    with SessionLocal() as db:
++        for model in (
++            ConflictItem,
++            MetricsResult,
++            Report,
++            Statement,
++            UploadFile,
++        ):
++            db.query(model).delete()
++        from app.models import AuditResult, UploadTask
++
++        db.query(AuditResult).delete()
++        db.query(UploadTask).delete()
++        from app.models import User as _User
++
++        db.query(_User).delete()
++        db.commit()
++
++
++@pytest.fixture()
++def auth_headers(clean_db):
++    with SessionLocal() as db:
++        user = User(
++            username=f"tester_{int(time.time() * 1000)}",
++            email=f"tester_{int(time.time() * 1000)}@example.com",
++            password_hash=get_password_hash("Test@12345"),
++            nickname="tester",
++            is_active=True,
++        )
++        db.add(user)
++        db.commit()
++        db.refresh(user)
++        token = create_access_token({"sub": str(user.id)})
++    return {"Authorization": f"Bearer {token}"}
++
++
++# ============================================================================
++# 构造与调用辅助
++# ============================================================================
++
++STATEMENT_META = {
++    "balance_sheet": ("资产负债表", "期初数", "期末数", build_balance_sheet),
++    "income_statement": ("利润表", "上期数", "本期数", build_income_statement),
++    "cash_flow_statement": ("现金流量表", "上期数", "本期数", build_cash_flow_statement),
++}
++
++
++def build_statement_file(kind: str, offset: float = 0.0) -> bytes:
++    """生成单 Sheet 的报表文件（资产负债表/利润表/现金流量表 各一）。"""
++    title, b_header, c_header, builder = STATEMENT_META[kind]
++    rows = []
++    builder(rows)
++    if offset:
++        rows = [(name, prev + offset, cur + offset) for name, prev, cur in rows]
++
++    wb = Workbook()
++    wb.remove(wb.active)
++    _write_sheet(wb, title, title, "2025年度", b_header, c_header, rows)
++
++    buf = io.BytesIO()
++    wb.save(buf)
++    return buf.getvalue()
++
++
++def build_broken_file() -> bytes:
++    """合法的 .xlsx，但没有任何可识别报表结构（无表头、无科目）。"""
++    wb = Workbook()
++    ws = wb.active
++    ws.title = "说明"
++    ws["A1"] = "附件说明"
++    ws["A2"] = "本文件仅包含文字说明，不包含财务报表数据。"
++    ws["A3"] = "请以另外上传的报表为准。"
++    buf = io.BytesIO()
++    wb.save(buf)
++    return buf.getvalue()
++
++
++def create_task(client, headers, name="多文件测试任务") -> int:
++    resp = client.post("/api/v1/upload/tasks", params={"task_name": name}, headers=headers)
++    assert resp.status_code == 200, resp.text
++    body = resp.json()
++    assert body["code"] == 0, body
++    return body["data"]["task_id"]
++
++
++def upload(client, headers, task_id, filename, content, mime=None):
++    mime = mime or "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
++    return client.post(
++        f"/api/v1/upload/tasks/{task_id}/files",
++        headers=headers,
++        files={"file": (filename, content, mime)},
++    )
++
++
++def get_task(client, headers, task_id) -> dict:
++    resp = client.get(f"/api/v1/upload/tasks/{task_id}", headers=headers)
++    assert resp.status_code == 200, resp.text
++    return resp.json()["data"]
++
++
++def get_files(client, headers, task_id) -> list:
++    resp = client.get(f"/api/v1/upload/tasks/{task_id}/files", headers=headers)
++    assert resp.status_code == 200, resp.text
++    data = resp.json()["data"]
++    return data["files"] if isinstance(data, dict) else data
++
++
++def get_statements(client, headers, task_id) -> list:
++    resp = client.get(f"/api/v1/parse/tasks/{task_id}/statements", headers=headers)
++    assert resp.status_code == 200, resp.text
++    data = resp.json()["data"]
++    return data.get("statements", [])
++
++
++def process_and_wait(client, headers, task_id, timeout=180) -> dict:
++    resp = client.post(f"/api/v1/upload/tasks/{task_id}/process", headers=headers)
++    assert resp.status_code == 200, resp.text
++    deadline = time.time() + timeout
++    while time.time() < deadline:
++        detail = get_task(client, headers, task_id)
++        if detail.get("task_status") in ("completed", "failed"):
++            return detail
++        time.sleep(0.5)
++    raise AssertionError(f"任务 {task_id} 在 {timeout}s 内未结束")
++
++
++def count_rows(model, task_id) -> int:
++    with SessionLocal() as db:
++        return db.query(model).filter(model.task_id == task_id).count()
++
++
++def pending_confirmation_blob(client, headers, task_id) -> str:
++    """把「待确认」可能出现的两个位置序列化为文本，供断言检索。
++
++    C10：契约未定，以下两处任一命中即可：
++      1) GET /upload/tasks/{id} 中的 pending_confirmations 等字段
++      2) GET /conflict/tasks/{id}（含 conflict_items 持久化）
++    """
++    blobs = [json.dumps(get_task(client, headers, task_id), ensure_ascii=False)]
++
++    resp = client.get(f"/api/v1/conflict/tasks/{task_id}", headers=headers)
++    if resp.status_code == 200:
++        blobs.append(json.dumps(resp.json(), ensure_ascii=False))
++
++    with SessionLocal() as db:
++        rows = db.query(ConflictItem).filter(ConflictItem.task_id == task_id).all()
++        blobs.append(
++            json.dumps(
++                [
++                    {
++                        "conflict_type": r.conflict_type,
++                        "description": r.description,
++                        "statement_id": r.statement_id,
++                        "source_statements": r.source_statements,
++                        "source_items_detail": r.source_items_detail,
++                        "data_source_info": r.data_source_info,
++                    }
++                    for r in rows
++                ],
++                ensure_ascii=False,
++            )
++        )
++    return "\n".join(blobs)
++
++
++def upload_three_valid(client, headers, task_id) -> dict:
++    """上传 BS/IS/CF 三个单表文件，返回 kind -> file_id。"""
++    ids = {}
++    for kind, filename in (
++        ("balance_sheet", "资产负债表_2025.xlsx"),
++        ("income_statement", "利润表_2025.xlsx"),
++        ("cash_flow_statement", "现金流量表_2025.xlsx"),
++    ):
++        resp = upload(client, headers, task_id, filename, build_statement_file(kind))
++        assert resp.status_code == 200, resp.text
++        ids[kind] = resp.json()["data"]["file_id"]
++    return ids
++
++
++# ============================================================================
++# T1 三个有效文件：分别解析 + 文件级状态 + file_id 回填
++# ============================================================================
++
++
++def test_t1_three_valid_files_parsed_independently(client, auth_headers):
++    task_id = create_task(client, auth_headers)
++    ids = upload_three_valid(client, auth_headers, task_id)
++
++    files = get_files(client, auth_headers, task_id)
++    assert len(files) == 3, f"期望 3 个文件，实际 {len(files)}"
++    assert {f["file_id"] for f in files} == set(ids.values())
++    assert all(f["parse_status"] == "pending" for f in files), "上传后应为 pending"
++
++    detail = process_and_wait(client, auth_headers, task_id)
++    assert detail["task_status"] == "completed", detail
++
++    # 断言顺序刻意从「最核心缺陷」开始：先暴露只解析了第一个文件
++    files = get_files(client, auth_headers, task_id)
++    pending = [f for f in files if f["parse_status"] != "parsed"]
++    assert not pending, (
++        f"3 个文件都应进入解析流程，实际仍有 {len(pending)} 个未解析: "
++        f"{[(f['original_filename'], f['parse_status']) for f in pending]}"
++    )
++    for f in files:
++        assert not f.get("parse_error"), f"成功文件不应有 parse_error: {f}"
++        assert f.get("sheet_count") in (1, None), f"单表文件 sheet_count 期望 1: {f}"
++
++    statements = get_statements(client, auth_headers, task_id)
++    assert len(statements) == 3, (
++        f"期望 3 条 Statement（每个文件各 1 条），实际 {len(statements)}："
++        f"{[s['statement_type'] for s in statements]}"
++    )
++    assert {s["statement_type"] for s in statements} == set(STATEMENT_META), (
++        f"应覆盖三类报表，实际 {[s['statement_type'] for s in statements]}"
++    )
++    missing = [s for s in statements if not s.get("file_id")]
++    assert not missing, f"C1：Statement 必须回填 file_id，实际缺失 {len(missing)} 条"
++    assert {s["file_id"] for s in statements} == set(ids.values()), (
++        f"file_id 应与上传文件一一对应，实际 {[s.get('file_id') for s in statements]}"
++    )
++
++    assert detail.get("has_file_errors") is False, (
++        "C3：全部成功时必须显式返回 has_file_errors=False，"
++        f"实际 detail={json.dumps(detail, ensure_ascii=False)[:500]}"
++    )
++
++
++# ============================================================================
++# T2 不支持文件：接口 400，任务仍只有 3 个有效文件（回归保护，应通过）
++# ============================================================================
++
++
++def test_t2_unsupported_file_rejected_task_keeps_valid(client, auth_headers):
++    task_id = create_task(client, auth_headers)
++    ids = upload_three_valid(client, auth_headers, task_id)
++
++    resp = upload(client, auth_headers, task_id, "说明.txt", b"not a report", "text/plain")
++    assert resp.status_code == 400, f"不支持格式应返回 400，实际 {resp.status_code}: {resp.text}"
++    body = resp.json()
++    assert body["code"] != 0, f"错误响应码应为业务错误，实际 {body}"
++
++    files = get_files(client, auth_headers, task_id)
++    assert len(files) == 3, f"任务应仍只有 3 个有效文件，实际 {len(files)}"
++    assert {f["file_id"] for f in files} == set(ids.values())
++    assert all(f["file_type"] != "txt" for f in files)
++    with SessionLocal() as db:
++        assert db.query(UploadFile).filter(UploadFile.task_id == task_id).count() == 3
++
++
++# ============================================================================
++# T3 单个解析失败文件：失败隔离 + 失败原因可见 + 不产生语句
++# ============================================================================
++
++
++def test_t3_failed_file_isolated_and_visible(client, auth_headers):
++    task_id = create_task(client, auth_headers)
++
++    bs = upload(client, auth_headers, task_id, "资产负债表_2025.xlsx", build_statement_file("balance_sheet"))
++    broken = upload(client, auth_headers, task_id, "附件说明.xlsx", build_broken_file())
++    is_ = upload(client, auth_headers, task_id, "利润表_2025.xlsx", build_statement_file("income_statement"))
++    for r in (bs, broken, is_):
++        assert r.status_code == 200, r.text
++    broken_id = broken.json()["data"]["file_id"]
++
++    detail = process_and_wait(client, auth_headers, task_id)
++
++    assert detail["task_status"] == "completed", (
++        f"C3：单文件失败不阻断流程，任务可为 completed，实际 {detail['task_status']}"
++    )
++
++    files = {f["file_id"]: f for f in get_files(client, auth_headers, task_id)}
++    broken_row = files[broken_id]
++    assert broken_row["parse_status"] == "failed", f"失败文件状态应为 failed，实际 {broken_row}"
++    assert broken_row.get("parse_error"), f"失败文件必须带 parse_error，实际 {broken_row}"
++
++    ok_rows = [f for fid, f in files.items() if fid != broken_id]
++    assert len(ok_rows) == 2
++    for f in ok_rows:
++        assert f["parse_status"] == "parsed", f"其余文件应继续解析成功: {f}"
++
++    statements = get_statements(client, auth_headers, task_id)
++    assert len(statements) == 2, f"失败文件不应产生 Statement，实际 {len(statements)} 条"
++    assert all(s.get("file_id") != broken_id for s in statements)
++    assert all(s.get("file_id") for s in statements), "成功文件仍须回填 file_id"
++
++    assert detail.get("has_file_errors") is True, (
++        "C3：存在失败文件时必须返回 has_file_errors=True，"
++        f"实际 detail={json.dumps(detail, ensure_ascii=False)[:500]}"
++    )
++
++
++# ============================================================================
++# T4 同类型重复（两份资产负债表，数值不同）：汇总/报告前拦截为待确认
++# ============================================================================
++
++
++def test_t4_duplicate_statement_type_blocked_before_summary(client, auth_headers):
++    task_id = create_task(client, auth_headers)
++
++    bs_a = upload(client, auth_headers, task_id, "资产负债表_A.xlsx", build_statement_file("balance_sheet", 0))
++    bs_b = upload(client, auth_headers, task_id, "资产负债表_B.xlsx", build_statement_file("balance_sheet", 10_000_000))
++    is_ = upload(client, auth_headers, task_id, "利润表_2025.xlsx", build_statement_file("income_statement"))
++    for r in (bs_a, bs_b, is_):
++        assert r.status_code == 200, r.text
++    id_a = bs_a.json()["data"]["file_id"]
++    id_b = bs_b.json()["data"]["file_id"]
++
++    process_and_wait(client, auth_headers, task_id)
++
++    # 1) 不得静默取第一个：不能产出指标与报告
++    assert count_rows(MetricsResult, task_id) == 0, (
++        "C4：同类型报表冲突必须在汇总前拦截，metrics_results 不应有记录"
++    )
++    assert count_rows(Report, task_id) == 0, (
++        "C4：同类型报表冲突必须在报告生成前拦截，reports 不应有记录"
++    )
++
++    # 2) 必须返回待确认的文件与原因（C10：两处任一）
++    blob = pending_confirmation_blob(client, auth_headers, task_id)
++    assert str(id_a) in blob and str(id_b) in blob, (
++        "C4：待确认信息中必须同时列出两份冲突文件 id，"
++        f"实际待确认内容={blob[:800]}"
++    )
++    assert any(k in blob for k in ("待确认", "冲突", "重复", "同类型", "duplicate", "conflict")), (
++        f"C4：必须给出可读的冲突原因，实际={blob[:800]}"
++    )
++
++
++# ============================================================================
++# T5 整任务重跑：按任务清理一次；历史 file_id=NULL 的语句不得重复混入
++# ============================================================================
++
++
++def test_t5_task_rerun_cleans_once_and_drops_legacy_null_file_id(client, auth_headers):
++    task_id = create_task(client, auth_headers)
++    ids = upload_three_valid(client, auth_headers, task_id)
++    process_and_wait(client, auth_headers, task_id)
++
++    first = get_statements(client, auth_headers, task_id)
++    assert len(first) == 3, f"首轮应 3 条语句，实际 {len(first)}"
++
++    # 模拟历史数据：一条 file_id 为 NULL 的旧语句
++    with SessionLocal() as db:
++        db.add(
++            Statement(
++                task_id=task_id,
++                file_id=None,
++                statement_type="balance_sheet",
++                statement_name="历史资产负债表（file_id 为空）",
++                currency_unit="元",
++                total_items=0,
++            )
++        )
++        db.commit()
++        assert (
++            db.query(Statement)
++            .filter(Statement.task_id == task_id, Statement.file_id.is_(None))
++            .count()
++            == 1
++        )
++
++    # 第二轮触发：整轮开始前应按任务清理一次旧结果
++    process_and_wait(client, auth_headers, task_id)
++
++    after = get_statements(client, auth_headers, task_id)
++    assert len(after) == 3, (
++        f"重跑后应仍为 3 条（旧结果被清理），实际 {len(after)} 条；"
++        f"types={[s['statement_type'] for s in after]}"
++    )
++    null_rows = [s for s in after if not s.get("file_id")]
++    assert not null_rows, f"重跑后不得残留 file_id=NULL 的旧语句，实际 {null_rows}"
++    assert {s["file_id"] for s in after} == set(ids.values())
++
++
++# ============================================================================
++# T6 单文件重跑：只清理该文件相关结果，其他文件语句不受影响
++# ============================================================================
++
++
++@pytest.mark.skip(reason="deferred：待 C9 独立设计和验证（本轮不新增/修改 reparse 接口）")
++def test_t6_single_file_reparse_only_clears_that_file(client, auth_headers):
++    task_id = create_task(client, auth_headers)
++    ids = upload_three_valid(client, auth_headers, task_id)
++    process_and_wait(client, auth_headers, task_id)
++
++    before = {s["statement_id"]: s for s in get_statements(client, auth_headers, task_id)}
++
++    # C9：单文件重跑接口契约（需确认后实现）——先验证契约存在，再验证清理范围
++    resp = client.post(
++        f"/api/v1/upload/tasks/{task_id}/files/{ids['balance_sheet']}/reparse",
++        headers=auth_headers,
++    )
++    assert resp.status_code in (200, 202), (
++        "C9：缺少单文件重跑接口 POST /upload/tasks/{task_id}/files/{file_id}/reparse，"
++        f"实际 {resp.status_code}: {resp.text[:300]}"
++    )
++
++    assert len(before) == 3, f"前置：应 3 条语句，实际 {len(before)}"
++
++    bs_statement = next(s for s in before.values() if s["statement_type"] == "balance_sheet")
++    others = [s for s in before.values() if s["statement_type"] != "balance_sheet"]
++
++    # 等待该文件重跑结束（沿用 task_status 轮询，宽松处理）
++    deadline = time.time() + 120
++    while time.time() < deadline:
++        detail = get_task(client, auth_headers, task_id)
++        if detail.get("task_status") in ("completed", "failed"):
++            break
++        time.sleep(0.5)
++
++    after = get_statements(client, auth_headers, task_id)
++    after_ids = {s["statement_id"] for s in after}
++    for other in others:
++        assert other["statement_id"] in after_ids, (
++            f"单文件重跑不得删除其他文件语句: {other['statement_type']} "
++            f"(statement_id={other['statement_id']}) 丢失"
++        )
++
++    bs_after = [s for s in after if s["statement_type"] == "balance_sheet"]
++    assert len(bs_after) == 1, (
++        f"重跑文件的语句应被替换而非累加，实际 {len(bs_after)} 条：{bs_after}"
++    )
++    assert bs_after[0]["file_id"] == ids["balance_sheet"]
++    assert bs_after[0]["statement_id"] != bs_statement["statement_id"], (
++        "期望该文件语句被重新生成（statement_id 变化），实际未重建"
++    )
++    assert len(after) == 3, f"整体仍应为 3 条，实际 {len(after)}"
